@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Boat Controller</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <div>
+        <h1>Boat controller</h1>
+        <p>Drag the joystick or hold a direction. Release to brake.</p>
+      </div>
+      <span class="connection" id="connection" role="status" data-online="false">
+        Connecting…
+      </span>
+    </header>
+
+    <div class="console">
+      <section class="panel helm" aria-labelledby="helm-title">
+        <div class="section-header">
+          <h2 id="helm-title">Steering</h2>
+          <span class="mode" id="mode" role="status">Disarmed</span>
+        </div>
+        <div class="steering-controls">
+          <div class="joystick-area">
+            <button class="joystick" id="joystick" type="button"
+                    aria-label="Drag joystick to steer. Release to brake." disabled>
+              <span class="joystick-axis horizontal" aria-hidden="true"></span>
+              <span class="joystick-axis vertical" aria-hidden="true"></span>
+              <span class="joystick-ring" aria-hidden="true"></span>
+              <span class="joystick-knob" id="joystick-knob" aria-hidden="true"></span>
+            </button>
+            <p>Drag to steer</p>
+          </div>
+          <div class="pad">
+            <button class="direction forward" type="button" data-direction="forward" disabled>
+              <span aria-hidden="true">↑</span> Forward
+            </button>
+            <button class="direction left" type="button" data-direction="left" disabled>
+              <span aria-hidden="true">←</span> Turn left
+            </button>
+            <button class="stop" id="stop" type="button" disabled>STOP</button>
+            <button class="direction right" type="button" data-direction="right" disabled>
+              <span aria-hidden="true">→</span> Turn right
+            </button>
+            <button class="direction reverse" type="button" data-direction="reverse" disabled>
+              <span aria-hidden="true">↓</span> Reverse
+            </button>
+          </div>
+        </div>
+        <p class="key-guide">
+          <kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd>
+          <span>or WASD</span>
+          <span class="key-stop"><kbd>Space</kbd> stops</span>
+          <span><kbd>+</kbd> / <kbd>−</kbd> thrust</span>
+        </p>
+      </section>
+
+      <section class="panel setup" aria-labelledby="pilot-title">
+        <h2 id="pilot-title">Pilot</h2>
+        <form id="pilot-form">
+          <label for="code">Pilot code</label>
+          <input id="code" type="text" placeholder="From the onboard computer"
+                 autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="10">
+          <button type="submit" class="arm" id="arm" disabled>Arm controls</button>
+        </form>
+        <p class="notice" id="notice" role="status"></p>
+
+        <div class="power">
+          <div class="power-label">
+            <label for="power">Thrust command</label>
+            <output id="power-reading" for="power">15%</output>
+          </div>
+          <input type="range" id="power" min="0" max="100" value="15" step="1">
+          <p id="power-limit">100% command ceiling per motor</p>
+        </div>
+
+        <div class="power combined">
+          <div class="power-label">
+            <label for="budget-amps">Combined estimated budget</label>
+            <output id="budget-amps-reading" for="budget-amps">60 A</output>
+          </div>
+          <input type="range" id="budget-amps" min="0" max="60" value="60" step="0.5">
+          <p>60 A estimate allows 100% PWM on both motors.</p>
+        </div>
+
+        <div class="outputs" aria-label="Motor PWM outputs">
+          <div class="motor">
+            <span>Port · left</span>
+            <output id="left-output">—</output>
+            <small id="left-estimate">Est. — A</small>
+          </div>
+          <div class="motor">
+            <span>Starboard · right</span>
+            <output id="right-output">—</output>
+            <small id="right-estimate">Est. — A</small>
+          </div>
+        </div>
+        <div class="estimated-total">
+          <span>Estimated total</span>
+          <output id="estimated-total">— A</output>
+        </div>
+      </section>
+    </div>
+    <section class="panel history" aria-labelledby="history-title">
+      <div class="section-header">
+        <h2 id="history-title">Motor output</h2>
+        <div class="legend" aria-label="Graph legend">
+          <span class="legend-left">Port · left</span>
+          <span class="legend-right">Starboard · right</span>
+        </div>
+      </div>
+      <p class="graph-description">PWM duty over the last 60 seconds</p>
+      <div class="graph">
+        <canvas id="motor-history" role="img"
+                aria-label="Motor output graph. PWM duty percentage for both motors over the last 60 seconds."></canvas>
+        <output id="graph-readout" class="graph-readout" hidden></output>
+      </div>
+      <p class="current-note"><strong>Unmeasured estimate</strong> · The budget uses a
+        30 A per-motor full-duty model. Actual current can exceed the estimate,
+        especially at startup or if a propeller stalls.</p>
+    </section>
+  </main>
+</body>
+</html>
