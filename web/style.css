@@ -227,7 +227,47 @@ kbd {
   line-height: 1.1;
 }
 
-.key-stop { margin-left: 6px; }
+.gamepad-settings {
+  margin-top: 18px;
+  text-align: center;
+}
+
+.gamepad-settings label { display: inline-flex; align-items: center; gap: 6px; }
+.gamepad-settings input { accent-color: var(--accent); }
+.gamepad-settings p, #gate-status { margin-top: 8px; color: var(--muted); font-size: .85rem; }
+
+.control-bindings {
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.control-bindings summary { color: var(--text); cursor: pointer; }
+.control-bindings fieldset { min-width: 0; margin: 10px 0 0; padding: 0; border: 0; }
+.binding-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 236px), 1fr)); gap: 16px; }
+.binding-columns h3 { margin: 0 0 6px; font-size: .88rem; font-weight: 650; }
+.binding-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: center; gap: 8px; margin-bottom: 5px; }
+.binding-control, .binding-row button, .binding-row select {
+  min-height: 34px;
+  min-width: 0;
+  padding: 4px 8px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: .79rem;
+}
+
+.binding-control { margin-top: 7px; }
+.control-bindings :disabled { color: var(--muted); }
+.control-bindings :is(button, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#binding-message, #binding-lock { color: var(--muted); font-size: .82rem; }
+#binding-message:not(:empty), #binding-lock { margin-top: 9px; }
+
+.gate { margin-top: 18px; }
+.gate button { padding: 0 14px; }
+#gate-map { width: 100%; height: 230px; margin-top: 10px; vertical-align: bottom; }
 
 form {
   display: grid;

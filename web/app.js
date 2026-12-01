@@ -1,4 +1,4 @@
-"use strict";
+import { setupBindings, xboxButtons } from "./bindings.js";
 
 const ui = {
   connection: document.querySelector("#connection"),
@@ -7,6 +7,12 @@ const ui = {
   code: document.querySelector("#code"),
   arm: document.querySelector("#arm"),
   stop: document.querySelector("#stop"),
+  gamepad: document.querySelector("#gamepad"),
+  gamepadStatus: document.querySelector("#gamepad-status"),
+  gate: document.querySelector("#gate"),
+  gateStart: document.querySelector("#run-gate"),
+  gateStatus: document.querySelector("#gate-status"),
+  gateMap: document.querySelector("#gate-map"),
   notice: document.querySelector("#notice"),
   power: document.querySelector("#power"),
   powerReading: document.querySelector("#power-reading"),
@@ -24,16 +30,14 @@ const ui = {
   right: document.querySelector("#right-output"),
   directions: document.querySelectorAll(".direction"),
 };
-const keys = new Map([
-  ["ArrowUp", "forward"], ["KeyW", "forward"],
-  ["ArrowDown", "reverse"], ["KeyS", "reverse"],
-  ["ArrowLeft", "left"], ["KeyA", "left"],
-  ["ArrowRight", "right"], ["KeyD", "right"],
-]);
+const bindings = setupBindings();
 const heldKeys = new Map();
 const heldPointers = new Map();
 const motorHistory = [];
 const joystick = { pointer: null, forward: 0, turn: 0, x: 0, y: 0 };
+const GAMEPAD_DEAD_ZONE = 0.15;
+let currentPad = null;
+let padCommand = null;
 let configuredBudget = null;
 let status = null;
 let session = null;
@@ -77,6 +81,150 @@ function renderJoystick() {
   ui.joystick.dataset.held = joystick.pointer !== null;
 }
 
+function findGamepad() {
+  if (!ui.gamepad.checked || !window.isSecureContext || typeof navigator.getGamepads !== "function") {
+    return null;
+  }
+  const { stick, buttons } = bindings.xbox;
+  try {
+    return Array.from(navigator.getGamepads()).find(pad => (
+      pad?.connected && pad.mapping === "standard"
+      && (!session?.pad || (session.pad.index === pad.index && session.pad.id === pad.id))
+      && Object.values(buttons).every(button => pad.buttons[button])
+      && Number.isFinite(pad.axes[stick]) && Number.isFinite(pad.axes[stick + 1])
+    )) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function gamepadCentered(pad) {
+  const { stick } = bindings.xbox;
+  return Math.hypot(pad.axes[stick], pad.axes[stick + 1]) <= GAMEPAD_DEAD_ZONE;
+}
+
+function gamepadCanArm() {
+  const { buttons } = bindings.xbox;
+  return !ui.gamepad.checked || Boolean(currentPad && gamepadCentered(currentPad)
+    && !currentPad.buttons[buttons.enable].pressed && !currentPad.buttons[buttons.stop].pressed);
+}
+
+function pollGamepad() {
+  currentPad = findGamepad();
+  if (session?.pad) {
+    if (!currentPad) {
+      stopPilot("Gamepad disconnected. Arm again to drive.");
+      return;
+    }
+    const { stick, buttons } = bindings.xbox;
+    if (currentPad.buttons[buttons.stop].pressed) {
+      stopPilot("Stopped from the gamepad.");
+      return;
+    }
+    const enable = currentPad.buttons[buttons.enable].pressed;
+    if (session.gate && enable) {
+      stopPilot("Gate run stopped. Release " + xboxButtons[buttons.enable] + " and arm manual controls.");
+      return;
+    }
+    const previouslyDriving = Boolean(padCommand);
+    if (!session.gate && status?.firmware_armed && enable && (padCommand || gamepadCentered(currentPad))) {
+      const x = currentPad.axes[stick];
+      const y = currentPad.axes[stick + 1];
+      const radius = Math.hypot(x, y);
+      const magnitude = Math.min(1, radius);
+      const scale = magnitude > GAMEPAD_DEAD_ZONE
+        ? (magnitude - GAMEPAD_DEAD_ZONE) / ((1 - GAMEPAD_DEAD_ZONE) * radius) : 0;
+      padCommand = { forward: -y * scale, turn: x * scale };
+    } else {
+      padCommand = null;
+    }
+    const up = currentPad.buttons[buttons.thrustUp].pressed;
+    const down = currentPad.buttons[buttons.thrustDown].pressed;
+    const step = Number(up && !session.pad.up) - Number(down && !session.pad.down);
+    session.pad.up = up;
+    session.pad.down = down;
+    const changedThrust = step && !session.gate && status?.firmware_armed;
+    if (changedThrust) changeThrust(step * 5);
+    if (changedThrust || (previouslyDriving && !padCommand)) inputChanged();
+  }
+  renderArmButtons();
+}
+
+function renderArmButtons() {
+  const busy = Boolean(session || arming || status?.armed || status?.firmware_armed);
+  const canArm = status?.online && !busy && codeText() && gamepadCanArm();
+  ui.arm.disabled = !canArm;
+  ui.gateStart.disabled = !canArm || !status?.simulated;
+  ui.gamepad.disabled = Boolean(session || arming);
+  bindings.lock(busy);
+  ui.gamepadStatus.hidden = !ui.gamepad.checked;
+  if (!ui.gamepad.checked) return;
+  const { stick, buttons } = bindings.xbox;
+  const driveStick = stick === 0 ? "Left stick" : "Right stick";
+  const enable = xboxButtons[buttons.enable];
+  const stop = xboxButtons[buttons.stop];
+  let message = "Plug in the controller and press a button to connect.";
+  if (!window.isSecureContext) message = "Open the pilot page through localhost or HTTPS for gamepad access.";
+  else if (session?.gate) message = `${stop} stops. ${enable} requests manual takeover.`;
+  else if (padCommand) message = `${driveStick} steers. Release ${enable} to brake. ${stop} disarms.`;
+  else if (session?.pad) message = `Center the ${driveStick.toLowerCase()} and hold ${enable} to steer.`;
+  else if (currentPad && !gamepadCanArm()) message = `Center the stick and release ${enable} and ${stop} before arming.`;
+  else if (currentPad) message = "Xbox controller ready. Arm controls to use it.";
+  setText(ui.gamepadStatus, message);
+}
+
+function drawGate() {
+  const gate = status?.gate;
+  if (!gate) return;
+  const canvas = ui.gateMap;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const pixels = window.devicePixelRatio || 1;
+  const pixelWidth = Math.round(width * pixels);
+  const pixelHeight = Math.round(height * pixels);
+  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+  }
+  const context = canvas.getContext("2d");
+  context.setTransform(pixels, 0, 0, pixels, 0, 0);
+  context.clearRect(0, 0, width, height);
+  const scale = Math.min(height / 17.5, width / 11);
+  const center = width / 2;
+  const gateLine = height / 3;
+  context.strokeStyle = "#617a89";
+  context.beginPath();
+  context.moveTo(center - gate.buoy_half_spacing * scale, gateLine);
+  context.lineTo(center + gate.buoy_half_spacing * scale, gateLine);
+  context.stroke();
+  context.font = "12px system-ui, sans-serif";
+  context.textAlign = "center";
+  for (const [side, color, label] of [[-1, "#a9db79", "Green"], [1, "#e98083", "Red"]]) {
+    const x = center + side * gate.buoy_half_spacing * scale;
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(x, gateLine, 5, 0, 2 * Math.PI);
+    context.fill();
+    context.fillText(label, x, gateLine - 11);
+  }
+  context.save();
+  context.translate(center + gate.x * scale, gateLine - gate.y * scale);
+  context.rotate(gate.heading);
+  const bow = -gate.boat_length * scale / 2;
+  const edge = gate.boat_beam * scale / 2;
+  context.fillStyle = "#79dfcd";
+  context.beginPath();
+  context.moveTo(0, bow);
+  context.lineTo(edge, bow + 10);
+  context.lineTo(edge, -bow);
+  context.lineTo(-edge, -bow);
+  context.lineTo(-edge, bow + 10);
+  context.closePath();
+  context.fill();
+  context.restore();
+}
+
 function render() {
   const online = Boolean(status?.online);
   const occupied = Boolean(status?.armed || status?.firmware_armed);
@@ -88,15 +236,25 @@ function render() {
     : status ? "Arduino offline" : "Server offline");
   ui.mode.dataset.armed = armed;
   let mode = "Disarmed";
-  if (armed) mode = "Armed";
+  if (armed) mode = session.gate ? "Gate run" : "Armed";
   else if (pending) mode = "Arming…";
   else if (occupied) mode = "Controls in use";
   setText(ui.mode, mode);
   setText(ui.notice, notice);
 
   ui.code.disabled = pending || armed;
-  ui.arm.disabled = !online || occupied || pending || !codeText();
+  renderArmButtons();
+  ui.gate.hidden = !status?.simulated;
+  ui.gateMap.hidden = !status?.gate;
+  const gate = status?.gate;
+  const phase = gate?.phase;
+  const tracking = phase === "approach" || phase === "crossing";
+  setText(ui.gateStatus, gate ? gate.message + (tracking && !gate.pair_visible
+    ? " Using simulated position after the buoys leave view." : "")
+    : "Enter the pilot code to start a practice run.");
+  drawGate();
   ui.stop.disabled = !codeText();
+  ui.power.disabled = ui.budget.disabled = Boolean(session?.gate);
   if (status) ui.power.max = status.max_power;
   if (status && configuredBudget !== status.max_budget_amps) {
     ui.budget.max = status.max_budget_amps;
@@ -112,13 +270,14 @@ function render() {
   setText(ui.totalEstimate, amps(status?.estimated_amps_total));
   setText(ui.left, pwmText(status?.left));
   setText(ui.right, pwmText(status?.right));
-  ui.joystick.disabled = !armed;
+  const webSteering = armed && !session.pad && !session.gate;
+  ui.joystick.disabled = !webSteering;
   renderJoystick();
 
   const active = directionsHeld();
   for (const button of ui.directions) {
-    button.disabled = !armed;
-    button.dataset.held = armed && active.has(button.dataset.direction);
+    button.disabled = !webSteering;
+    button.dataset.held = webSteering && active.has(button.dataset.direction);
   }
 }
 
@@ -156,9 +315,17 @@ async function pollStatus() {
   }
 }
 
-async function arm(event) {
+async function arm(event, gate = false) {
   event.preventDefault();
-  if (ui.arm.disabled) return;
+  if ((gate ? ui.gateStart : ui.arm).disabled) return;
+  currentPad = findGamepad();
+  if (!gamepadCanArm()) return;
+  const { buttons } = bindings.xbox;
+  const pad = currentPad ? {
+    index: currentPad.index, id: currentPad.id,
+    up: currentPad.buttons[buttons.thrustUp].pressed,
+    down: currentPad.buttons[buttons.thrustDown].pressed,
+  } : null;
   const code = codeText();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 650);
@@ -168,13 +335,13 @@ async function arm(event) {
   clearInputs();
   render();
   try {
-    const data = await request("arm", { code, signal: controller.signal });
+    const data = await request(gate ? "gate" : "arm", { code, signal: controller.signal });
     if (armController !== controller) return;
     if (document.hidden || !document.hasFocus()) {
       stopPilot("Controls stopped when the page lost focus.");
       return;
     }
-    session = { code, lease: data.lease, sequence: 0 };
+    session = { code, lease: data.lease, sequence: 0, pad, gate };
     updateStatus(data);
     ui.arm.blur();
   } catch (error) {
@@ -195,6 +362,7 @@ async function arm(event) {
 function clearInputs() {
   heldKeys.clear();
   heldPointers.clear();
+  padCommand = null;
   resetJoystick();
 }
 
@@ -246,7 +414,10 @@ async function sendDrive(replace = false) {
   const held = directionsHeld();
   let forward = Number(held.has("forward")) - Number(held.has("reverse"));
   let turn = Number(held.has("right")) - Number(held.has("left"));
-  if (joystick.pointer !== null) {
+  if (session.pad || session.gate) {
+    forward = session.gate ? 0 : (padCommand?.forward ?? 0);
+    turn = session.gate ? 0 : (padCommand?.turn ?? 0);
+  } else if (joystick.pointer !== null) {
     forward = joystick.forward;
     turn = joystick.turn;
   }
@@ -281,7 +452,16 @@ function inputChanged() {
   sendDrive(true);
 }
 
-ui.form.addEventListener("submit", arm);
+function changeThrust(points) {
+  ui.power.valueAsNumber = Math.max(
+    Number(ui.power.min),
+    Math.min(Number(ui.power.max), ui.power.valueAsNumber + points),
+  );
+}
+
+ui.form.addEventListener("submit", event => arm(event));
+ui.gateStart.addEventListener("click", event => arm(event, true));
+ui.gamepad.addEventListener("change", pollGamepad);
 ui.code.addEventListener("input", render);
 ui.power.addEventListener("input", inputChanged);
 ui.budget.addEventListener("input", inputChanged);
@@ -345,36 +525,41 @@ for (const button of ui.directions) {
 }
 
 window.addEventListener("keydown", event => {
+  if (bindings.captureKey(event)) return;
   if (event.code === "Escape" || (event.code === "Space" && (session || arming))) {
     if (event.repeat) return;
     event.preventDefault();
     stopPilot();
     return;
   }
-  const increaseThrust = event.key === "+" || event.key === "=" || event.code === "NumpadAdd";
-  const decreaseThrust = event.key === "-" || event.code === "NumpadSubtract";
-  if (increaseThrust || decreaseThrust) {
-    const editingText = event.target.isContentEditable
-      || event.target instanceof HTMLTextAreaElement
-      || (event.target instanceof HTMLInputElement && event.target.type !== "range");
-    if (editingText || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  const editing = event.target.isContentEditable
+    || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement
+    || (event.target instanceof HTMLInputElement && event.target.type !== "range");
+  if (editing) return;
+  const action = bindings.keyAction(event);
+  if (action === "stop") {
+    if (event.repeat || (!session && !arming)) return;
+    event.preventDefault();
+    stopPilot();
+    return;
+  }
+  if (action === "thrustUp" || action === "thrustDown") {
+    if (session?.gate) return;
     event.preventDefault();
     if (event.repeat) return;
-    ui.power.valueAsNumber = Math.max(
-      Number(ui.power.min),
-      Math.min(Number(ui.power.max), ui.power.valueAsNumber + (increaseThrust ? 5 : -5)),
-    );
+    changeThrust(action === "thrustUp" ? 5 : -5);
     inputChanged();
     return;
   }
-  const direction = keys.get(event.code);
-  if (!direction || !session || !status?.firmware_armed || event.target instanceof HTMLInputElement) {
+  if (!action || !session || session.pad || session.gate || !status?.firmware_armed
+    || event.target instanceof HTMLInputElement) {
     return;
   }
   event.preventDefault();
   if (event.repeat) return;
   resetJoystick();
-  heldKeys.set(event.code, direction);
+  heldKeys.set(event.code, action);
   inputChanged();
 });
 window.addEventListener("keyup", event => {
@@ -390,6 +575,9 @@ function leaveControls() {
 
 window.addEventListener("blur", leaveControls);
 window.addEventListener("pagehide", leaveControls);
+window.addEventListener("gamepaddisconnected", event => {
+  if (session?.pad?.index === event.gamepad.index) stopPilot("Gamepad disconnected. Arm again to drive.");
+});
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) leaveControls();
   else pollStatus();
@@ -477,7 +665,9 @@ ui.history.addEventListener("pointermove", event => {
 ui.history.addEventListener("pointerleave", () => { ui.graphReadout.hidden = true; });
 
 new ResizeObserver(drawHistory).observe(ui.history);
+new ResizeObserver(drawGate).observe(ui.gateMap);
 setInterval(drawHistory, 250);
+setInterval(pollGamepad, 40);
 setInterval(sendDrive, 100);
 setInterval(pollStatus, 500);
 pollStatus();

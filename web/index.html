@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Boat Controller</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script src="/app.js" type="module"></script>
 </head>
 <body>
   <main>
@@ -53,11 +53,30 @@
           </div>
         </div>
         <p class="key-guide">
-          <kbd>↑</kbd> <kbd>←</kbd> <kbd>↓</kbd> <kbd>→</kbd>
-          <span>or WASD</span>
-          <span class="key-stop"><kbd>Space</kbd> stops</span>
-          <span><kbd>+</kbd> / <kbd>−</kbd> thrust</span>
+          <span><kbd>Space</kbd> or <kbd>Esc</kbd> stops</span>
         </p>
+        <div class="gamepad-settings">
+          <label><input type="checkbox" id="gamepad"> Use Xbox controller</label>
+          <p id="gamepad-status" role="status" hidden></p>
+        </div>
+        <details class="control-bindings">
+          <summary>Configure controls</summary>
+          <p id="binding-lock" hidden>Disarm to edit bindings.</p>
+          <fieldset id="binding-fields" aria-label="Control bindings">
+            <div class="binding-columns">
+              <section aria-labelledby="keyboard-title">
+                <h3 id="keyboard-title">Keyboard</h3>
+                <div id="keyboard-bindings"></div>
+              </section>
+              <section aria-labelledby="xbox-title">
+                <h3 id="xbox-title">Xbox</h3>
+                <div id="xbox-bindings"></div>
+              </section>
+            </div>
+            <button class="binding-control" id="reset-bindings" type="button">Restore defaults</button>
+          </fieldset>
+          <p id="binding-message" role="status"></p>
+        </details>
       </section>
 
       <section class="panel setup" aria-labelledby="pilot-title">
@@ -106,6 +125,14 @@
         </div>
       </section>
     </div>
+    <section class="panel gate" id="gate" aria-labelledby="gate-title" hidden>
+      <div class="section-header">
+        <h2 id="gate-title">Buoy gate simulation</h2>
+        <button type="button" class="arm" id="run-gate" disabled>Run gate</button>
+      </div>
+      <p id="gate-status" role="status">Enter the pilot code to start a practice run.</p>
+      <canvas id="gate-map" role="img" aria-label="Top-down view of the simulated boat and buoy gate" hidden></canvas>
+    </section>
     <section class="panel history" aria-labelledby="history-title">
       <div class="section-header">
         <h2 id="history-title">Motor output</h2>

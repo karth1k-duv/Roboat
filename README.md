@@ -4,6 +4,36 @@ This version uses an **Arduino Uno R3 and two Cytron MD30C drivers**, one per tr
 
 The laptop opens a page served by the computer on the boat. Both computers join the same private Wi-Fi hotspot. The onboard computer uses USB serial to send commands to the Arduino and read back its PWM outputs.
 
+## Practice a two-buoy gate
+
+Start `python server.py --simulate`, or use the simulation service on the Jetson. Enter the pilot code and choose **Run gate**. The model starts off-center, lines up with a 4 m practice gate, and stops once the whole simulated hull clears the buoy line. **STOP** cancels the run. An expired pilot session also stops it. The exercise uses synthetic buoy visibility and boat position. The gate command is available only in simulation.
+
+Run the checks with `python -B -m unittest discover -s tests`.
+
+### Jetson hotspot and wired Xbox controller
+
+To bring up the `Roboat-Pilot` hotspot after a restart, run `sudo nmcli connection up id Roboat-Pilot` on the Jetson. Join that Wi-Fi on the laptop. With the simulator listening on Jetson loopback port 8080, run the following in Windows Terminal. Replace `JETSON_USER` with the Jetson login and keep the terminal open.
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8080 JETSON_USER@10.42.42.1
+```
+
+On the Jetson, `sudo nmcli --show-secrets -g 802-11-wireless-security.psk connection show id Roboat-Pilot` displays the Wi-Fi passphrase. For the simulator's current pilot code, run `sudo journalctl -b -u roboat-sim.service -o cat | grep '^Pilot code'`.
+
+Plug the Xbox controller into the laptop with a USB data cable. Open [the local pilot page](http://127.0.0.1:8081/) in Edge or Chrome, select **Use Xbox controller**, and press a button so the browser detects it. The SSH tunnel makes the pilot page available at localhost for browser gamepad access. It uses the laptop's direct connection to the Jetson.
+
+- Center the stick, release **RB** and **B**, and click **Arm controls**. Hold **RB** with the stick centered, then use the **left stick** for forward, reverse, and steering.
+- Release **RB** to send neutral. **B**, unplugging the controller, and loss of page focus disarm. During gate simulation, pressing **RB** stops the run so you can arm manual controls.
+- Press **D-pad up** or **D-pad down** to change thrust by five percentage points per press.
+- While disarmed, open **Configure controls** to select the drive stick and reassign the Xbox buttons or keyboard shortcuts. The page saves these bindings in the current browser. **Restore defaults** resets them, and **Escape** and **Space** remain available to stop an active run.
+
+### ZED 2i mounting and dry check
+
+- Mount the wide 2.1 mm camera, if available, on a rigid bow crossmember on the centerline. Aim straight ahead with both lenses level side to side. Start about 5° down. With the boat loaded, adjust the height until the bow and deck gear clear the view of the approach. Check the vessel envelope with the team before finalizing the mount. [AIMM ICC rules](https://www.trine.edu/innovation-one/aimm/rules.aspx)
+- Put the second camera near the bow edge on a removable bracket. Start about 25° down and aim at the water immediately ahead of the boat. Give it a clear view of the area a future pickup or sensor-release mechanism would use. Adjust its height and aim with the loaded boat so that the deck stays out of the working view and the camera stays clear of spray.
+- Give each camera a direct USB 3 port for initial tests. Use the locking cable, add strain relief, and label each camera by serial number. Record the lens type and mount position, height, pitch, and yaw. The two units each measure stereo depth independently. Use the SDK timestamps if combining observations later. [ZED 2i mechanical specifications](https://docs.stereolabs.com/docs/products/cameras/zed/specifications) · [USB multicamera setup](https://docs.stereolabs.com/docs/development/zed-sdk/modules/camera/multi-camera/)
+- With propulsion power disconnected, start with the forward camera at HD720/30 and record a practice approach in ZED Explorer. Measure where each buoy leaves the image when centered and when offset. Near the gate, the buoys spread toward the outer edges of the view. The simulator uses its own position to finish the crossing. A live run needs a verified position estimate and enough clearance to get the stern past the buoy line. [Rectified camera field of view](https://support.stereolabs.com/articles/8809264540-what-is-the-camera-focal-length-and-field-of-view) · [ZED Explorer](https://docs.stereolabs.com/docs/development/zed-tools/zed-explorer/)
+
 ## Joystick and output graphs
 
 Drag the on-screen joystick with the mouse or a finger. Moving farther from the center increases the command. Up and down control forward and reverse. Left and right add steering. Release the joystick to apply zero PWM and brake. The small center dead zone helps keep the motors stopped while your finger is near the center. The direction buttons and keyboard controls are also available.

@@ -1,0 +1,81 @@
+import unittest
+
+from gate import GateNavigator, GatePose, GateSimulation
+from server import Control, Rejected, mix
+
+
+class GateTest(unittest.TestCase):
+    def test_entire_boat_clears_after_buoys_leave_view(self):
+        trial = GateSimulation()
+        applied = (0, 0)
+        phases = set()
+        crossed_on_pose = False
+        for tick in range(700):
+            applied = mix(*trial.update(tick / 20, applied), 100)
+            phases.add(trial.navigator.phase)
+            crossed_on_pose |= trial.navigator.phase == "crossing" and not trial.pair_visible
+            if not trial.navigator.active:
+                break
+        self.assertEqual(trial.navigator.phase, "complete", trial.status())
+        self.assertTrue({"acquire", "approach", "crossing"} <= phases)
+        self.assertTrue(crossed_on_pose)
+        self.assertGreater(trial.pose.y, trial.boat_length / 2)
+        self.assertEqual(applied, (0, 0))
+
+    def test_missing_pair_stops_before_crossing(self):
+        navigator = GateNavigator(3.5, 3.4, 1)
+        pose = GatePose(0, -5, 0)
+        self.assertEqual(navigator.command(0, pose, True), (0, 0))
+        self.assertEqual(navigator.command(0.05, pose, True), (0, 0))
+        self.assertGreater(navigator.command(0.10, pose, True)[0], 0)
+        self.assertEqual(navigator.command(0.15, pose, False), (0, 0))
+        self.assertEqual(navigator.command(0.80, pose, False), (0, 0))
+        self.assertEqual(navigator.phase, "aborted")
+
+    def test_position_loss_stops_during_crossing(self):
+        navigator = GateNavigator(3.5, 3.4, 1)
+        pose = GatePose(0, -4, 0)
+        for time in (0, 0.05, 0.10):
+            navigator.command(time, pose, True)
+        self.assertEqual(navigator.phase, "crossing")
+        self.assertEqual(navigator.command(0.15, None, False), (0, 0))
+        self.assertEqual(navigator.phase, "aborted")
+
+    def test_narrow_gate_rejected(self):
+        navigator = GateNavigator(1.25, 3.4, 1)
+        self.assertEqual(navigator.command(0, GatePose(0, -8, 0), True), (0, 0))
+        self.assertEqual(navigator.phase, "aborted")
+
+    def test_hardware_mode_rejects_gate_start(self):
+        control = Control(100, simulated=False)
+        control.serial_feedback(None, False, (0, 0))
+        with self.assertRaises(Rejected):
+            control.arm(gate=True)
+        self.assertEqual(control.serial_target(), (None, (0, 0)))
+
+    def test_gate_and_manual_never_share_control(self):
+        control = Control(100, simulated=True)
+        control.serial_feedback(None, False, (0, 0))
+        lease = control.arm(gate=True)["lease"]
+        with self.assertRaises(Rejected):
+            control.arm()
+        state = control.drive({"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 100})
+        self.assertEqual(state["gate"]["phase"], "aborted")
+        self.assertFalse(state["armed"])
+        self.assertEqual(control.serial_target(), (None, (0, 0)))
+
+    def test_gate_waits_for_the_first_pilot_update(self):
+        control = Control(100, simulated=True)
+        control.serial_feedback(None, False, (0, 0))
+        lease = control.arm(gate=True)["lease"]
+        control.serial_feedback(lease, True, (0, 0))
+        for _ in range(4):
+            self.assertEqual(control.serial_target(), (lease, (0, 0)))
+        control.drive({"lease": lease, "seq": 1, "forward": 0, "turn": 0, "power": 100})
+        for _ in range(3):
+            _, target = control.serial_target()
+        self.assertGreater(sum(target), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

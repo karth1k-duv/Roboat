@@ -9,11 +9,14 @@ import secrets
 import threading
 import time
 
+from gate import GateSimulation
+
 
 WEB = Path(__file__).resolve().parent / "web"
 PAGES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
+    "/bindings.js": ("bindings.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 BROWSER_TIMEOUT = 0.35
@@ -61,10 +64,13 @@ class Control:
         self.last_ack = None
         self.firmware_armed = False
         self.applied = (0, 0)
+        self.gate = None
 
-    def _disarm(self):
+    def _disarm(self, reason="Stopped by the pilot."):
         self.lease = None
         self.target = (0, 0)
+        if self.gate is not None:
+            self.gate.navigator.abort(reason)
 
     def _check_deadlines(self):
         now = time.monotonic()
@@ -72,9 +78,9 @@ class Control:
             self.last_ack = None
             self.firmware_armed = False
             self.applied = (0, 0)
-            self._disarm()
+            self._disarm("Motor link timed out.")
         if self.lease is not None and now >= self.deadline:
-            self._disarm()
+            self._disarm("Pilot link timed out. Run stopped.")
 
     def _status(self):
         online = self.last_ack is not None
@@ -95,6 +101,7 @@ class Control:
             "estimated_amps_right": round(estimated_right, 2) if online else None,
             "estimated_amps_total": round(estimated_left + estimated_right, 2) if online else None,
             "simulated": self.simulated,
+            "gate": self.gate.status() if self.gate is not None else None,
         }
 
     def status(self):
@@ -102,9 +109,11 @@ class Control:
             self._check_deadlines()
             return self._status()
 
-    def arm(self):
+    def arm(self, gate=False):
         with self.lock:
             self._check_deadlines()
+            if gate and not self.simulated:
+                raise Rejected(409, "Gate practice requires simulation mode.")
             if self.last_ack is None:
                 raise Rejected(503, "Waiting for the Arduino.")
             if self.lease is not None or self.firmware_armed:
@@ -112,6 +121,7 @@ class Control:
             self.lease = secrets.token_urlsafe(18)
             self.deadline = time.monotonic() + BROWSER_TIMEOUT
             self.sequence = 0
+            self.gate = GateSimulation() if gate else None
             return {**self._status(), "lease": self.lease}
 
     def drive(self, body):
@@ -143,6 +153,12 @@ class Control:
                 # A delayed packet can never undo a newer neutral command.
                 return self._status()
             self.sequence = sequence
+            if self.gate is not None:
+                if forward or turn:
+                    self._disarm("Manual input stopped the gate run. Arm again to steer.")
+                else:
+                    self.deadline = time.monotonic() + BROWSER_TIMEOUT
+                return self._status()
             self.budget_amps = min(budget_amps, self.max_budget_amps)
             self.target = mix(
                 forward, turn, min(power, self.max_power),
@@ -160,6 +176,15 @@ class Control:
     def serial_target(self):
         with self.lock:
             self._check_deadlines()
+            if self.gate is not None and self.firmware_armed and self.lease and self.sequence:
+                forward, turn = self.gate.update(time.monotonic(), self.applied)
+                if not self.gate.navigator.active:
+                    self._disarm()
+                else:
+                    self.budget_amps = self.max_budget_amps
+                    self.target = mix(
+                        forward, turn, self.max_power, self.max_total_pwm, self.budget_amps,
+                    )
             return self.lease, self.target
 
     def serial_feedback(self, lease, enabled, outputs):
@@ -169,14 +194,14 @@ class Control:
             self.firmware_armed = enabled
             self.applied = outputs
             if lease is not None and not enabled and self.lease == lease:
-                self._disarm()
+                self._disarm("Motor controller disarmed.")
 
     def serial_lost(self):
         with self.lock:
             self.last_ack = None
             self.firmware_armed = False
             self.applied = (0, 0)
-            self._disarm()
+            self._disarm("Motor link disconnected.")
 
 
 class ArduinoLink:
@@ -310,7 +335,7 @@ class PilotHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         control = self.server.control
-        if self.path not in ("/api/arm", "/api/drive", "/api/stop"):
+        if self.path not in ("/api/arm", "/api/drive", "/api/stop", "/api/gate"):
             self.reply(404, {"error": "Page not found."})
             return
         code = self.headers.get("X-Boat-Code", "")
@@ -320,8 +345,8 @@ class PilotHandler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/stop":
                 result = control.stop()
-            elif self.path == "/api/arm":
-                result = control.arm()
+            elif self.path in ("/api/arm", "/api/gate"):
+                result = control.arm(gate=self.path == "/api/gate")
             else:
                 result = control.drive(self.read_drive())
         except Rejected as error:
