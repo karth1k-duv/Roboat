@@ -64,6 +64,11 @@ function sample(record, field) {
   return Number.isFinite(value) ? value : null;
 }
 
+function accelerationMagnitude(record) {
+  const vector = record?.valid === true ? record.data?.acceleration_mps2 : null;
+  return Array.isArray(vector) && vector.length === 3 && vector.every(Number.isFinite) ? Math.hypot(...vector) : null;
+}
+
 function reading(id, record, field, name, digits) {
   const value = sample(record, field);
   $(id + "-value").textContent = precision(value, digits);
@@ -88,8 +93,8 @@ function renderTelemetry(latest) {
       ui[mode + "-" + side].textContent = precision(sample(motor, mode + "_" + side + "_pwm"), 0);
     }
   }
-  detail(ui["estimated-current"], sample(motor, "estimated_current_a"), "A", status?.simulated ? "Simulated estimate" : "Estimated");
-  detail(ui.acceleration, sample(imu, "acceleration_mps2"), "m/s²", describeSource(imu, "Measured"));
+  detail(ui["estimated-current"], sample(motor, "estimated_amps_total"), "A", status?.simulated ? "Simulated estimate" : "Estimated");
+  detail(ui.acceleration, accelerationMagnitude(imu), "m/s²", describeSource(imu, "Measured"));
   detail(ui.rpm, sample(measurements, "rpm"), "RPM", describeSource(measurements, "Measured"));
   detail(ui.temperature, sample(measurements, "temperature_c"), "°C", describeSource(measurements, "Measured"));
 }
@@ -118,10 +123,10 @@ function renderTrial() {
   const configuration = configurations.find(({ id }) => id === ui.configuration.value);
   const configurationMotors = configuration?.motors || [];
   ui["configuration-detail"].hidden = !configurationMotors.length;
-  ui["configuration-detail"].textContent = configurationMotors.join(" · ");
+  ui["configuration-detail"].textContent = [configurationMotors.join(" · "), configuration?.hardware_status].filter(Boolean).join(" — ");
   const individual = ui["test-type"].value === "individual";
   ui["motor-field"].hidden = !individual;
-  setOptions(ui.motor, motors.map(({ id, label }) => ({ id, label: label ? id + " · " + label : id })), "Select motor");
+  setOptions(ui.motor, motors.map(({ id, label }) => ({ id, label: label || id })), "Select motor");
   ui.motor.required = individual;
 
   ui["trial-form"].hidden = Boolean(active);
