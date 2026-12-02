@@ -74,8 +74,13 @@ class TrialRecorder:
         self.simulated = simulated
         self.catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
         self.configurations = {row["id"]: row for row in self.catalog["configurations"]}
-        self.motor_ids = {row["id"] for row in self.catalog["motors"]}
-        self.asset_ids = self.motor_ids | {row["id"] for row in self.catalog["batteries"]}
+        motor_types = {row["id"]: row["type"] for row in self.catalog["motors"]}
+        self.asset_ids = motor_types.keys() | {row["id"] for row in self.catalog["batteries"]}
+        for configuration in self.configurations.values():
+            families = {motor_types[motor] for motor in configuration["motors"]}
+            configuration["diagnostic_motors"] = [
+                motor for motor, family in motor_types.items() if family in families
+            ]
         self.lock = RLock()
         self.active = None
         self.error = None
@@ -102,16 +107,16 @@ class TrialRecorder:
         notes = request.get("notes", "")
         if not isinstance(configuration_id, str) or configuration_id not in self.configurations:
             raise ValueError("Choose a known propulsion configuration.")
+        configuration = self.configurations[configuration_id]
         if test_type not in [row["id"] for row in TEST_TYPES]:
             raise ValueError("Choose a known test type.")
         if test_type == "individual":
-            if not isinstance(motor_id, str) or motor_id not in self.motor_ids:
-                raise ValueError("Choose the individual motor installed for this test.")
+            if motor_id not in configuration["diagnostic_motors"]:
+                raise ValueError("Choose an individual motor for the selected configuration.")
         elif motor_id is not None:
             raise ValueError("A motor ID applies to individual diagnostics only.")
         if not isinstance(notes, str) or len(notes) > 1000:
             raise ValueError("Notes must be text of at most 1000 characters.")
-        configuration = self.configurations[configuration_id]
         metadata = {
             "configuration": configuration_id,
             "test_type": test_type,

@@ -126,7 +126,8 @@ function renderTrial() {
   ui["configuration-detail"].textContent = [configurationMotors.join(" · "), configuration?.hardware_status].filter(Boolean).join(" — ");
   const individual = ui["test-type"].value === "individual";
   ui["motor-field"].hidden = !individual;
-  setOptions(ui.motor, motors.map(({ id, label }) => ({ id, label: label || id })), "Select motor");
+  const diagnosticMotors = configuration?.diagnostic_motors || [];
+  setOptions(ui.motor, motors.filter(({ id }) => diagnosticMotors.includes(id)), "Select motor");
   ui.motor.required = individual;
 
   ui["trial-form"].hidden = Boolean(active);

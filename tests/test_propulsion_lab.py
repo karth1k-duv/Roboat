@@ -61,6 +61,8 @@ class TrialRecordingTests(unittest.TestCase):
                          {"MK1", "MK2", "MK3", "MK4", "U92-1", "U92-2"})
         with self.assertRaisesRegex(ValueError, "individual motor"):
             self.recorder.start({**START, "test_type": "individual", "motor_id": "unknown"})
+        with self.assertRaisesRegex(ValueError, "individual motor"):
+            self.recorder.start({**START, "configuration": "u92_pair", "test_type": "individual", "motor_id": "MK4"})
         spare = self.recorder.start({**START, "test_type": "individual", "motor_id": "MK4"})["active"]
         self.recorder.stop()
         self.assertEqual(spare["motor_id"], "MK4")
