@@ -2,6 +2,8 @@
 
 Use this plan when adding or reviewing Roboat code. Complete each milestone through the regular entry points, exercise failure cases without hardware, and record the hardware, dataset, and rule checks separately.
 
+The [offline simulation guide](offline-simulation.md) documents the Gate and Slalom simulator, dock receiver, ROS replay, and disconnected Launch fixture. The [competition requirements and inventory](competition-requirements.md) describe where evidence comes from and what still needs bench or organizer review.
+
 ## Delivery order
 
 | Milestone | Code and acceptance evidence |

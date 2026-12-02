@@ -2,6 +2,8 @@
 
 Roboat runs a pilot dashboard on the boat's Jetson and uses an Arduino Uno to control two motors and a two-position servo. The dashboard also runs a two-buoy practice gate in Simulation.
 
+Working away from the boat? Start with the [offline simulation guide](docs/offline-simulation.md) for Gate and Slalom replay, simulated ESP32 telemetry, and ROS 2 topics.
+
 ## Open the dashboard
 
 Join the **Roboat-Pilot** Wi-Fi network, then open the page for your device.

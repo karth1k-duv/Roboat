@@ -1,0 +1,10 @@
+{
+  "ruleset": "aimm-icc-2025-launch-mock",
+  "source": "https://www.trine.edu/innovation-one/aimm/documents/Challenge%20Competition%20Scoresheet_4-3-2025.pdf",
+  "events": {
+    "object_deployed": {"points": 15, "tasks": [6], "once_per_task": true},
+    "target_reached": {"points": 10, "tasks": [6], "once_per_task": true},
+    "landing_zone": {"points": 10, "tasks": [6], "once_per_task": true},
+    "retained_on_target": {"points": 10, "tasks": [6], "once_per_task": true}
+  }
+}
