@@ -41,7 +41,8 @@ jobs:
         shell: bash
         run: |
           source /opt/ros/jazzy/setup.bash
-          PYTHONPATH=. python3 tests/ros_smoke.py
+          export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
+          /usr/bin/python3 tests/ros_smoke.py
   uno:
     runs-on: ubuntu-latest
     steps:
