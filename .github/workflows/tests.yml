@@ -33,11 +33,12 @@ jobs:
   ros:
     runs-on: ubuntu-latest
     container: ros:jazzy-ros-base
+    timeout-minutes: 5
     env:
       ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
     steps:
       - uses: actions/checkout@v4
-      - name: Check simulated ROS publishers
+      - name: Replay Gate and dock recordings over ROS 2
         shell: bash
         run: |
           source /opt/ros/jazzy/setup.bash

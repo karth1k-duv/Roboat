@@ -9,15 +9,35 @@ from roboat.core.records import read_records
 
 
 PREFIX = "/roboat/sim"
+RECORD, POSE, LIGHT = "record", "pose", "illuminance"
+
+
+def finite_value(value, label):
+    if type(value) in (int, float):
+        try:
+            number = float(value)
+        except OverflowError:
+            pass
+        else:
+            if isfinite(number):
+                return number
+    raise ValueError(f"{label} must be a finite number.")
 
 
 def pose_components(record):
-    if record.kind != "course_tick" or not record.valid or not record.data.get("pose_valid"):
+    if record.kind not in ("course_tick", "gate_tick") or not record.valid:
         return None
+    if record.kind == "course_tick":
+        pose_valid = record.data.get("pose_valid")
+        if type(pose_valid) is not bool:
+            raise ValueError("pose_valid must be a boolean.")
+        if not pose_valid:
+            return None
     # Roboat course coordinates are starboard, ahead, clockwise.
     # ROS coordinates are forward, left, counterclockwise.
-    yaw = -record.data["heading"]
-    return float(record.data["y"]), -float(record.data["x"]), sin(yaw / 2), cos(yaw / 2)
+    yaw = -finite_value(record.data.get("heading"), "heading")
+    return (finite_value(record.data.get("y"), "y"), -finite_value(record.data.get("x"), "x"),
+            sin(yaw / 2), cos(yaw / 2))
 
 
 def make_publisher(node):
@@ -25,47 +45,117 @@ def make_publisher(node):
     from sensor_msgs.msg import Illuminance
     from std_msgs.msg import String
 
-    poses = node.create_publisher(PoseStamped, PREFIX + "/pose", 10)
-    light = node.create_publisher(Illuminance, PREFIX + "/illuminance", 10)
-    records = node.create_publisher(String, PREFIX + "/record", 10)
+    publishers = {
+        RECORD: node.create_publisher(String, f"{PREFIX}/{RECORD}", 10),
+        POSE: node.create_publisher(PoseStamped, f"{PREFIX}/{POSE}", 10),
+        LIGHT: node.create_publisher(Illuminance, f"{PREFIX}/{LIGHT}", 10),
+    }
 
-    def publish(record):
-        records.publish(String(data=record.to_json()))
-        stamp = node.get_clock().now().to_msg()
-        pose = pose_components(record)
-        if pose is not None:
+    def publish(record, topic, value):
+        publishers[RECORD].publish(String(data=record.to_json()))
+        if topic == POSE:
             message = PoseStamped()
             message.header.frame_id = "sim_course"
-            message.header.stamp = stamp
-            message.pose.position.x, message.pose.position.y = pose[:2]
-            message.pose.orientation.z, message.pose.orientation.w = pose[2:]
-            poses.publish(message)
-        elif record.kind == "illuminance" and record.valid:
+            message.header.stamp = node.get_clock().now().to_msg()
+            message.pose.position.x, message.pose.position.y = value[:2]
+            message.pose.orientation.z, message.pose.orientation.w = value[2:]
+            publishers[POSE].publish(message)
+        elif topic == LIGHT:
             message = Illuminance()
             message.header.frame_id = "sim_light_sensor"
-            message.header.stamp = stamp
-            message.illuminance = float(record.data["lux"])
-            light.publish(message)
+            message.header.stamp = node.get_clock().now().to_msg()
+            message.illuminance = value
+            publishers[LIGHT].publish(message)
 
-    return publish
+    return publishers, publish
 
 
 def replay_timeline(records):
-    """Use capture deltas; split a dock recording by device and ESP32 boot."""
-    origin = None
-    previous = None
-    clock = None
-    for record in records:
-        key = (record.run_id, record.source, record.data.get("boot_id"))
-        if origin is None:
-            origin = record.capture_seconds
-            clock = key
-        if key != clock or (previous is not None and record.capture_seconds < previous):
-            raise ValueError("Replay one chronological source and boot at a time.")
-        previous = record.capture_seconds
-        yield record.capture_seconds - origin, record
-    if origin is None:
+    """Replay one clock at a time, with delayed dock samples in capture order."""
+    records = list(records)
+    if not records:
         raise ValueError("Recording is empty.")
+
+    def clock(record):
+        return record.run_id, record.source, record.data.get("boot_id")
+
+    first_clock = clock(records[0])
+    if any(clock(record) != first_clock for record in records):
+        raise ValueError("Replay one chronological source and boot at a time.")
+    dock_log = all(record.kind == LIGHT for record in records)
+    if dock_log:
+        records.sort(key=lambda record: record.sequence)
+    origin = previous_time = records[0].capture_seconds
+    previous_sequence = None
+    for record in records:
+        if dock_log and record.sequence == previous_sequence:
+            raise ValueError(f"Duplicate illuminance sequence {record.sequence}.")
+        if record.capture_seconds < previous_time:
+            raise ValueError("Replay one chronological source and boot at a time.")
+        previous_time, previous_sequence = record.capture_seconds, record.sequence
+        yield record.capture_seconds - origin, record
+
+
+def prepare_frames(records, speed):
+    """Validate every typed payload before sending any ROS messages."""
+    for elapsed, record in replay_timeline(records):
+        try:
+            delay = finite_value(elapsed / speed, "Scaled replay time")
+            pose = pose_components(record)
+            if pose is not None:
+                yield delay, record, POSE, pose
+            elif record.kind == LIGHT and record.valid:
+                lux = finite_value(record.data.get("lux"), "lux")
+                if lux < 0:
+                    raise ValueError("lux must be nonnegative.")
+                yield delay, record, LIGHT, lux
+            else:
+                yield delay, record, None, None
+        except (ValueError, OverflowError) as error:
+            raise ValueError(f"{record.kind} sequence {record.sequence}: {error}") from error
+
+
+def publish_frames(frames, wait_seconds, wait_topics):
+    import rclpy
+    from rclpy.duration import Duration
+    from rclpy.signals import SignalHandlerOptions
+
+    # Let Python handle Ctrl+C and release ROS resources in the finally block.
+    rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+    node = None
+    try:
+        node = rclpy.create_node("roboat_offline_replay", enable_rosout=False,
+                                 start_parameter_services=False)
+        publishers, publish = make_publisher(node)
+        if wait_seconds is None:
+            # Preserve the default discovery grace for interactive use.
+            time.sleep(1)
+        else:
+            deadline = time.monotonic() + wait_seconds
+            pending = [name for name in wait_topics if not publishers[name].get_subscription_count()]
+            while pending and time.monotonic() < deadline:
+                time.sleep(0.02)
+                pending = [name for name in wait_topics if not publishers[name].get_subscription_count()]
+            if pending:
+                raise ValueError("No matched subscribers on " + ", ".join(
+                    publishers[name].topic_name for name in pending
+                ) + ".")
+
+        start = time.monotonic()
+        for delay, record, topic, value in frames:
+            remaining = start + delay - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+            publish(record, topic, value)
+
+        # Keep the node alive until matched reliable subscribers acknowledge the tail.
+        for publisher in publishers.values():
+            if publisher.get_subscription_count() and not publisher.wait_for_all_acked(Duration(seconds=2)):
+                raise ValueError(f"Timed out waiting for acknowledgments on {publisher.topic_name}.")
+    finally:
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
 
 
 def main():
@@ -74,38 +164,37 @@ def main():
     parser.add_argument("--speed", type=float, default=1)
     parser.add_argument("--source", help="Source filter for dock recordings")
     parser.add_argument("--boot", help="Boot ID filter for dock recordings")
-    parser.add_argument("--dry-run", action="store_true", help="Validate the timeline without ROS installed")
+    parser.add_argument("--wait-for-subscriber", type=float, metavar="SECONDS",
+                        help="Wait for discovery instead of starting after one second")
+    parser.add_argument("--wait-for-topic", choices=(RECORD, POSE, LIGHT), action="append",
+                        help="Topic to require before replaying (repeatable, default: record)")
+    parser.add_argument("--dry-run", action="store_true", help="Validate records without ROS installed")
     args = parser.parse_args()
     if not isfinite(args.speed) or args.speed <= 0:
         parser.error("Speed must be finite and positive.")
+    wait_seconds = args.wait_for_subscriber
+    if wait_seconds is not None and (not isfinite(wait_seconds) or wait_seconds <= 0):
+        parser.error("Subscriber wait must be finite and positive.")
+    if args.wait_for_topic and wait_seconds is None:
+        parser.error("--wait-for-topic requires --wait-for-subscriber.")
+    wait_topics = dict.fromkeys(args.wait_for_topic or [RECORD])
 
     try:
         with args.input.open(encoding="utf-8") as stream:
-            records = [record for record in read_records(stream)
-                       if (args.source is None or record.source == args.source)
-                       and (args.boot is None or record.data.get("boot_id") == args.boot)]
-        timeline = list(replay_timeline(records))
+            records = (
+                record for record in read_records(stream)
+                if (args.source is None or record.source == args.source)
+                and (args.boot is None or record.data.get("boot_id") == args.boot)
+            )
+            frames = list(prepare_frames(records, args.speed))
+        available_topics = {RECORD} | {topic for _, _, topic, _ in frames if topic is not None}
+        if unavailable := set(wait_topics) - available_topics:
+            raise ValueError("Recording has no valid messages for " + ", ".join(sorted(unavailable)) + ".")
         if args.dry_run:
-            print(f"Validated {len(timeline)} messages over {timeline[-1][0]:.2f} simulated seconds.")
+            duration = frames[-1][1].capture_seconds - frames[0][1].capture_seconds
+            print(f"Validated {len(frames)} records over {duration:.2f} capture seconds.")
             return
-        import rclpy
-
-        rclpy.init(args=[])
-        node = rclpy.create_node("roboat_offline_replay")
-        try:
-            publish = make_publisher(node)
-            # Allow discovery before the first sample.
-            time.sleep(1)
-            start = time.monotonic()
-            for elapsed, record in timeline:
-                remaining = start + elapsed / args.speed - time.monotonic()
-                if remaining > 0:
-                    time.sleep(remaining)
-                publish(record)
-                rclpy.spin_once(node, timeout_sec=0)
-        finally:
-            node.destroy_node()
-            rclpy.try_shutdown()
+        publish_frames(frames, wait_seconds, wait_topics)
     except ImportError:
         parser.error("ROS 2 Jazzy Python packages are unavailable. Source the Jazzy setup or use --dry-run.")
     except (OSError, ValueError, KeyError) as error:

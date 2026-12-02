@@ -1,5 +1,11 @@
-"""Runtime ROS test executed only in the Jazzy CI container."""
+"""Exercise the offline replay command with separate publishers and subscribers."""
 
+import json
+from math import cos, isclose, sin
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import time
 
 import rclpy
@@ -7,32 +13,130 @@ from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import Illuminance
 from std_msgs.msg import String
 
-from roboat.core.records import Record
-from roboat.simulation.ros_replay import PREFIX, make_publisher
+from roboat.core.records import read_records, write_record
+from roboat.simulation.course import course_records
+from roboat.simulation.esp32 import sample
+from roboat.telemetry.dock import SampleLog
+
+
+PREFIX = "/roboat/sim"
+TOPIC_TYPES = {"record": String, "pose": PoseStamped, "illuminance": Illuminance}
+
+
+def receive_replay(node, path, typed_topic, *selectors):
+    received = {topic: [] for topic in TOPIC_TYPES}
+    subscriptions = [
+        node.create_subscription(message_type, f"{PREFIX}/{topic}", received[topic].append, 1024)
+        for topic, message_type in TOPIC_TYPES.items()
+    ]
+    command = [
+        sys.executable, "-m", "roboat.simulation.ros_replay", str(path), "--speed", "8",
+        "--wait-for-subscriber", "12", "--wait-for-topic", "record",
+        "--wait-for-topic", typed_topic, *selectors,
+    ]
+    try:
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True) as process:
+            deadline = time.monotonic() + 25
+            settled = None
+            while time.monotonic() < deadline:
+                rclpy.spin_once(node, timeout_sec=0.05)
+                if process.poll() is None:
+                    continue
+                if process.returncode:
+                    break
+                # Drain callbacks after the publisher has sent and acknowledged its final sample.
+                if settled is None:
+                    settled = time.monotonic() + 0.4
+                elif time.monotonic() >= settled:
+                    break
+            if process.poll() is None:
+                process.kill()
+                output, _ = process.communicate()
+                raise AssertionError(f"Replay timed out: {output}")
+            output, _ = process.communicate()
+            assert process.returncode == 0, f"Replay of {path.name} failed: {output}"
+    finally:
+        for subscription in subscriptions:
+            node.destroy_subscription(subscription)
+    return received
+
+
+def assert_records(messages, expected):
+    published = [json.loads(message.data) for message in messages]
+    originals = [json.loads(record.to_json()) for record in expected]
+    assert len(published) == len(originals), (len(published), len(originals))
+    for actual, original in zip(published, originals):
+        assert actual == original, f"Unexpected record at sequence {original['sequence']}"
+
+
+def assert_header(header, frame):
+    assert header.frame_id == frame
+    assert header.stamp.sec > 0
+
+
+def check_course(node, directory):
+    records = list(course_records("ros-smoke", "integration", "gate", case="invalid_range"))
+    path = directory / "gate.jsonl"
+    with path.open("w", encoding="utf-8") as stream:
+        for record in records:
+            write_record(stream, record)
+    assert records[-1].data["phase"] == "aborted"
+    assert not records[-1].data["pose_valid"]
+    received = receive_replay(node, path, "pose")
+    assert_records(received["record"], records)
+    assert not received["illuminance"]
+
+    expected = [record.data for record in records if record.kind == "course_tick"
+                and record.valid and record.data["pose_valid"]]
+    assert len(received["pose"]) == len(expected), (len(received["pose"]), len(expected))
+    for message, original in zip(received["pose"], expected):
+        assert_header(message.header, "sim_course")
+        assert (message.pose.position.x, message.pose.position.y) == (original["y"], -original["x"])
+        yaw = -original["heading"]
+        assert isclose(message.pose.orientation.z, sin(yaw / 2), abs_tol=1e-10)
+        assert isclose(message.pose.orientation.w, cos(yaw / 2), abs_tol=1e-10)
+    print(f"Gate replay delivered {len(records)} records and {len(expected)} valid poses.")
+
+
+def check_dock(node, directory):
+    path = directory / "dock.jsonl"
+    log = SampleLog(path, "ros-smoke", "integration")
+    packets = (
+        sample(0),
+        dict(sample(0), device_id="second-sensor"),
+        dict(sample(2), valid=False, lux=None),
+        dict(sample(1), transmit_uptime_ms=3000),
+        sample(0, boot="new-boot"),
+        sample(4),
+    )
+    for index, packet in enumerate(packets):
+        assert log.accept(packet, received_seconds=100 + index)
+    source = "esp32:simulated-light"
+    boot = "bench-fixture"
+    with path.open(encoding="utf-8") as stream:
+        original = [record for record in read_records(stream)
+                    if record.source == source and record.data["boot_id"] == boot]
+    assert [record.sequence for record in original] == [0, 2, 1, 4]
+    expected = sorted(original, key=lambda record: record.sequence)
+    received = receive_replay(node, path, "illuminance", "--source", source, "--boot", boot)
+    assert_records(received["record"], expected)
+    assert not received["pose"]
+    assert [message.illuminance for message in received["illuminance"]] == [
+        record.data["lux"] for record in expected if record.valid
+    ]
+    for message in received["illuminance"]:
+        assert_header(message.header, "sim_light_sensor")
+    print(f"Dock replay delivered {len(expected)} records and {len(received['illuminance'])} valid lux samples.")
 
 
 def main():
     rclpy.init(args=[])
     node = rclpy.create_node("roboat_replay_smoke")
     try:
-        publish = make_publisher(node)
-        poses, lux, records = [], [], []
-        topics = ((PoseStamped, "/pose", poses), (Illuminance, "/illuminance", lux),
-                  (String, "/record", records))
-        subscriptions = [node.create_subscription(kind, PREFIX + topic, target.append, 10)
-                         for kind, topic, target in topics]
-        pose = Record("run", "course", 1, 0, "test", "course_tick", True,
-                      {"x": 2, "y": 3, "heading": 0, "pose_valid": True})
-        light = Record("run", "esp32", 1, 0, "test", "illuminance", True, {"lux": 225})
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and not all(target for _, _, target in topics):
-            publish(pose)
-            publish(light)
-            for _ in subscriptions:
-                rclpy.spin_once(node, timeout_sec=0.15)
-        assert poses and lux and records, "Expected pose, illuminance, and record topics"
-        assert (poses[0].pose.position.x, poses[0].pose.position.y) == (3, -2)
-        assert lux[0].illuminance == 225
+        with TemporaryDirectory() as path:
+            check_course(node, Path(path))
+            check_dock(node, Path(path))
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
