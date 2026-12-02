@@ -1,6 +1,37 @@
-# Solo development with Codex
+# Roboat development workflow
 
-Use the Windows Roboat checkout for coding, simulation, and review. [AGENTS.md](../AGENTS.md) holds the repository instructions. [CLAUDE.md](../CLAUDE.md) imports the same instructions for Claude Code compatibility. Both entry points lead to the [software plan](software-plan.md) for acceptance criteria and the [development handoff](development-handoff.md) for current decisions, evidence, and open checks. A fresh session can recover that context from Git while each client retains its own chat history.
+Use a local Roboat checkout for coding, simulation, and review. Codex reads [AGENTS.md](../AGENTS.md), and Claude Code reads it through the import in [CLAUDE.md](../CLAUDE.md). Both entry points lead to the [software plan](software-plan.md) for acceptance criteria and the [development handoff](development-handoff.md) for current decisions, evidence, and open checks. A fresh session recovers that context from Git while each client retains its own chat history.
+
+## Work together from two computers
+
+Each developer uses their own GitHub account and coding tool. Use the [Roboat repository](https://github.com/karth1k-duv/Roboat) as the shared base. Before starting in parallel, agree on two tasks, a base commit, and which files each task owns. Record the work in separate pull requests so each developer can review and test the other's change. If both tasks need the same interface or file, agree on its change first and merge that work before starting the dependent task.
+
+**Codex on the owner’s computer.** From the existing checkout, fetch the shared base and start a task branch. Replace `my-task` with a short task name.
+
+```sh
+git fetch origin
+git switch -c codex/my-task origin/main
+git rev-parse HEAD
+```
+
+**Claude Code on the collaborator’s computer.** Fork Roboat from your own GitHub account, then clone your fork. Replace `YOUR_GITHUB_USERNAME` and `my-task` before running these commands. The `upstream` remote points to the shared repository, while `origin` points to your fork.
+
+```sh
+git clone https://github.com/YOUR_GITHUB_USERNAME/Roboat.git
+cd Roboat
+git remote add upstream https://github.com/karth1k-duv/Roboat.git
+git fetch upstream
+git switch -c claude/my-task upstream/main
+git rev-parse HEAD
+```
+
+For later tasks, fetch the shared base again and create a new branch. Compare the starting SHAs. If `main` moved after you agreed on the base, use the agreed SHA in place of `origin/main` or `upstream/main` when creating the task branch.
+
+Open Codex or Claude Code from the root of your own checkout. In a fresh Claude Code session, `/context all` shows the loaded project instruction files. Give either agent a focused assignment, such as the following.
+
+> Read the repository instructions and development handoff. Work on this task and its acceptance criteria on the current branch. Stay within the files we agreed on. Run the offline tests and report the results and any pending checks for the pull request.
+
+After verification, each developer runs `git push -u origin HEAD` and opens a pull request targeting `karth1k-duv/Roboat:main`. For the collaborator, the head branch is on their fork. The other developer can review the exact PR diff while continuing on their own branch. After the owner merges the first PR, check the second PR against the updated `main` and rerun tests if it needs changes. Record durable decisions in the shared handoff when integrating so both developers get the same update on their next fetch. [GitHub fork and pull request guide](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo)
 
 ## Route work by complexity
 
@@ -42,4 +73,4 @@ Give each worker the base SHA, assigned files and worktree path, dependencies, a
 
 ## Jetson AGX Orin
 
-Keep coding sessions and their account credentials on the internet-connected laptop. Use [offline simulation and replay](offline-simulation.md) for local verification. For hardware validation, use SSH over Roboat-Pilot for native ARM64 checks and follow the [Jetson inventory checklist](development-handoff.md#pending-checks) before measuring inference performance. Use the [documented deploy path](../README.md#deploy-to-the-jetson) for pilot service updates. The onboard software runs without a coding agent or internet access.
+Keep coding sessions and their account credentials on the internet-connected development computers. Use [offline simulation and replay](offline-simulation.md) for local verification. For hardware validation, use SSH over Roboat-Pilot for native ARM64 checks and follow the [Jetson inventory checklist](development-handoff.md#pending-checks) before measuring inference performance. Use the [documented deploy path](../README.md#deploy-to-the-jetson) for pilot service updates. The onboard software runs without a coding agent or internet access.
