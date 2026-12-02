@@ -17,7 +17,7 @@ constexpr int PWM_STEP = 6;
 
 constexpr uint8_t SERVO_SIGNAL_PIN = 9;
 constexpr int SERVO_POSITION_A_US = 1400;
-constexpr int SERVO_POSITION_B_US = 1600;
+constexpr int SERVO_POSITION_B_US = 1700;
 static_assert(SERVO_POSITION_A_US >= MIN_PULSE_WIDTH && SERVO_POSITION_A_US <= MAX_PULSE_WIDTH &&
               SERVO_POSITION_B_US >= MIN_PULSE_WIDTH && SERVO_POSITION_B_US <= MAX_PULSE_WIDTH,
               "Servo position must be within the Arduino Servo library's default pulse range.");

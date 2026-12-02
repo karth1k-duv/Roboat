@@ -14,5 +14,6 @@ Use this page to resume work across coding and review sessions. Keep current dec
 
 ## Pending checks
 
+- The [Uno sketch](../BoatController/BoatController.ino) sets A to 1400 µs and B to 1700 µs. A is the startup and STOP position. The Uno compile and 45 Python tests passed. A separate upload and detached-servo bench check are pending. Follow the [bench procedure](hardware.md#two-position-ds3218mg-servo).
 - Verify the exact Orin module SKU, then install and validate a compatible ZED SDK and native ROS 2 Jazzy through a separate setup session. The Dec 2 check found neither `pyzed` nor `rclpy` in the Jetson system Python. USB camera previews are available before SDK setup. See the [offline ROS checks](offline-simulation.md#verification-and-remaining-work).
 - The [hardware inventory](competition-requirements.md#hardware-status) tracks the Uno, camera, ESP32, and network checks. Keep bench and field evidence separate from offline test results.
