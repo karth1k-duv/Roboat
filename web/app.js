@@ -312,8 +312,9 @@ function renderActuator() {
   ui.actuatorState.dataset.armed = actuatorArmed;
   setText(ui.actuatorState, actuatorArmed ? "Armed" : "Disarmed");
   const label = status?.simulated ? "Simulated position" : "Commanded position";
+  const position = { A: "Up", B: "Down" }[info?.position] ?? "unknown";
   setText(ui.actuatorStatus, actuatorNotice || (info?.online
-    ? `${label} ${info.position}. Arm for one position change.`
+    ? `${label} ${position}. Arm for one position change.`
     : "Actuator link unavailable."));
 }
 

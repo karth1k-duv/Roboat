@@ -43,10 +43,10 @@ Power the Uno as usual over USB and connect only the supply negative to Uno GND.
 Disconnect the D4 switch. With propulsion power disconnected and the servo detached from its linkage, upload the sketch and start the normal `python server.py --serial PORT --pilot-password-file PATH` service with your Uno device path. Update both the sketch and the server for live servo control. The existing `--simulate` flag lets you test the same controls without an Uno.
 
 1. Enter the pilot password and click **Arm actuator**. Drive controls can stay disarmed.
-2. Select **Set position A** or **Set position B**, or press **T** on the keyboard or **X** on an enabled Xbox controller to select the other position. The arm allows one move. To change the key or button, open **Settings** and edit **Toggle actuator** for the relevant device.
+2. Select **Up** (A) or **Down** (B), or press **T** on the keyboard or **X** on an enabled Xbox controller to select the other position. The arm allows one move. To change the key or button, open **Settings** and edit **Toggle actuator** for the relevant device.
 3. In Real time, the panel shows the Uno-acknowledged commanded position. The servo holds that position while the pilot page and serial link remain active. Check that **STOP** and loss of the serial link both command B while the Uno and servo still have power. Simulation continues to use A as its rest position.
 
-The Uno commands B (1700 µs) at startup. Arm the actuator and select A to command 1400 µs. Each arm allows one move. STOP returns to B and disarms. In Real time, loss of the browser heartbeat for 350 ms or loss of actuator frames to the Uno for 300 ms also returns to B and disarms. The browser stops control when the pilot page loses focus. Adjust `SERVO_POSITION_A_US` and `SERVO_POSITION_B_US` in the sketch and upload again to change them.
+The Uno commands **Down** (B, 1700 µs) at startup. Arm the actuator and select **Up** (A) to command 1400 µs. Each arm allows one move. STOP returns to **Down** and disarms. In Real time, loss of the browser heartbeat for 350 ms or loss of actuator frames to the Uno for 300 ms also returns to **Down** and disarms. The browser stops control when the pilot page loses focus. Adjust `SERVO_POSITION_A_US` and `SERVO_POSITION_B_US` in the sketch and upload again to change them.
 
 ## ZED 2i mounting and dry check
 

@@ -12,6 +12,8 @@ Use this page to resume work across coding and review sessions. Keep current dec
 - The [read-only monitor](http://10.42.43.1:8082/) also remains available. The dock receiver accepted a status request from the Jetson and was waiting for its first physical ESP32 reading.
 - Bench run `bench-uno-2026-12-02-FyujkqrF` uploaded the [Uno sketch](../BoatController/BoatController.ino) that commands B (1700 µs) on startup and STOP. The Uno compile and AVRDUDE readback matched all 5,772 firmware bytes. A serial query after reset reported B while disarmed. The Jetson [Pilot](https://10.42.43.1:8443/) acknowledged A (1400 µs) on command, then B after STOP, with zero propulsion output. The live service is active and boot-enabled, and Pilot was left in Real time with both controls disarmed. The 46 Python tests passed, including the check that Pilot accepts either firmware's reported STOP position only when disarmed. The previous firmware and Pilot server are backed up under `~/firmware-backups/bench-uno-2026-12-02-FyujkqrF/` on the Jetson. The laptop evidence is under `runs/bench-uno-2026-12-02-FyujkqrF/dock/`.
 
+- Pilot labels the 1400 µs command **Up** (A) and the 1700 µs command **Down** (B). Verified the buttons and status mapping in JavaScript and checked the live Jetson HTTPS page and status endpoint. Pilot remained online in Real time at Down with both controls disarmed and zero motor output. See the [actuator controls](hardware.md#two-position-ds3218mg-servo).
+
 ## Pending checks
 
 - The Uno acknowledged the servo commands over USB with the mechanism detached. Physical travel and a sustained USB link check remain open after a transient USB disconnect during the bench run. Follow the [bench procedure](hardware.md#two-position-ds3218mg-servo).
