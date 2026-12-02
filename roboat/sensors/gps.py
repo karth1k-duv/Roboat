@@ -98,6 +98,26 @@ def decode_rmc(sentence, received_seconds):
     }
 
 
+def _is_actuator_serial(device):
+    # Opening a controller port can reset the board through DTR even without writes.
+    if any(name in os.path.basename(device).lower() for name in ("arduino", "elegoo")):
+        return True
+
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return False
+
+    path = os.path.normcase(os.path.realpath(device))
+    for port in list_ports.comports():
+        if os.path.normcase(os.path.realpath(port.device)) != path:
+            continue
+        name = f"{port.manufacturer or ''} {port.product or ''}".lower()
+        if port.vid in {0x2341, 0x2A03} or "arduino" in name or "elegoo" in name:
+            return True
+    return False
+
+
 def iter_gps(device, baud=38400, shutdown=None):
     """Yield (capture_seconds, valid, data). Stop when shutdown is set."""
     done = Event() if shutdown is None else shutdown
@@ -112,6 +132,9 @@ def iter_gps(device, baud=38400, shutdown=None):
     options = {"exclusive": True} if os.name == "posix" else {}
     while not done.is_set():
         try:
+            if _is_actuator_serial(device):
+                yield _unavailable("controller_serial_rejected", time.time())
+                return
             with serial.Serial(device, baudrate=baud, timeout=READ_TIMEOUT_SECONDS, **options) as port:
                 last_rmc = time.monotonic()
                 stale = False

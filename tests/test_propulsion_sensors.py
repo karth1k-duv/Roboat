@@ -79,6 +79,22 @@ class GpsTest(unittest.TestCase):
         self.assertEqual(port.read_until.call_count, 6)
         port.read_until.assert_called_with(size=gps.MAX_NMEA_BYTES)
 
+    def test_refuses_known_motor_controller_ports_before_opening(self):
+        serial = ModuleType("serial")
+        serial.Serial = Mock()
+        serial.SerialException = OSError
+        tools = serial.tools = ModuleType("serial.tools")
+        tools.list_ports = SimpleNamespace(comports=lambda: [
+            SimpleNamespace(device="pilot-alias", vid=0x2341, manufacturer=None, product=None),
+        ])
+        with patch.dict(sys.modules, {"serial": serial, "serial.tools": tools}):
+            for device in ("pilot-alias", "/dev/serial/by-id/usb-Arduino_Uno-if00"):
+                with self.subTest(device=device):
+                    _, valid, data = next(gps.iter_gps(device))
+                    self.assertFalse(valid)
+                    self.assertEqual(data["status"], "controller_serial_rejected")
+        serial.Serial.assert_not_called()
+
     def test_port_failure_reconnects_without_writing_to_receiver(self):
         done = Mock(wraps=Event())
         done.wait.return_value = False
