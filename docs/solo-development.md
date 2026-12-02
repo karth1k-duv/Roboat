@@ -4,21 +4,20 @@ Use a local Roboat checkout for coding, simulation, and review. Codex reads [AGE
 
 ## Work together from two computers
 
-Each developer uses their own GitHub account and a checkout of the [same Roboat repository](https://github.com/karth1k-duv/Roboat). The owner uses Codex on `main`. The collaborator uses Claude Code on `claude`. Before starting, agree on each task and which files it owns. If both tasks need the same interface or file, agree on its change before starting the dependent work.
+Each developer uses their own GitHub account and a checkout of the [same Roboat repository](https://github.com/karth1k-duv/Roboat). The owner works on `main`, and the collaborator works on `claude`. Both can use either coding tool. Before starting, agree on each task and which files it owns. If both tasks need the same interface or file, agree on its change before starting the dependent work.
 
-**Codex on the owner’s computer.** Open the existing checkout on `main` and bring it up to date.
+**Owner’s checkout.** Open the existing checkout on `main` and bring it up to date.
 
 ```sh
 git switch main
 git pull --ff-only origin main
 ```
 
-**Claude Code on the collaborator’s computer.** Clone the shared repo with `claude` checked out. To push, use a GitHub account with collaborator access to Roboat. [GitHub collaborator setup](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/inviting-collaborators-to-a-personal-repository)
+**Collaborator’s checkout.** Clone the shared repo with `claude` checked out. To push, use a GitHub account with collaborator access to Roboat. [GitHub collaborator setup](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/inviting-collaborators-to-a-personal-repository)
 
 ```sh
 git clone --branch claude https://github.com/karth1k-duv/Roboat.git
 cd Roboat
-claude
 ```
 
 Before each new task, the collaborator fetches `origin` and merges `origin/main` into `claude` to pick up the latest shared instructions, software plan, and handoff. If one of those files changed on both branches, resolve it together before continuing.

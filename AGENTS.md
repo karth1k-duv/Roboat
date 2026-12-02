@@ -1,11 +1,20 @@
 # Roboat
 
-Read [the Roboat 2027 software plan](docs/software-plan.md) and the [current development handoff](docs/development-handoff.md) at the start of a coding or review task. Keep the pilot, firmware, and gate simulation entry points stable as new subsystems are added. Record which acceptance criteria a change covers and how they were verified.
+These rules apply to Codex and Claude Code on both developers’ computers. Start each task with the relevant sections of the [2027 software plan](docs/software-plan.md) and [development handoff](docs/development-handoff.md). Search narrowly and read only the files, diffs, and logs needed for the task. Pass focused context to workers and summarize results without repeating logs.
 
-Update the handoff when project status, decisions, or pending checks change. Link to the commit, test result, or project document that supports the update.
+## Evidence
 
-Follow the [development workflow](docs/solo-development.md). When the two developers work in parallel, the owner works on `main` with Codex and the collaborator works on `claude` with Claude Code. Integrate changes through a [pull request from `claude` into `main`](docs/solo-development.md#work-together-from-two-computers). Use one agent for routine or sequential work. For parallel assignments within one Codex session, the primary session coordinates and integrates, and each editing worker gets its own worktree. Keep AI-assisted work on development computers and deployment in the separately initiated Jetson workflow.
+- Verify behavior from the code or a test, hardware claims from bench evidence, and scoring claims from organizer sources. Mark assumptions, missing evidence, and checks still pending. Report actual commands and results. Claim a check passed only with evidence.
+- Record the acceptance criteria covered and how they were verified. Update the handoff when status, decisions, or pending checks change, and cite the supporting commit, run ID, or source.
 
+## Collaboration
+
+- Follow the [development workflow](docs/solo-development.md). Either developer can use either tool. The owner works on `main`, and the collaborator works on `claude`. Integrate `claude` through a [pull request to `main`](docs/solo-development.md#work-together-from-two-computers).
+- Use one agent for routine work and one writer per checkout. For parallel edits, the primary session coordinates the work and gives each additional editing agent its own worktree. Keep deployment in the separate Jetson workflow.
+
+## Roboat checks
+
+- Keep the pilot, firmware, and gate simulation entry points stable as new subsystems are added.
 - Keep simulation, dataset replay, scoring, and research independent of live motor or actuator output.
 - Extend the shared record format for new sensors and mission evidence. Preserve source, sequence, capture time, validity, and software revision.
 - Store scored eligibility and points in a versioned rules file. Treat historical rules as practice inputs until the organizers confirm the applicable rules.
