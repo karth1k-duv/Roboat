@@ -1,0 +1,218 @@
+"""Serve the independent, loopback-only Roboat Propulsion Lab."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+from threading import Event, Thread
+from urllib.parse import urlsplit
+
+from roboat.propulsion.acquisition import acquire_adapter, poll_motor, run_simulation
+from roboat.propulsion.recording import TrialConflict, TrialRecorder, records_csv
+
+
+REPO = Path(__file__).resolve().parents[2]
+WEB = REPO / "web"
+PAGES = {
+    "/": ("propulsion-test.html", "text/html"),
+    "/propulsion-test.html": ("propulsion-test.html", "text/html"),
+    "/propulsion-test.js": ("propulsion-test.js", "text/javascript"),
+    "/propulsion-test.css": ("propulsion-test.css", "text/css"),
+    "/style.css": ("style.css", "text/css"),
+}
+EXPORT = re.compile(r"/api/runs/([A-Za-z0-9][A-Za-z0-9_-]{0,79})/(records\.csv|records\.jsonl|report\.json)")
+MAX_REQUEST_BYTES = 4096
+
+
+class LabHandler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(2)
+
+    def log_message(self, *_args):
+        pass
+
+    def respond(self, status, body, content_type="application/json"):
+        if isinstance(body, dict):
+            body = json.dumps(body, allow_nan=False)
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def local_request(self):
+        port = self.server.server_port
+        hosts = {"127.0.0.1", "localhost"} if port == 80 else {f"127.0.0.1:{port}", f"localhost:{port}"}
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        if host not in hosts or (origin is not None and origin != f"http://{host}"):
+            self.respond(403, {"error": "Use the local Propulsion Lab address."})
+            return False
+        return True
+
+    def read_json(self):
+        if self.headers.get_content_type() != "application/json":
+            raise ValueError("The request must contain JSON.")
+        size = int(self.headers.get("Content-Length", "0"))
+        if not 0 < size <= MAX_REQUEST_BYTES:
+            raise ValueError(f"The request must be 1–{MAX_REQUEST_BYTES} bytes.")
+        body = json.loads(self.rfile.read(size))
+        if not isinstance(body, dict):
+            raise ValueError("The request must be a JSON object.")
+        return body
+
+    def do_POST(self):
+        if not self.local_request():
+            return
+        recorder = self.server.recorder
+        path = urlsplit(self.path).path
+        if path not in ("/api/start", "/api/stop"):
+            self.respond(404, {"error": "Unknown recording endpoint."})
+            return
+        try:
+            body = self.read_json()
+        except (ValueError, RecursionError):
+            self.respond(400, {"error": "Send a valid JSON request of at most 4096 bytes."})
+            return
+        try:
+            state = recorder.start(body) if path == "/api/start" else recorder.stop()
+        except TrialConflict as error:
+            self.respond(409, {"error": str(error)})
+        except ValueError as error:
+            self.respond(400, {"error": str(error)})
+        except OSError:
+            self.respond(503, {"error": "The Propulsion Lab could not write to its archive."})
+        else:
+            self.respond(200, state)
+
+    def do_GET(self):
+        if not self.local_request():
+            return
+        recorder = self.server.recorder
+        path = urlsplit(self.path).path
+        if path in PAGES:
+            filename, content_type = PAGES[path]
+            try:
+                payload = (WEB / filename).read_bytes()
+            except OSError:
+                self.respond(404, {"error": "Dashboard asset is unavailable."})
+            else:
+                self.respond(200, payload, content_type)
+        elif path == "/api/status":
+            self.respond(200, recorder.snapshot())
+        elif path == "/api/runs":
+            self.respond(200, {"runs": recorder.history()})
+        elif match := EXPORT.fullmatch(path):
+            self.export(recorder, *match.groups())
+        else:
+            self.respond(404, {"error": "Unknown Propulsion Lab endpoint."})
+
+    def export(self, recorder, run_id, filename):
+        try:
+            run, records = recorder.load(run_id)
+            if filename == "records.csv":
+                payload, content_type = records_csv(records), "text/csv"
+            elif filename == "records.jsonl":
+                payload = "".join(record.to_json() + "\n" for record in records)
+                content_type = "application/x-ndjson"
+            else:
+                from roboat.propulsion.analysis import analyze
+
+                payload, content_type = {"run": run, **analyze(records)}, "application/json"
+        except FileNotFoundError:
+            self.respond(404, {"error": "Unknown or incomplete propulsion run."})
+        except (OSError, ValueError, KeyError):
+            self.respond(409, {"error": "The propulsion archive did not pass verification."})
+        else:
+            self.respond(200, payload, content_type)
+
+
+def make_server(recorder, port):
+    server = ThreadingHTTPServer(("127.0.0.1", port), LabHandler)
+    server.recorder = recorder
+    return server
+
+
+def find_revision():
+    try:
+        value = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=REPO, text=True, stderr=subprocess.DEVNULL, timeout=2,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return value or "unknown"
+
+
+def start_sources(recorder, args, shutdown):
+    def worker(target, *args, **kwargs):
+        Thread(target=target, args=(recorder, shutdown, *args), kwargs=kwargs, daemon=True).start()
+
+    if args.simulate:
+        worker(run_simulation)
+        return
+    if not args.no_pilot:
+        worker(poll_motor, args.pilot_port)
+    if args.gps_port:
+        from roboat.sensors.gps import iter_gps
+
+        worker(acquire_adapter, "gps", "usb-gnss", iter_gps, args.gps_port, baud=args.gps_baud)
+    if args.zed or args.zed_serial is not None:
+        from roboat.sensors.zed_imu import iter_zed_imu
+
+        worker(acquire_adapter, "imu", "zed-imu", iter_zed_imu, serial_number=args.zed_serial)
+
+
+def _interrupt(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8084)
+    parser.add_argument("--runs", type=Path, default=REPO / "runs")
+    parser.add_argument("--revision", default=os.getenv("ROBOAT_REVISION"), help="Git revision of a deployed build.")
+    parser.add_argument("--simulate", action="store_true", help="Generate offline fixtures with hardware I/O disabled.")
+    parser.add_argument("--pilot-port", type=int, default=8080, help="Loopback Pilot HTTP port to poll with GET.")
+    parser.add_argument("--no-pilot", action="store_true", help="Disable Pilot polling for a sensor-only session.")
+    parser.add_argument("--gps-port", help="GPS-only device path. Use its stable USB by-id name on Jetson.")
+    parser.add_argument("--gps-baud", type=int, default=38400)
+    parser.add_argument("--zed", action="store_true", help="Enable optional ZED SDK IMU acquisition.")
+    parser.add_argument("--zed-serial", type=int, help="Select a ZED camera by serial number and enable its IMU.")
+    args = parser.parse_args()
+    if args.simulate and (args.gps_port or args.zed or args.zed_serial is not None):
+        parser.error("Simulation cannot be combined with hardware sources.")
+    if not 1 <= args.port <= 65535 or not 1 <= args.pilot_port <= 65535 or args.gps_baud <= 0:
+        parser.error("Use valid TCP ports and a positive GPS baud rate.")
+    if args.port == args.pilot_port and not (args.no_pilot or args.simulate):
+        parser.error("The Propulsion Lab and Pilot must use different ports.")
+    if args.zed_serial is not None and args.zed_serial <= 0:
+        parser.error("The ZED serial number must be positive.")
+
+    recorder = TrialRecorder(args.runs, args.revision or find_revision(), simulated=args.simulate)
+    shutdown = Event()
+    signal.signal(signal.SIGTERM, _interrupt)
+    with make_server(recorder, args.port) as server:
+        start_sources(recorder, args, shutdown)
+        print(f"Propulsion Lab: http://127.0.0.1:{args.port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            shutdown.set()
+            recorder.stop(reason="service_shutdown")
+
+
+if __name__ == "__main__":
+    main()

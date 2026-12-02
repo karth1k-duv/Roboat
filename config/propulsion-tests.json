@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "hull": {"length_in": 96, "width_in": 40, "loaded_weight_lb": null},
+  "motors": [
+    {"id": "MK1", "label": "MK1 · Minn Kota Endura C2 30", "type": "brushed", "status": "Installed left"},
+    {"id": "MK2", "label": "MK2 · Minn Kota Endura C2 30", "type": "brushed", "status": "Installed right"},
+    {"id": "MK3", "label": "MK3 · Minn Kota Endura C2 30", "type": "brushed", "status": "Untested spare"},
+    {"id": "MK4", "label": "MK4 · Minn Kota Endura C2 30", "type": "brushed", "status": "Untested spare"},
+    {"id": "U92-1", "label": "U92-1 · ApisQueen U92", "type": "brushless", "status": "ESC interface unverified"},
+    {"id": "U92-2", "label": "U92-2 · ApisQueen U92", "type": "brushless", "status": "ESC interface unverified"}
+  ],
+  "batteries": [
+    {"id": "propulsion-1", "label": "Primary LiFePO4", "nominal_voltage_v": 12.8, "capacity_ah": 100, "continuous_current_a": null},
+    {"id": "propulsion-2", "label": "Proposed independent propulsion battery", "nominal_voltage_v": null, "capacity_ah": null, "continuous_current_a": null},
+    {"id": "electronics", "label": "Jackery electronics supply", "nominal_voltage_v": null, "capacity_ah": null, "continuous_current_a": null}
+  ],
+  "configurations": [
+    {"id": "minn_kota_pair", "label": "Two Minn Kotas", "motors": ["MK1", "MK2"], "batteries": ["propulsion-1"], "pilot_pwm_mapping": {"left": "MK1", "right": "MK2"}, "hardware_status": "Existing two-channel Pilot controller"},
+    {"id": "u92_pair", "label": "Two U92s", "motors": ["U92-1", "U92-2"], "batteries": ["propulsion-1"], "pilot_pwm_mapping": {}, "hardware_status": "ESC interface and battery suitability unverified"},
+    {"id": "mixed_four", "label": "Two Minn Kotas + two U92s", "motors": ["MK1", "MK2", "U92-1", "U92-2"], "batteries": ["propulsion-1", "propulsion-2"], "pilot_pwm_mapping": {"left": "MK1", "right": "MK2"}, "hardware_status": "U92 ESC interface and second battery unverified"}
+  ]
+}
