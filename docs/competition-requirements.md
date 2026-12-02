@@ -23,10 +23,10 @@ Treat the 2025 scoresheet as a practice checklist. The faculty lead confirms the
 
 | Item | Status | Next evidence |
 | --- | --- | --- |
-| AGX Orin | SSH verified Ubuntu 24.04, arm64, Python 3.12, L4T 39.2.2 and NVMe. Pilot service active. | Inventory CUDA and SDK compatibility before installing optional acquisition tools. |
-| Uno R3 and twin MD30C propulsion | Team-reported installed. Uno device absent at the last SSH check. | Identify the serial device on the bench and verify watchdogs under faculty supervision. |
-| Two ZED 2i cameras | Team-reported mounted. Video devices absent at the last SSH check. | Check serials, lens variants, USB path, loaded poses, and independent one-hour capture. |
-| EAP225 | Team-reported connected. Jetson Ethernet at 10.42.43.1 verified. | Identify the SSID, DHCP authority, and tested route to the dock receiver. |
+| AGX Orin | Dec 2 SSH verified Developer Kit, 61 GiB visible RAM, Ubuntu 24.04, L4T 39.2.2, CUDA 13.2, TensorRT 11.4.1, NVMe, and MODE_30W. | Confirm the module SKU and validate compatible SDK packages before benchmarking. |
+| Uno R3 and twin MD30C propulsion | The Jetson identified the Uno R3 at `/dev/ttyACM0`. Pilot status showed Simulation, disarmed controls, and zero motor output. | Verify watchdogs and physical outputs under faculty supervision. |
+| Two ZED 2i cameras | Both ZED 2i devices enumerated over 480 Mb/s USB paths. Both pilot preview endpoints returned JPEGs. | Verify camera serials, lens variants, loaded poses, USB 3 connectivity, SDK depth and IMU, and one-hour dual-camera capture. |
+| EAP225 and Roboat LAN | EAP225 team-reported. The laptop reached the Jetson over `EF2-Roboat2.4`, and the Jetson reached the dock receiver on the same LAN. | Confirm AP and DHCP configuration. Verify packets from the physical ESP32. |
 | Hull | Reported 96 × 40 in, cameras ±7 in from centerline, motor edge offset 4.25 in. | Measure loaded dimensions, taper, freeboard, camera pose, and motor center spacing. |
 | Carriage and DS3218MG | Team-reported installed. | Faculty inspection and independently recorded judge outcome. |
 | ESP32 and VEML7700 | Planned. | Bench meter comparison, enclosure check, and one-hour delivery test. |
