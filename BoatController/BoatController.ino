@@ -18,6 +18,7 @@ constexpr int PWM_STEP = 6;
 constexpr uint8_t SERVO_SIGNAL_PIN = 9;
 constexpr int SERVO_POSITION_A_US = 1400;
 constexpr int SERVO_POSITION_B_US = 1700;
+constexpr char SERVO_REST_POSITION = 'B';
 static_assert(SERVO_POSITION_A_US >= MIN_PULSE_WIDTH && SERVO_POSITION_A_US <= MAX_PULSE_WIDTH &&
               SERVO_POSITION_B_US >= MIN_PULSE_WIDTH && SERVO_POSITION_B_US <= MAX_PULSE_WIDTH,
               "Servo position must be within the Arduino Servo library's default pulse range.");
@@ -42,7 +43,7 @@ uint8_t used = 0;
 bool discard = false;
 
 Servo positionServo;
-char servoPosition = 'A';
+char servoPosition = SERVO_REST_POSITION;
 bool servoArmed = false;
 uint32_t lastServoCommand = 0;
 
@@ -53,8 +54,8 @@ void setServoPosition(char position) {
 
 void stopServo() {
   servoArmed = false;
-  if (servoPosition != 'A') {
-    setServoPosition('A');
+  if (servoPosition != SERVO_REST_POSITION) {
+    setServoPosition(SERVO_REST_POSITION);
   }
 }
 
@@ -218,7 +219,7 @@ void setup() {
   uint32_t now = millis();
   beginMotor(left, now);
   beginMotor(right, now);
-  setServoPosition('A');
+  setServoPosition(SERVO_REST_POSITION);
   positionServo.attach(SERVO_SIGNAL_PIN);
   Serial.begin(115200);
 }
@@ -228,7 +229,7 @@ void loop() {
   if (armed && now - lastCommand >= SERIAL_WATCHDOG_MS) {
     disarm(now);
   }
-  if ((servoArmed || servoPosition != 'A') && now - lastServoCommand >= SERIAL_WATCHDOG_MS) {
+  if ((servoArmed || servoPosition != SERVO_REST_POSITION) && now - lastServoCommand >= SERIAL_WATCHDOG_MS) {
     stopServo();
   }
   for (uint8_t count = 0; count < 64 && Serial.available(); ++count) {

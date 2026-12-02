@@ -165,6 +165,17 @@ class ActuatorTest(unittest.TestCase):
 
 
 class SerialActuatorTest(unittest.TestCase):
+    def test_stop_accepts_firmware_rest_position_only_when_disarmed(self):
+        serial = Mock()
+        port = serial.Serial.return_value
+        port.write.side_effect = len
+        port.read_until.side_effect = [b"OKS 1 A 0\n", b"OKS 2 B 0\n", b"OKS 3 B 1\n"]
+        link = ArduinoLink(serial, "test")
+        self.assertEqual(link.exchange_actuator("X"), "A")
+        self.assertEqual(link.exchange_actuator("X"), "B")
+        with self.assertRaisesRegex(OSError, "Unexpected actuator reply"):
+            link.exchange_actuator("X")
+
     def test_position_requires_matching_ack_and_disarmed_state(self):
         serial = Mock()
         port = serial.Serial.return_value

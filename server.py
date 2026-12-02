@@ -305,8 +305,9 @@ class ArduinoLink:
             raise OSError("No valid actuator reply.")
         message_id, position, armed = match.groups()
         position = position.decode("ascii")
+        # The firmware selects its STOP position; both versions must disarm.
         if (int(message_id) != self.message_id
-                or (command == "X" and (position != "A" or armed != b"0"))
+                or (command == "X" and armed != b"0")
                 or (command == "R" and armed != b"1")
                 or (command in ("A", "B") and (position != command or armed != b"0"))):
             raise OSError("Unexpected actuator reply.")
