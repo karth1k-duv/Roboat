@@ -1,0 +1,15 @@
+{
+  "ruleset": "aimm-icc-2025-practice-bonuses",
+  "source": "https://www.trine.edu/innovation-one/aimm/documents/Score%20LOG_2025.pdf",
+  "events": {
+    "task_autonomous": {"points": 10, "tasks": [1, 2, 3, 4, 5, 6, 7], "once_per_task": true},
+    "gps_agnostic": {"points": 5, "tasks": [1, 2, 3, 4, 5, 6, 7], "once_per_task": true},
+    "ir_radar_guidance": {"points": 5, "tasks": [1, 2, 3, 4, 5, 6, 7], "once_per_task": true},
+    "autonomous_transition": {"points": 10, "tasks": [1, 2, 3, 4, 5, 6, 7], "once_per_task": true},
+    "random_color_success": {"points": 25, "tasks": [4], "once_per_task": true},
+    "timed_gate_winner": {"points": 15, "tasks": [2, 3], "once_per_task": true},
+    "buoy_contact": {"points": -2, "tasks": [1, 2]},
+    "remote_intervention": {"points": -5},
+    "waterline_failed": {"points": -30, "tasks": [null], "once_per_task": true}
+  }
+}
