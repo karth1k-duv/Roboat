@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Roboat Course Replay</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui,sans-serif; background: #0c1722; color: #edf5f8; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 63rem; margin: auto; padding: 1rem; }
+h1, h2, p { margin: 0; }
+header { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; align-items: center; margin-bottom: 1rem; }
+header p, small, figcaption { color: #b0c8d2; }
+.panel { background: #142434; border: 1px solid #304657; border-radius: .8rem; padding: .9rem; }
+.workspace { display: grid; grid-template-columns: minmax(0,1fr) 17rem; gap: .9rem; }
+figure { margin: 0; }
+canvas { width: 100%; height: clamp(17rem, 53svh, 35rem); display: block; background: #0c1722; border-radius: .5rem; }
+figcaption { margin-top: .6rem; font-size: .84rem; }
+.timeline { display: flex; align-items: center; gap: .7rem; margin-top: 1rem; }
+.timeline input { flex: 1; min-width: 0; accent-color: #79dfcd; height: 2.75rem; }
+button { min-height: 2.75rem; padding: .5rem .9rem; border: 0; border-radius: .5rem; background: #79dfcd; color: #09251f; font: inherit; font-weight: 700; }
+button:focus-visible, input:focus-visible { outline: 2px solid white; outline-offset: 3px; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: .7rem; }
+dt { color: #b0c8d2; } dd { margin: 0; text-align: right; }
+#phase { color: #79dfcd; text-transform: capitalize; }
+#message { line-height: 1.5; }
+#events { list-style: none; padding: 0; display: grid; gap: .3rem; }
+#events button { width: 100%; text-align: left; background: #1b3041; color: #edf5f8; font-weight: 500; }
+@media (max-width: 680px) { .workspace { grid-template-columns: 1fr; } header h1 { font-size: 1.55rem; } }
+</style>
+</head>
+<body>
+<main>
+  <header><div><h1>Roboat Course Replay</h1><p id="run"></p></div><p>Offline simulation</p></header>
+  <div class="workspace">
+    <section class="panel" aria-label="Course replay">
+      <figure>
+        <canvas aria-label="Overhead course map with boat track and buoys" role="img"></canvas>
+        <figcaption>The teal line is the simulated track. Hollow markers are outside the simulated sensor view.</figcaption>
+      </figure>
+      <div class="timeline">
+        <button id="play" type="button">Play</button>
+        <input aria-label="Replay time" id="position" type="range" min="0" step="1" value="0">
+        <output id="time" for="position"></output>
+      </div>
+    </section>
+    <aside class="panel">
+      <h2 id="phase"></h2>
+      <p id="message"></p>
+      <dl>
+        <dt>Minimum clearance</dt><dd id="clearance"></dd>
+        <dt>Simulated PWM</dt><dd id="pwm"></dd>
+        <dt>Range</dt><dd id="ranges"></dd>
+      </dl>
+      <h2>Phase changes</h2>
+      <ul id="events"></ul>
+    </aside>
+  </div>
+</main>
+<script id="replay-data" type="application/json">__REPLAY_DATA__</script>
+<script>
+const {summary, ticks} = JSON.parse(document.querySelector("#replay-data").textContent);
+const element = id => document.getElementById(id);
+const canvas = document.querySelector("canvas");
+const context = canvas.getContext("2d");
+const slider = element("position");
+const play = element("play");
+const markers = summary.markers;
+let index = 0;
+let frame = null;
+const minY = Math.floor(Math.min(...ticks.map(tick => tick.y), ...markers.map(marker => marker.y))) - 2;
+const maxY = Math.ceil(Math.max(...ticks.map(tick => tick.y), ...markers.map(marker => marker.y))) + 2;
+const extent = Math.max(3, ...ticks.map(tick => Math.abs(tick.x)), ...markers.map(marker => Math.abs(marker.x))) + 1;
+element("run").textContent = [summary.course, summary.case.replaceAll("_", " "),
+  summary.hull_profile, "seed " + summary.seed, summary.run_id].join(" · ");
+slider.max = ticks.length - 1;
+
+function draw() {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const pixels = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * pixels);
+  canvas.height = Math.round(height * pixels);
+  context.setTransform(pixels, 0, 0, pixels, 0, 0);
+  const scale = Math.min((width - 38) / (2 * extent), (height - 38) / (maxY - minY));
+  const x = value => width / 2 + value * scale;
+  const y = value => height / 2 - (value - (maxY + minY) / 2) * scale;
+  context.font = "11px system-ui";
+  for (let metre = minY; metre <= maxY; metre += 2) {
+    context.strokeStyle = "#263e4d";
+    context.beginPath();
+    context.moveTo(0, y(metre));
+    context.lineTo(width, y(metre));
+    context.stroke();
+    context.fillStyle = "#b0c8d2";
+    context.fillText(metre + " m", 8, y(metre) - 4);
+  }
+  context.beginPath();
+  context.strokeStyle = "#79dfcd";
+  context.lineWidth = 2;
+  context.moveTo(x(ticks[0].x), y(ticks[0].y));
+  for (let point = 1; point <= index; point++) context.lineTo(x(ticks[point].x), y(ticks[point].y));
+  context.stroke();
+
+  const tick = ticks[index];
+  for (const marker of markers) {
+    const color = marker.label === "Green buoy" ? "#a9db79" : marker.label === "Red buoy" ? "#e98083" : "#facb8d";
+    context.strokeStyle = context.fillStyle = color;
+    context.beginPath();
+    context.arc(x(marker.x), y(marker.y), Math.max(4, marker.radius * scale), 0, Math.PI * 2);
+    if (tick.objects.some(object => object.label === marker.label)) context.fill();
+    else context.stroke();
+  }
+
+  const halfWidth = summary.beam_m * scale / 2;
+  const halfLength = summary.length_m * scale / 2;
+  context.save();
+  context.translate(x(tick.x), y(tick.y));
+  context.rotate(tick.heading);
+  context.fillStyle = "#79dfcd";
+  context.beginPath();
+  context.moveTo(0, -halfLength);
+  context.lineTo(halfWidth, -halfLength * .55);
+  context.lineTo(halfWidth, halfLength);
+  context.lineTo(-halfWidth, halfLength);
+  context.lineTo(-halfWidth, -halfLength * .55);
+  context.closePath();
+  context.fill();
+  context.restore();
+
+  element("phase").textContent = tick.phase;
+  element("message").textContent = tick.message;
+  element("time").textContent = tick.time.toFixed(2) + " s";
+  element("pwm").textContent = tick.target_pwm.join(" / ");
+  element("ranges").textContent = !tick.ranges_valid ? "Invalid" : tick.objects.length ? "Observed" : "Out of view";
+  element("clearance").textContent = summary.minimum_clearance_m.toFixed(2) + " m";
+  slider.value = index;
+  slider.setAttribute("aria-valuetext", element("time").textContent);
+}
+
+function pause() {
+  if (frame !== null) cancelAnimationFrame(frame);
+  frame = null;
+  play.textContent = "Play";
+}
+play.addEventListener("click", () => {
+  if (frame !== null) { pause(); return; }
+  if (index === ticks.length - 1) index = 0;
+  const start = performance.now() - ticks[index].time * 1000;
+  play.textContent = "Pause";
+  function update(now) {
+    while (index < ticks.length - 1 && ticks[index + 1].time * 1000 <= now - start) index++;
+    draw();
+    if (index === ticks.length - 1) pause();
+    else frame = requestAnimationFrame(update);
+  }
+  frame = requestAnimationFrame(update);
+});
+slider.addEventListener("input", () => { pause(); index = Number(slider.value); draw(); });
+for (const phase of summary.phases) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.textContent = phase.phase + " · " + phase.time.toFixed(2) + " s";
+  button.addEventListener("click", () => {
+    pause();
+    index = ticks.findIndex(tick => tick.time === phase.time);
+    draw();
+  });
+  item.append(button);
+  element("events").append(item);
+}
+new ResizeObserver(draw).observe(canvas);
+draw();
+</script>
+</body>
+</html>

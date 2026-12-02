@@ -6,8 +6,8 @@ import json
 from pathlib import Path
 
 from gate import GateSimulation
+from roboat.core.drive_math import mix
 from roboat.core.records import Record, read_records, write_record
-from server import mix
 
 
 def gate_records(run_id, revision):

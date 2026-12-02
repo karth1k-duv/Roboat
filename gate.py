@@ -17,6 +17,17 @@ def yaw_error(angle):
     return atan2(sin(angle), cos(angle))
 
 
+def advance_pose(pose, applied, dt, current=0.05):
+    left, right = (pwm / 255 for pwm in applied)
+    heading = yaw_error(pose.heading + 0.8 * (left - right) * dt)
+    speed = 0.9 * (left + right)
+    return GatePose(
+        pose.x + (speed * sin(heading) + current) * dt,
+        pose.y + speed * cos(heading) * dt,
+        heading,
+    )
+
+
 class GateNavigator:
     def __init__(self, opening_m, length_m, beam_m):
         self.opening = opening_m
@@ -100,10 +111,15 @@ class GateSimulation:
     boat_length = 3.4
     boat_beam = 1.0
 
-    def __init__(self):
+    def __init__(self, *, dimensions=None, half_spacing=None, initial_pose=None, current=0.05):
+        if dimensions is not None:
+            self.boat_length, self.boat_beam = dimensions
+        if half_spacing is not None:
+            self.buoy_half_spacing = half_spacing
         opening = 2 * (self.buoy_half_spacing - self.buoy_radius)
         self.navigator = GateNavigator(opening, self.boat_length, self.boat_beam)
-        self.pose = GatePose(1.2, -9.0, radians(-9))
+        self.pose = initial_pose or GatePose(1.2, -9.0, radians(-9))
+        self.current = current
         self.last_update = None
         self.pair_visible = self._see_pair()
 
@@ -116,19 +132,12 @@ class GateSimulation:
         )
         return all(abs(angle) < radians(48) for angle in angles)
 
-    def update(self, now, applied):
+    def update(self, now, applied, *, pair_available=True, pose_available=True):
         dt = 0 if self.last_update is None else min(0.1, now - self.last_update)
         self.last_update = now
-        left, right = (pwm / 255 for pwm in applied)
-        heading = yaw_error(self.pose.heading + 0.8 * (left - right) * dt)
-        speed = 0.9 * (left + right)
-        self.pose = GatePose(
-            self.pose.x + (speed * sin(heading) + 0.05) * dt,
-            self.pose.y + speed * cos(heading) * dt,
-            heading,
-        )
-        self.pair_visible = self._see_pair()
-        return self.navigator.command(now, self.pose, self.pair_visible)
+        self.pose = advance_pose(self.pose, applied, dt, self.current)
+        self.pair_visible = pair_available and self._see_pair()
+        return self.navigator.command(now, self.pose if pose_available else None, self.pair_visible)
 
     def status(self):
         return {
