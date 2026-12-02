@@ -14,6 +14,8 @@ Join the **Roboat-Pilot** Wi-Fi network, then open the page for your device.
 | Laptop | [Pilot dashboard](http://10.42.43.1:8080/) | Use the **Map**, **Cameras**, **Telemetry**, and **Settings** tabs. Enter the pilot password to run a simulated gate or use the controls. |
 | Laptop with an Xbox controller | [HTTPS pilot dashboard](https://10.42.43.1:8443/) | Use the same dashboard with browser gamepad access. Trust the Jetson's certificate first. |
 
+For the makerspace setup, open the [direct Roboat Monitor](http://10.42.43.1:8082/) on the Roboat Wi-Fi. It shows both cameras, the map, and telemetry. It needs no tunnel or pilot password.
+
 ## Practice a gate
 
 1. In the pilot dashboard, enter the pilot password and select **Simulation** under **Operating mode**.
