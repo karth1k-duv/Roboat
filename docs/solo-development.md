@@ -4,34 +4,30 @@ Use a local Roboat checkout for coding, simulation, and review. Codex reads [AGE
 
 ## Work together from two computers
 
-Each developer uses their own GitHub account and coding tool. Use the [Roboat repository](https://github.com/karth1k-duv/Roboat) as the shared base. Before starting in parallel, agree on two tasks, a base commit, and which files each task owns. Record the work in separate pull requests so each developer can review and test the other's change. If both tasks need the same interface or file, agree on its change first and merge that work before starting the dependent task.
+Each developer uses their own GitHub account and a checkout of the [same Roboat repository](https://github.com/karth1k-duv/Roboat). The owner uses Codex on `main`. The collaborator uses Claude Code on `claude`. Before starting, agree on each task and which files it owns. If both tasks need the same interface or file, agree on its change before starting the dependent work.
 
-**Codex on the owner’s computer.** From the existing checkout, fetch the shared base and start a task branch. Replace `my-task` with a short task name.
+**Codex on the owner’s computer.** Open the existing checkout on `main` and bring it up to date.
 
 ```sh
-git fetch origin
-git switch -c codex/my-task origin/main
-git rev-parse HEAD
+git switch main
+git pull --ff-only origin main
 ```
 
-**Claude Code on the collaborator’s computer.** Fork Roboat from your own GitHub account, then clone your fork. Replace `YOUR_GITHUB_USERNAME` and `my-task` before running these commands. The `upstream` remote points to the shared repository, while `origin` points to your fork.
+**Claude Code on the collaborator’s computer.** Clone the shared repo with `claude` checked out. To push, use a GitHub account with collaborator access to Roboat. [GitHub collaborator setup](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/inviting-collaborators-to-a-personal-repository)
 
 ```sh
-git clone https://github.com/YOUR_GITHUB_USERNAME/Roboat.git
+git clone --branch claude https://github.com/karth1k-duv/Roboat.git
 cd Roboat
-git remote add upstream https://github.com/karth1k-duv/Roboat.git
-git fetch upstream
-git switch -c claude/my-task upstream/main
-git rev-parse HEAD
+claude
 ```
 
-For later tasks, fetch the shared base again and create a new branch. Compare the starting SHAs. If `main` moved after you agreed on the base, use the agreed SHA in place of `origin/main` or `upstream/main` when creating the task branch.
+Before each new task, the collaborator fetches `origin` and merges `origin/main` into `claude` to pick up the latest shared instructions, software plan, and handoff. If one of those files changed on both branches, resolve it together before continuing.
 
 Open Codex or Claude Code from the root of your own checkout. In a fresh Claude Code session, `/context all` shows the loaded project instruction files. Give either agent a focused assignment, such as the following.
 
 > Read the repository instructions and development handoff. Work on this task and its acceptance criteria on the current branch. Stay within the files we agreed on. Run the offline tests and report the results and any pending checks for the pull request.
 
-After verification, each developer runs `git push -u origin HEAD` and opens a pull request targeting `karth1k-duv/Roboat:main`. For the collaborator, the head branch is on their fork. The other developer can review the exact PR diff while continuing on their own branch. After the owner merges the first PR, check the second PR against the updated `main` and rerun tests if it needs changes. Record durable decisions in the shared handoff when integrating so both developers get the same update on their next fetch. [GitHub fork and pull request guide](https://docs.github.com/en/pull-requests/how-tos/work-with-forks/fork-a-repo)
+After verification, the owner pushes `main` and the collaborator pushes `claude`. The collaborator opens a pull request with base `main` and compare branch `claude`. The owner reviews the diff and test results before merging. Keep `claude` for the next task and record durable decisions in the handoff as part of the merge.
 
 ## Route work by complexity
 
