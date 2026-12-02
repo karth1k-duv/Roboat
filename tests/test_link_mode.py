@@ -1,0 +1,136 @@
+import threading
+import time
+import unittest
+from unittest.mock import MagicMock, patch
+
+from server import Control, PilotServer, Rejected, SimulatedLink, STOP, run_link, serve_hotspot
+
+
+class LinkModeTest(unittest.TestCase):
+    def test_https_wraps_the_client_before_dispatch(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        tls = MagicMock()
+        client = MagicMock()
+        address = ("10.42.43.2", 10000)
+        with patch("http.server.ThreadingHTTPServer.__init__", return_value=None):
+            server = PilotServer(("10.42.43.1", 8443), control, {}, tls=tls)
+        with patch("http.server.ThreadingHTTPServer.process_request_thread") as dispatch:
+            server.process_request_thread(client, address)
+            tls.wrap_socket.assert_called_once_with(client, server_side=True)
+            dispatch.assert_called_once_with(tls.wrap_socket.return_value, address)
+            dispatch.reset_mock()
+            tls.wrap_socket.side_effect = OSError("TLS handshake rejected")
+            server.process_request_thread(client, address)
+            client.close.assert_called_once_with()
+            dispatch.assert_not_called()
+
+    def test_hotspot_retries_and_reuses_existing_pilot_control(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        done = threading.Event()
+        listener = MagicMock()
+        listener.__enter__.return_value.handle_request.side_effect = done.set
+        cameras = {}
+        with patch.object(done, "wait"), patch("server.PilotServer", side_effect=[
+            OSError("interface not ready"), listener,
+        ]) as server:
+            serve_hotspot(("10.42.43.1", 8080), control, cameras, done)
+        self.assertEqual(server.call_count, 2)
+        server.assert_called_with(("10.42.43.1", 8080), control, cameras)
+
+    def test_switch_disarms_and_drops_leases_before_link_changes(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        link = SimulatedLink()
+        control.serial_feedback(None, False, (0, 0))
+        control.exchange_actuator(link)
+        drive = control.arm(gate=True)["lease"]
+        actuator = control.actuator_request("arm", {})["lease"]
+
+        transition = control.change_mode("realtime")
+        self.assertTrue(transition["simulated"])
+        self.assertTrue(transition["mode_transition"])
+        self.assertFalse(transition["online"])
+        self.assertFalse(transition["armed"])
+        self.assertIsNone(transition["gate"])
+        with self.assertRaises(Rejected):
+            control.arm()
+        with self.assertRaises(Rejected):
+            control.actuator_request("position", {"lease": actuator, "position": "B"})
+
+        self.assertFalse(control.select_link_mode())
+        self.assertFalse(control.status()["mode_transition"])
+        control.serial_feedback(None, False, (0, 0))
+        with self.assertRaises(Rejected):
+            control.drive({"lease": drive, "seq": 1, "forward": 1, "turn": 0, "power": 20})
+        with self.assertRaises(Rejected):
+            control.arm(gate=True)
+        self.assertFalse(control.arm()["simulated"])
+
+    def test_realtime_offline_can_return_to_simulation_without_arduino(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        done = threading.Event()
+        worker = threading.Thread(target=run_link, args=(control, done, None, None), daemon=True)
+        worker.start()
+        try:
+            self.wait_for(lambda: control.status()["online"])
+            control.change_mode("realtime")
+            self.wait_for(lambda: not control.status()["mode_transition"])
+            self.assertFalse(control.status()["online"])
+            self.assertFalse(control.status()["simulated"])
+            control.change_mode("simulation")
+            self.wait_for(lambda: control.status()["online"])
+            self.assertTrue(control.status()["simulated"])
+            self.assertFalse(control.status()["armed"])
+        finally:
+            done.set()
+            control.wake_link.set()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+
+    def test_worker_stops_and_closes_real_link_before_starting_simulation(self):
+        control = Control(100, simulated=False, pilot_password="test-Password")
+        done = threading.Event()
+        calls = []
+
+        class Link:
+            supports_actuator = True
+            port = None
+
+            def exchange(self, mode, outputs=(0, 0)):
+                calls.append(("drive", mode, outputs))
+                return False, (0, 0)
+
+            def exchange_actuator(self, command):
+                calls.append(("actuator", command))
+                return "A"
+
+            def close(self):
+                calls.append(("close",))
+
+        link = Link()
+        opened = threading.Event()
+
+        def open_link(*_args):
+            opened.set()
+            return link
+
+        with patch("server.ArduinoLink", side_effect=open_link):
+            worker = threading.Thread(target=run_link, args=(control, done, object(), "TEST"), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(opened.wait(1))
+                control.change_mode("simulation")
+                self.wait_for(lambda: control.status()["online"])
+                self.assertTrue(control.status()["simulated"])
+                self.assertEqual(calls, [("drive", STOP, (0, 0)), ("actuator", "X"), ("close",)])
+            finally:
+                done.set()
+                control.wake_link.set()
+                worker.join(2)
+        self.assertFalse(worker.is_alive())
+
+    def wait_for(self, predicate):
+        deadline = time.monotonic() + 1
+        while not predicate():
+            if time.monotonic() >= deadline:
+                self.fail("Timed out waiting for the link worker.")
+            time.sleep(0.01)

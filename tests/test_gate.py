@@ -47,14 +47,14 @@ class GateTest(unittest.TestCase):
         self.assertEqual(navigator.phase, "aborted")
 
     def test_hardware_mode_rejects_gate_start(self):
-        control = Control(100, simulated=False)
+        control = Control(100, simulated=False, pilot_password="test-Password")
         control.serial_feedback(None, False, (0, 0))
         with self.assertRaises(Rejected):
             control.arm(gate=True)
         self.assertEqual(control.serial_target(), (None, (0, 0)))
 
     def test_gate_and_manual_never_share_control(self):
-        control = Control(100, simulated=True)
+        control = Control(100, simulated=True, pilot_password="test-Password")
         control.serial_feedback(None, False, (0, 0))
         lease = control.arm(gate=True)["lease"]
         with self.assertRaises(Rejected):
@@ -65,7 +65,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(control.serial_target(), (None, (0, 0)))
 
     def test_gate_waits_for_the_first_pilot_update(self):
-        control = Control(100, simulated=True)
+        control = Control(100, simulated=True, pilot_password="test-Password")
         control.serial_feedback(None, False, (0, 0))
         lease = control.arm(gate=True)["lease"]
         control.serial_feedback(lease, True, (0, 0))

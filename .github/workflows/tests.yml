@@ -1,0 +1,41 @@
+name: Hardware-free tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m unittest discover -s tests -v
+      - name: Verify Jetson pilot TLS certificate
+        run: |
+          pilot_tls=$(mktemp -d)
+          bash -n deploy/install-jetson.sh
+          bash deploy/make-pilot-tls.sh "$pilot_tls" "$(id -un)" 10.42.43.1
+          bash deploy/make-pilot-tls.sh "$pilot_tls" "$(id -un)" 10.42.43.1
+          openssl verify -CAfile "$pilot_tls/roboat-pilot-ca.crt" -verify_ip 10.42.43.1 -purpose sslserver "$pilot_tls/pilot.pem"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: |
+          node --input-type=module --check < web/app.js
+          node --input-type=module --check < web/bindings.js
+          node --input-type=module --check < web/dashboard.js
+          node --input-type=module --check < web/mobile.js
+  uno:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - run: |
+          arduino-cli core update-index
+          arduino-cli core install arduino:avr
+          arduino-cli lib install Servo
+          arduino-cli compile --fqbn arduino:avr:uno BoatController

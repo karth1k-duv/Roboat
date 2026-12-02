@@ -2,14 +2,21 @@
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv4Address
 import json
+import os
 from pathlib import Path
 import re
 import secrets
+import ssl
+import sys
 import threading
 import time
 
+from actuator import ActuatorInterlock, ActuatorRejected
+from camera_preview import CameraPreview
 from gate import GateSimulation
+from roboat.core.map_snapshot import read_map_snapshot
 
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -17,6 +24,10 @@ PAGES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
     "/bindings.js": ("bindings.js", "text/javascript"),
+    "/dashboard.js": ("dashboard.js", "text/javascript"),
+    "/mobile": ("mobile.html", "text/html"),
+    "/mobile/": ("mobile.html", "text/html"),
+    "/mobile.js": ("mobile.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
 }
 BROWSER_TIMEOUT = 0.35
@@ -26,7 +37,8 @@ SERIAL_STALE = 0.25
 STOP, ARM, DRIVE = range(3)
 MOTOR_MODEL_AMPS = 30.0
 MAX_BUDGET_AMPS = 2 * MOTOR_MODEL_AMPS
-REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})\r?\n")
+REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?\r?\n")
+ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
 
 
 def mix(forward, turn, power, max_total_pwm=200, budget_amps=MAX_BUDGET_AMPS):
@@ -49,14 +61,20 @@ class Rejected(Exception):
 
 
 class Control:
-    def __init__(self, max_power, simulated, max_total_pwm=None, budget_amps=MAX_BUDGET_AMPS):
+    def __init__(
+        self, max_power, simulated, max_total_pwm=None, budget_amps=MAX_BUDGET_AMPS,
+        *, pilot_password,
+    ):
         self.max_power = max_power
         self.max_total_pwm = 2 * max_power if max_total_pwm is None else max_total_pwm
         self.max_budget_amps = budget_amps
         self.budget_amps = budget_amps
         self.simulated = simulated
-        self.code = secrets.token_hex(5).upper()
-        self.lock = threading.Lock()
+        self.actuator = ActuatorInterlock()
+        self.pilot_password = pilot_password
+        self.lock = threading.RLock()
+        self.mode_request = None
+        self.wake_link = threading.Event()
         self.lease = None
         self.deadline = 0.0
         self.sequence = 0
@@ -69,6 +87,7 @@ class Control:
     def _disarm(self, reason="Stopped by the pilot."):
         self.lease = None
         self.target = (0, 0)
+        self.actuator.reset()
         if self.gate is not None:
             self.gate.navigator.abort(reason)
 
@@ -81,6 +100,7 @@ class Control:
             self._disarm("Motor link timed out.")
         if self.lease is not None and now >= self.deadline:
             self._disarm("Pilot link timed out. Run stopped.")
+        self.actuator.expire(now)
 
     def _status(self):
         online = self.last_ack is not None
@@ -101,6 +121,8 @@ class Control:
             "estimated_amps_right": round(estimated_right, 2) if online else None,
             "estimated_amps_total": round(estimated_left + estimated_right, 2) if online else None,
             "simulated": self.simulated,
+            "mode_transition": self.mode_request is not None,
+            "actuator": self.actuator.status(),
             "gate": self.gate.status() if self.gate is not None else None,
         }
 
@@ -108,6 +130,29 @@ class Control:
         with self.lock:
             self._check_deadlines()
             return self._status()
+
+    def change_mode(self, mode):
+        if mode not in ("simulation", "realtime"):
+            raise Rejected(400, "Choose Simulation or Real time.")
+        requested = mode == "simulation"
+        with self.lock:
+            if self.mode_request is not None:
+                if requested != self.mode_request:
+                    raise Rejected(409, "Wait for the current mode change.")
+            elif requested != self.simulated:
+                self.serial_lost()
+                self.gate = None
+                self.mode_request = requested
+                self.wake_link.set()
+            return self._status()
+
+    def select_link_mode(self):
+        with self.lock:
+            if self.mode_request is not None:
+                self.simulated = self.mode_request
+                self.mode_request = None
+            self.wake_link.clear()
+            return self.simulated
 
     def arm(self, gate=False):
         with self.lock:
@@ -173,6 +218,37 @@ class Control:
             self._disarm()
             return self._status()
 
+    def actuator_request(self, action, body):
+        with self.lock:
+            self._check_deadlines()
+            now = time.monotonic()
+            lease = body.get("lease")
+            timeout = None if self.simulated else BROWSER_TIMEOUT
+            timing = {"heartbeat_timeout_ms": None if timeout is None else round(timeout * 1000)}
+            try:
+                if action == "arm":
+                    self.actuator.arm(lease, now, timeout)
+                    return {**self.actuator.status(), **timing, "lease": self.actuator.lease}
+                position = body.get("position") if action == "position" else None
+                if action == "position" and position not in ("A", "B"):
+                    raise Rejected(400, "Choose actuator position A or B.")
+                self.actuator.update(lease, now, timeout, position)
+                return {**self.actuator.status(), **timing}
+            except ActuatorRejected as error:
+                raise Rejected(409, str(error)) from error
+
+    def exchange_actuator(self, link):
+        with self.lock:
+            self._check_deadlines()
+            if not link.supports_actuator:
+                if self.actuator.position is not None:
+                    self.actuator.reset()
+                    self.actuator.position = None
+                return
+            command = self.actuator.command()
+            position = link.exchange_actuator(command)
+            self.actuator.acknowledge(command, position)
+
     def serial_target(self):
         with self.lock:
             self._check_deadlines()
@@ -202,6 +278,7 @@ class Control:
             self.firmware_armed = False
             self.applied = (0, 0)
             self._disarm("Motor link disconnected.")
+            self.actuator.position = None
 
 
 class ArduinoLink:
@@ -210,6 +287,7 @@ class ArduinoLink:
             port, 115200, timeout=SERIAL_TIMEOUT, write_timeout=SERIAL_TIMEOUT
         )
         self.message_id = 0
+        self.supports_actuator = False
 
     def exchange(self, mode, outputs=(0, 0)):
         self.message_id = self.message_id % 999999 + 1
@@ -219,7 +297,7 @@ class ArduinoLink:
         match = REPLY.fullmatch(self.port.read_until(b"\n", size=48))
         if match is None:
             raise OSError("No valid Arduino reply.")
-        message_id, enabled, left, right = map(int, match.groups())
+        message_id, enabled, left, right = map(int, match.groups()[:4])
         if (
             message_id != self.message_id
             or not all(-255 <= pwm <= 255 for pwm in (left, right))
@@ -228,15 +306,37 @@ class ArduinoLink:
             or (not enabled and (left or right))
         ):
             raise OSError("Unexpected Arduino reply.")
+        self.supports_actuator = match.group(5) is not None
         return bool(enabled), (left, right)
+
+    def exchange_actuator(self, command):
+        self.message_id = self.message_id % 999999 + 1
+        frame = f"S1 {self.message_id} {command}\n".encode("ascii")
+        if self.port.write(frame) != len(frame):
+            raise OSError("Incomplete actuator write.")
+        match = ACTUATOR_REPLY.fullmatch(self.port.read_until(b"\n", size=32))
+        if match is None:
+            raise OSError("No valid actuator reply.")
+        message_id, position, armed = match.groups()
+        position = position.decode("ascii")
+        if (int(message_id) != self.message_id
+                or (command == "X" and (position != "A" or armed != b"0"))
+                or (command == "R" and armed != b"1")
+                or (command in ("A", "B") and (position != command or armed != b"0"))):
+            raise OSError("Unexpected actuator reply.")
+        return position
 
     def close(self):
         self.port.close()
 
 
 class SimulatedLink:
+    supports_actuator = True
+
     def __init__(self):
         self.enabled = False
+        self.position = "A"
+        self.actuator_armed = False
 
     def exchange(self, mode, outputs=(0, 0)):
         if mode != DRIVE:
@@ -246,39 +346,58 @@ class SimulatedLink:
     def close(self):
         pass
 
+    def exchange_actuator(self, command):
+        if command == "X":
+            self.position = "A"
+            self.actuator_armed = False
+        elif command == "R":
+            self.actuator_armed = True
+        elif command in ("A", "B"):
+            if not self.actuator_armed:
+                raise OSError("Simulated actuator requires an arm command.")
+            self.actuator_armed = False
+            self.position = command
+        return self.position
+
 
 def run_link(control, done, serial_module, port):
     last_error = None
     while not done.is_set():
+        simulated = control.select_link_mode()
         link = None
         try:
-            if control.simulated:
+            if simulated:
                 link = SimulatedLink()
             else:
+                if serial_module is None or not port:
+                    raise OSError("Real time requires pySerial and a configured Arduino port.")
                 link = ArduinoLink(serial_module, port)
                 # Opening a classic Uno/Nano USB port can reset the board.
-                if done.wait(2.2):
-                    return
-                link.port.reset_input_buffer()
+                if not control.wake_link.wait(2.2):
+                    link.port.reset_input_buffer()
 
             hardware_lease = None
             enabled = False
-            while not done.is_set():
+            while not done.is_set() and not control.wake_link.is_set():
                 started = time.monotonic()
-                lease, target = control.serial_target()
-                if lease is None or (enabled and lease != hardware_lease):
-                    mode, outputs = STOP, (0, 0)
-                elif lease != hardware_lease:
-                    mode, outputs = ARM, (0, 0)
-                else:
-                    mode, outputs = DRIVE, target
-                enabled, applied = link.exchange(mode, outputs)
+                with control.lock:
+                    if control.mode_request is not None:
+                        break
+                    lease, target = control.serial_target()
+                    if lease is None or (enabled and lease != hardware_lease):
+                        mode, outputs = STOP, (0, 0)
+                    elif lease != hardware_lease:
+                        mode, outputs = ARM, (0, 0)
+                    else:
+                        mode, outputs = DRIVE, target
+                    enabled, applied = link.exchange(mode, outputs)
+                    hardware_lease = lease if enabled else None
+                    control.serial_feedback(lease if mode != STOP else None, enabled, applied)
+                    control.exchange_actuator(link)
                 if last_error is not None:
                     print("Arduino link restored. Arm again to drive.", flush=True)
                     last_error = None
-                hardware_lease = lease if enabled else None
-                control.serial_feedback(lease if mode != STOP else None, enabled, applied)
-                done.wait(max(0.0, SERIAL_PERIOD - (time.monotonic() - started)))
+                control.wake_link.wait(max(0.0, SERIAL_PERIOD - (time.monotonic() - started)))
         except OSError as error:
             if str(error) != last_error:
                 print(f"Arduino link unavailable ({error})", flush=True)
@@ -290,11 +409,17 @@ def run_link(control, done, serial_module, port):
                     link.exchange(STOP)
                 except OSError:
                     pass
+                if link.supports_actuator:
+                    try:
+                        link.exchange_actuator("X")
+                    except OSError:
+                        pass
                 try:
                     link.close()
                 except OSError:
                     pass
-        done.wait(1)
+        if not done.is_set():
+            control.wake_link.wait(1)
 
 
 class PilotHandler(BaseHTTPRequestHandler):
@@ -310,7 +435,8 @@ class PilotHandler(BaseHTTPRequestHandler):
             data = json.dumps(data).encode("utf-8")
         try:
             self.send_response(status)
-            self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+            self.send_header("Content-Type", content_type if content_type == "image/jpeg"
+                             else f"{content_type}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -325,8 +451,23 @@ class PilotHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        preview = self.server.camera_previews.get(self.path.partition("?")[0])
         if self.path == "/api/status":
-            self.reply(200, self.server.control.status())
+            status = self.server.control.status()
+            https_port = getattr(self.server, "https_port", None)
+            if https_port is not None:
+                status["https_port"] = https_port
+            if self.server.camera_previews:
+                status["camera_previews"] = list(self.server.camera_previews)
+            self.reply(200, status)
+        elif self.path == "/api/map":
+            self.reply(200, read_map_snapshot(getattr(self.server, "map_path", None), time.time()))
+        elif preview is not None:
+            frame = preview.jpeg()
+            if frame is None:
+                self.reply(503, {"error": "No recent camera frame."})
+            else:
+                self.reply(200, frame, "image/jpeg")
         elif self.path in PAGES:
             filename, kind = PAGES[self.path]
             self.reply(200, (WEB / filename).read_bytes(), kind)
@@ -335,26 +476,35 @@ class PilotHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         control = self.server.control
-        if self.path not in ("/api/arm", "/api/drive", "/api/stop", "/api/gate"):
+        actuator_routes = {
+            "/api/actuator/arm": "arm",
+            "/api/actuator/heartbeat": "heartbeat",
+            "/api/actuator/position": "position",
+        }
+        if self.path not in ("/api/arm", "/api/drive", "/api/stop", "/api/gate", "/api/mode", *actuator_routes):
             self.reply(404, {"error": "Page not found."})
             return
-        code = self.headers.get("X-Boat-Code", "")
-        if not code.isascii() or not secrets.compare_digest(code, control.code):
-            self.reply(401, {"error": "Enter the pilot code printed on the onboard computer."})
+        password = self.headers.get("X-Pilot-Password", "")
+        if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
+            self.reply(401, {"error": "Check the pilot password."})
             return
         try:
             if self.path == "/api/stop":
                 result = control.stop()
+            elif self.path == "/api/mode":
+                result = control.change_mode(self.read_body().get("mode"))
             elif self.path in ("/api/arm", "/api/gate"):
                 result = control.arm(gate=self.path == "/api/gate")
+            elif self.path in actuator_routes:
+                result = control.actuator_request(actuator_routes[self.path], self.read_body())
             else:
-                result = control.drive(self.read_drive())
+                result = control.drive(self.read_body())
         except Rejected as error:
             self.reply(error.status, {"error": error.message})
         else:
             self.reply(200, result)
 
-    def read_drive(self):
+    def read_body(self):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             if not 0 < size <= 512 or self.headers.get_content_type() != "application/json":
@@ -364,7 +514,46 @@ class PilotHandler(BaseHTTPRequestHandler):
                 raise ValueError
             return body
         except (ValueError, RecursionError, OSError) as error:
-            raise Rejected(400, "Invalid drive command.") from error
+            raise Rejected(400, "Invalid command body.") from error
+
+
+class PilotServer(ThreadingHTTPServer):
+    def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None):
+        self.control = control
+        self.camera_previews = camera_previews
+        self.tls = tls
+        self.https_port = https_port
+        self.map_path = map_path
+        super().__init__(address, PilotHandler)
+
+    def process_request_thread(self, request, client_address):
+        if self.tls is not None:
+            request.settimeout(2)
+            try:
+                request = self.tls.wrap_socket(request, server_side=True)
+            except OSError:
+                request.close()
+                return
+        super().process_request_thread(request, client_address)
+
+
+def serve_hotspot(address, control, camera_previews, done, **options):
+    last_error = None
+    while not done.is_set():
+        try:
+            with PilotServer(address, control, camera_previews, **options) as server:
+                server.timeout = 0.25
+                scheme = "https" if options.get("tls") is not None else "http"
+                print(f"Hotspot pilot page  {scheme}://{address[0]}:{address[1]}", flush=True)
+                while not done.is_set():
+                    server.handle_request()
+                return
+        except OSError as error:
+            # The Jetson hotspot may come up after the pilot service at boot.
+            if str(error) != last_error:
+                print(f"Waiting for hotspot address {address[0]} ({error})", flush=True)
+                last_error = str(error)
+            done.wait(1)
 
 
 def main():
@@ -373,8 +562,25 @@ def main():
     mode.add_argument("--serial", metavar="PORT", help="Arduino USB device, e.g. COM5")
     mode.add_argument("--simulate", action="store_true", help="no Arduino or drivers")
     mode.add_argument("--list-ports", action="store_true", help="list all USB serial ports")
+    parser.add_argument("--live-port", metavar="PORT", default=os.environ.get("ROBOAT_LIVE_PORT"),
+                        help="Arduino port available when the service starts with --simulate")
+    parser.add_argument(
+        "--camera", action="append", default=[], metavar="DEVICE",
+        help="ZED video device for preview, e.g. /dev/video0 (repeat for multiple cameras)",
+    )
     parser.add_argument("--bind", default="127.0.0.1", help="local Wi-Fi IPv4 address")
+    parser.add_argument("--hotspot-bind", default=os.environ.get("ROBOAT_HOTSPOT_BIND"),
+                        metavar="IP", help="also listen on this specific private hotspot address")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
+                        help="PEM containing the HTTPS certificate and private key")
+    parser.add_argument("--hotspot-https-port", type=int, default=8443)
+    parser.add_argument("--map-observations", type=Path, default=os.environ.get("ROBOAT_MAP_OBSERVATIONS"),
+                        metavar="FILE", help="latest boat-relative detection snapshot in JSONL format")
+    parser.add_argument(
+        "--pilot-password-file", type=Path,
+        metavar="FILE", help="read a persistent pilot password from a private file",
+    )
     parser.add_argument("--max-power", type=int, default=100, metavar="PERCENT")
     parser.add_argument(
         "--max-total-pwm", type=int, metavar="SUM_PERCENT",
@@ -393,31 +599,87 @@ def main():
         parser.error("--budget-amps must be between 0 and 60")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if args.hotspot_bind:
+        try:
+            hotspot = IPv4Address(args.hotspot_bind)
+        except ValueError:
+            parser.error("--hotspot-bind must be a private IPv4 address assigned to the Jetson")
+        if not hotspot.is_private or hotspot.is_loopback or hotspot.is_unspecified:
+            parser.error("--hotspot-bind must be a private IPv4 address assigned to the Jetson")
 
     serial_module = None
-    if not args.simulate:
-        try:
-            import serial as serial_module
-            from serial.tools import list_ports
-        except ImportError:
+    try:
+        import serial as serial_module
+        from serial.tools import list_ports
+    except ImportError:
+        if not args.simulate:
             parser.error("install pySerial with: python -m pip install -r requirements.txt")
-        if args.list_ports:
-            ports = sorted(list_ports.comports())
-            for port in ports:
-                print(f"{port.device}  {port.description}")
-            if not ports:
-                print("No serial ports found.")
-            return
+    if args.list_ports:
+        ports = sorted(list_ports.comports())
+        for port in ports:
+            print(f"{port.device}  {port.description}")
+        if not ports:
+            print("No serial ports found.")
+        return
+    tls = None
+    if args.hotspot_tls_pem:
+        if not args.hotspot_bind or not 1 <= args.hotspot_https_port <= 65535 or args.hotspot_https_port == args.port:
+            parser.error("hotspot TLS requires --hotspot-bind and a distinct HTTPS port")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        try:
+            tls.load_cert_chain(args.hotspot_tls_pem)
+        except OSError as error:
+            parser.error(f"could not load hotspot TLS certificate and key: {error}")
+    live_port = args.serial or args.live_port
+    if live_port is None and sys.platform.startswith("linux"):
+        live_port = "/dev/ttyACM0"
 
-    control = Control(args.max_power, args.simulate, args.max_total_pwm, args.budget_amps)
+    if args.camera:
+        try:
+            import cv2
+        except ImportError:
+            parser.error("--camera requires OpenCV with V4L2 support")
+
+    password_override = os.environ.get("ROBOAT_PILOT_PASSWORD_FILE")
+    password_file = Path(password_override) if password_override else args.pilot_password_file
+    if password_file is None:
+        parser.error("set --pilot-password-file or ROBOAT_PILOT_PASSWORD_FILE")
+    try:
+        pilot_password = password_file.read_text(encoding="ascii").rstrip("\r\n")
+    except (OSError, UnicodeError):
+        parser.error("could not read the configured pilot password file")
+    if not 1 <= len(pilot_password) <= 128 or any(not "!" <= c <= "~" for c in pilot_password):
+        parser.error("the pilot password must contain 1 to 128 printable ASCII characters without spaces")
+
+    control = Control(
+        args.max_power, args.simulate, args.max_total_pwm, args.budget_amps,
+        pilot_password=pilot_password,
+    )
     done = threading.Event()
-    with ThreadingHTTPServer((args.bind, args.port), PilotHandler) as server:
-        server.control = control
+    camera_previews = {
+        f"/api/camera/{index}.jpg": CameraPreview(cv2, device, done)
+        for index, device in enumerate(args.camera, start=1)
+    }
+    with PilotServer((args.bind, args.port), control, camera_previews, map_path=args.map_observations) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
-        print(f"Pilot code  {control.code}", flush=True)
+        if args.hotspot_bind and args.bind not in ("0.0.0.0", args.hotspot_bind):
+            threading.Thread(
+                target=serve_hotspot,
+                args=((args.hotspot_bind, args.port), control, camera_previews, done),
+                kwargs={"https_port": args.hotspot_https_port if tls else None, "map_path": args.map_observations},
+                daemon=True,
+            ).start()
+        if tls is not None:
+            threading.Thread(
+                target=serve_hotspot,
+                args=((args.hotspot_bind, args.hotspot_https_port), control, camera_previews, done),
+                kwargs={"tls": tls, "map_path": args.map_observations},
+                daemon=True,
+            ).start()
         worker = threading.Thread(
-            target=run_link, args=(control, done, serial_module, args.serial), daemon=True
+            target=run_link, args=(control, done, serial_module, live_port), daemon=True
         )
         worker.start()
         try:
@@ -427,6 +689,7 @@ def main():
         finally:
             control.stop()
             done.set()
+            control.wake_link.set()
             worker.join(timeout=1)
 
 

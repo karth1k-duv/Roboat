@@ -8,6 +8,7 @@ const KEYBOARD = {
   stop: ["Stop", []],
   thrustUp: ["Thrust up", ["Equal", "NumpadAdd"]],
   thrustDown: ["Thrust down", ["Minus", "NumpadSubtract"]],
+  actuator: ["Toggle actuator", ["KeyT"]],
 };
 
 const XBOX = {
@@ -15,6 +16,7 @@ const XBOX = {
   stop: ["Stop", 1],
   thrustUp: ["Thrust up", 12],
   thrustDown: ["Thrust down", 13],
+  actuator: ["Toggle actuator", 2],
 };
 const DEFAULT_BUTTONS = Object.fromEntries(Object.entries(XBOX).map(([action, [, button]]) => [action, button]));
 
@@ -53,12 +55,26 @@ function loadBindings() {
     const code = saved?.keyboard?.[action];
     if (typeof code === "string" && KEY_CODE.test(code)) keyboard[action] = code;
   }
+  if (!keyboard.actuator) {
+    const used = new Set(Object.keys(KEYBOARD).filter(action => action !== "actuator")
+      .flatMap(action => keyCodes(keyboard, action)));
+    if (used.has("KeyT")) {
+      keyboard.actuator = "TGVRQBCFJHKLMNOPUXYZ".split("").map(key => "Key" + key)
+        .find(code => !used.has(code));
+    }
+  }
   const codes = Object.keys(KEYBOARD).flatMap(action => keyCodes(keyboard, action));
 
   const buttons = { ...DEFAULT_BUTTONS };
   for (const action of Object.keys(XBOX)) {
     const button = saved?.xbox?.buttons?.[action];
     if (Number.isInteger(button) && button >= 0 && button < xboxButtons.length) buttons[action] = button;
+  }
+  if (!Number.isInteger(saved?.xbox?.buttons?.actuator)) {
+    const used = Object.keys(XBOX).filter(action => action !== "actuator").map(action => buttons[action]);
+    if (used.includes(buttons.actuator)) {
+      buttons.actuator = [2, 3, 4, 0, 6].find(button => !used.includes(button));
+    }
   }
   return {
     keyboard: hasDuplicates(codes) ? {} : keyboard,

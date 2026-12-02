@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <Servo.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,6 +14,13 @@ constexpr uint32_t RAMP_INTERVAL_MS = 10;
 constexpr int PWM_STEP = 6;
 // Each channel accepts -255 to 255 independently, including full PWM on both.
 // Current remains unmeasured.
+
+constexpr uint8_t SERVO_SIGNAL_PIN = 9;
+constexpr int SERVO_POSITION_A_US = 1400;
+constexpr int SERVO_POSITION_B_US = 1600;
+static_assert(SERVO_POSITION_A_US >= MIN_PULSE_WIDTH && SERVO_POSITION_A_US <= MAX_PULSE_WIDTH &&
+              SERVO_POSITION_B_US >= MIN_PULSE_WIDTH && SERVO_POSITION_B_US <= MAX_PULSE_WIDTH,
+              "Servo position must be within the Arduino Servo library's default pulse range.");
 
 struct Motor {
   uint8_t pwmPin;
@@ -32,6 +40,23 @@ uint32_t lastRamp = 0;
 char frame[40];
 uint8_t used = 0;
 bool discard = false;
+
+Servo positionServo;
+char servoPosition = 'A';
+bool servoArmed = false;
+uint32_t lastServoCommand = 0;
+
+void setServoPosition(char position) {
+  servoPosition = position;
+  positionServo.writeMicroseconds(position == 'A' ? SERVO_POSITION_A_US : SERVO_POSITION_B_US);
+}
+
+void stopServo() {
+  servoArmed = false;
+  if (servoPosition != 'A') {
+    setServoPosition('A');
+  }
+}
 
 void writeDirection(const Motor &motor) {
   digitalWrite(motor.dirPin, ((motor.direction > 0) != motor.inverted) ? HIGH : LOW);
@@ -101,7 +126,53 @@ bool readField(char *&cursor, long &value, char separator) {
   return true;
 }
 
+bool handleServoFrame(uint32_t now) {
+  long id;
+  char *cursor = frame + 3;
+  if (!readField(cursor, id, ' ') || id < 1 || id > 999999 || strlen(cursor) != 1) {
+    return false;
+  }
+  char command = *cursor;
+  switch (command) {
+    case 'X':
+      stopServo();
+      break;
+    case 'H':
+      break;
+    case 'R':
+      if (servoArmed) {
+        return false;
+      }
+      servoArmed = true;
+      break;
+    case 'A':
+    case 'B':
+      if (!servoArmed) {
+        return false;
+      }
+      servoArmed = false;
+      setServoPosition(command);
+      break;
+    default:
+      return false;
+  }
+  lastServoCommand = now;
+  Serial.print(F("OKS "));
+  Serial.print(id);
+  Serial.print(' ');
+  Serial.print(servoPosition);
+  Serial.print(' ');
+  Serial.println(servoArmed ? 1 : 0);
+  return true;
+}
+
 void handleFrame(uint32_t now) {
+  if (strncmp(frame, "S1 ", 3) == 0) {
+    if (!handleServoFrame(now)) {
+      stopServo();
+    }
+    return;
+  }
   long id, mode, leftTarget, rightTarget;
   char *cursor = frame + 3;
   if (strncmp(frame, "B1 ", 3) != 0 ||
@@ -111,6 +182,7 @@ void handleFrame(uint32_t now) {
       !readField(cursor, rightTarget, '\0') || rightTarget < -255 || rightTarget > 255 ||
       (mode != 2 && (leftTarget != 0 || rightTarget != 0))) {
     disarm(now);
+    stopServo();
     return;
   }
 
@@ -138,13 +210,16 @@ void handleFrame(uint32_t now) {
   Serial.print(' ');
   Serial.print(left.direction * left.duty);
   Serial.print(' ');
-  Serial.println(right.direction * right.duty);
+  Serial.print(right.direction * right.duty);
+  Serial.println(F(" S1"));
 }
 
 void setup() {
   uint32_t now = millis();
   beginMotor(left, now);
   beginMotor(right, now);
+  setServoPosition('A');
+  positionServo.attach(SERVO_SIGNAL_PIN);
   Serial.begin(115200);
 }
 
@@ -152,6 +227,9 @@ void loop() {
   uint32_t now = millis();
   if (armed && now - lastCommand >= SERIAL_WATCHDOG_MS) {
     disarm(now);
+  }
+  if ((servoArmed || servoPosition != 'A') && now - lastServoCommand >= SERIAL_WATCHDOG_MS) {
+    stopServo();
   }
   for (uint8_t count = 0; count < 64 && Serial.available(); ++count) {
     int byteRead = Serial.read();
@@ -165,6 +243,7 @@ void loop() {
     } else if (!discard) {
       if (byteRead < 32 || byteRead > 126 || used >= sizeof(frame) - 1) {
         disarm(now);
+        stopServo();
         discard = true;
       } else {
         frame[used++] = char(byteRead);
