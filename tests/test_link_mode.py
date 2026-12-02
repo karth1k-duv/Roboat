@@ -1,12 +1,25 @@
+import contextlib
+import io
+import sys
 import threading
 import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from server import Control, PilotServer, Rejected, SimulatedLink, STOP, run_link, serve_hotspot
+from server import Control, PilotServer, Rejected, SimulatedLink, STOP, main, run_link, serve_hotspot
 
 
 class LinkModeTest(unittest.TestCase):
+    def test_hotspot_https_only_rejects_plaintext_network_bind_and_missing_certificate(self):
+        for options in ([], ["--hotspot-tls-pem", "unused", "--bind", "0.0.0.0"]):
+            with self.subTest(options=options), patch.object(
+                sys, "argv", ["server.py", "--simulate", "--hotspot-bind", "10.42.43.1",
+                              "--hotspot-https-only", *options]
+            ), contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit):
+                    main()
+                self.assertIn("--hotspot-https-only requires", errors.getvalue())
+
     def test_https_wraps_the_client_before_dispatch(self):
         control = Control(100, simulated=True, pilot_password="test-Password")
         tls = MagicMock()

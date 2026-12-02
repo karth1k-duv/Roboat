@@ -561,6 +561,8 @@ def main():
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
                         help="PEM containing the HTTPS certificate and private key")
     parser.add_argument("--hotspot-https-port", type=int, default=8443)
+    parser.add_argument("--hotspot-https-only", action="store_true",
+                        help="serve the hotspot pilot only over HTTPS and keep loopback HTTP")
     parser.add_argument("--map-observations", type=Path, default=os.environ.get("ROBOAT_MAP_OBSERVATIONS"),
                         metavar="FILE", help="latest boat-relative detection snapshot in JSONL format")
     parser.add_argument(
@@ -592,6 +594,8 @@ def main():
             parser.error("--hotspot-bind must be a private IPv4 address assigned to the Jetson")
         if not hotspot.is_private or hotspot.is_loopback or hotspot.is_unspecified:
             parser.error("--hotspot-bind must be a private IPv4 address assigned to the Jetson")
+    if args.hotspot_https_only and (not args.hotspot_tls_pem or args.bind != "127.0.0.1"):
+        parser.error("--hotspot-https-only requires a TLS certificate and a 127.0.0.1 HTTP bind")
 
     serial_module = None
     try:
@@ -650,7 +654,8 @@ def main():
     with PilotServer((args.bind, args.port), control, camera_previews, map_path=args.map_observations) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
-        if args.hotspot_bind and args.bind not in ("0.0.0.0", args.hotspot_bind):
+        if (args.hotspot_bind and not args.hotspot_https_only
+                and args.bind not in ("0.0.0.0", args.hotspot_bind)):
             threading.Thread(
                 target=serve_hotspot,
                 args=((args.hotspot_bind, args.port), control, camera_previews, done),
