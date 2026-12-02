@@ -4,6 +4,8 @@ Roboat runs a pilot dashboard on the boat's Jetson and uses an Arduino Uno to co
 
 Working away from the boat? Start with the [offline simulation guide](docs/offline-simulation.md) for Gate and Slalom replay, simulated ESP32 telemetry, and ROS 2 topics.
 
+For GPS and motor telemetry, supervised recordings, and offline comparison reports, see the [Propulsion Lab guide](docs/propulsion-testing.md).
+
 ## Open the dashboard
 
 Join the private Roboat Wi-Fi network. At the makerspace it is **EF2-Roboat2.4**.
