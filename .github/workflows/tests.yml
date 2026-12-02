@@ -29,6 +29,19 @@ jobs:
           node --input-type=module --check < web/bindings.js
           node --input-type=module --check < web/dashboard.js
           node --input-type=module --check < web/mobile.js
+          node --check roboat/telemetry/dock.js
+  ros:
+    runs-on: ubuntu-latest
+    container: ros:jazzy-ros-base
+    env:
+      ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check simulated ROS publishers
+        shell: bash
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          PYTHONPATH=. python3 tests/ros_smoke.py
   uno:
     runs-on: ubuntu-latest
     steps:
