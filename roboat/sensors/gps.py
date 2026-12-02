@@ -11,9 +11,11 @@ import time
 
 
 READ_TIMEOUT_SECONDS = 0.25
+MAX_NMEA_BYTES = 256
 STALE_SECONDS = 3.0
 KNOTS_TO_MPS = 1852 / 3600
 _REAL_FIX_MODES = {"", "A", "D", "F", "P", "R"}
+_NON_GNSS_MODES = {"E", "M", "N", "S"}
 
 
 def _coordinate(text, hemisphere, degree_digits, bounds):
@@ -28,13 +30,12 @@ def _coordinate(text, hemisphere, degree_digits, bounds):
 
 
 def _rmc_epoch(day, utc):
+    if not day or not utc:
+        return None
     if not re.fullmatch(r"\d{6}", day) or not re.fullmatch(r"\d{6}(?:\.\d{1,6})?", utc):
-        return None
+        raise ValueError("Invalid GNSS date or time.")
     format_utc = "%d%m%y%H%M%S.%f" if "." in utc else "%d%m%y%H%M%S"
-    try:
-        return datetime.strptime(day + utc, format_utc).replace(tzinfo=timezone.utc).timestamp()
-    except ValueError:
-        return None
+    return datetime.strptime(day + utc, format_utc).replace(tzinfo=timezone.utc).timestamp()
 
 
 def _unavailable(status, received):
@@ -46,7 +47,7 @@ def _unavailable(status, received):
 
 
 def decode_rmc(sentence, received_seconds):
-    """Decode one checksum-verified RMC sentence or return None for unrelated/invalid input.
+    """Decode a checksummed RMC sentence, or return None for untrusted or unrelated input.
 
     Capture time uses RMC UTC for a valid fix if it agrees with the host clock
     within five seconds. Receiver UTC and host receipt time are retained.
@@ -61,26 +62,32 @@ def decode_rmc(sentence, received_seconds):
             checksum ^= ord(char)
         if checksum != int(check, 16):
             return None
-        fields = payload.split(",")
-        if len(fields) < 10 or not re.fullmatch(r"[A-Z]{2}RMC", fields[0]):
-            return None
-        if fields[2] not in {"A", "V"}:
-            return None
-        mode = fields[12] if len(fields) > 12 else ""
-        if fields[2] == "V" or mode not in _REAL_FIX_MODES:
-            return _unavailable("no_fix", received_seconds)
+    except (UnicodeError, ValueError):
+        return None
 
+    fields = payload.split(",")
+    if not re.fullmatch(r"[A-Z]{2}RMC", fields[0]):
+        return None
+    if len(fields) < 10 or fields[2] not in {"A", "V"}:
+        return _unavailable("malformed_rmc", received_seconds)
+    mode = fields[12] if len(fields) > 12 else ""
+    if fields[2] == "V" or mode in _NON_GNSS_MODES:
+        return _unavailable("no_fix", received_seconds)
+    if mode not in _REAL_FIX_MODES:
+        return _unavailable("malformed_rmc", received_seconds)
+
+    try:
         latitude = _coordinate(fields[3], fields[4], 2, {"N": 1, "S": -1})
         longitude = _coordinate(fields[5], fields[6], 3, {"E": 1, "W": -1})
         knots = float(fields[7]) if fields[7] else None
         course = float(fields[8]) if fields[8] else None
         if ((knots is not None and (not math.isfinite(knots) or knots < 0))
                 or (course is not None and not 0 <= course <= 360)):
-            return None
-    except (UnicodeError, ValueError):
-        return None
+            return _unavailable("malformed_rmc", received_seconds)
+        epoch = _rmc_epoch(fields[9], fields[1])
+    except ValueError:
+        return _unavailable("malformed_rmc", received_seconds)
 
-    epoch = _rmc_epoch(fields[9], fields[1])
     use_gnss_time = epoch is not None and abs(epoch - received_seconds) <= 5
     return epoch if use_gnss_time else received_seconds, True, {
         "status": "fix", "fix": True, "latitude_deg": latitude, "longitude_deg": longitude,
@@ -108,12 +115,26 @@ def iter_gps(device, baud=38400, shutdown=None):
             with serial.Serial(device, baudrate=baud, timeout=READ_TIMEOUT_SECONDS, **options) as port:
                 last_rmc = time.monotonic()
                 stale = False
+                partial = b""
                 while not done.is_set():
-                    line = port.read_until(size=256)
+                    chunk = port.read_until(size=MAX_NMEA_BYTES)
                     if done.is_set():
                         break
                     now = time.monotonic()
-                    sample = decode_rmc(line, time.time()) if line else None
+                    # Serial timeouts can return part of a sentence. A new start
+                    # marker resynchronizes the stream after noise or overflow.
+                    start = chunk.rfind(b"$")
+                    if start >= 0:
+                        partial = chunk[start:]
+                    elif partial:
+                        partial += chunk
+
+                    sample = None
+                    if len(partial) > MAX_NMEA_BYTES:
+                        partial = b""
+                    elif partial.endswith(b"\n"):
+                        sample = decode_rmc(partial, time.time())
+                        partial = b""
                     if sample is not None:
                         last_rmc, stale = now, False
                         yield sample

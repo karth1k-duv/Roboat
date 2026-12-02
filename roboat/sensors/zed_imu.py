@@ -46,7 +46,10 @@ def iter_zed_imu(serial_number=None, shutdown=None):
             if serial_number is not None:
                 init.set_from_serial_number(serial_number)
 
-            if camera.open(init) <= sl.ERROR_CODE.SUCCESS:
+            result = camera.open(init)
+            # Initialization warnings are usable only when the SDK confirms
+            # that the camera opened. A measurement always requires success.
+            if result == sl.ERROR_CODE.SUCCESS or (result < sl.ERROR_CODE.SUCCESS and camera.is_opened()):
                 info = camera.get_camera_information()
                 source_serial = int(info.serial_number)
                 status = "imu_unavailable"
@@ -68,7 +71,7 @@ def _read_imu(sl, camera, serial_number, done):
     last_stamp_us = 0
     last_sample = time.monotonic()
     while not done.is_set() and time.monotonic() - last_sample < STALE_SECONDS:
-        if camera.get_sensors_data(data, sl.TIME_REFERENCE.CURRENT) <= sl.ERROR_CODE.SUCCESS:
+        if camera.get_sensors_data(data, sl.TIME_REFERENCE.CURRENT) == sl.ERROR_CODE.SUCCESS:
             imu = data.get_imu_data()
             stamp_us = imu.timestamp.get_microseconds()
             if stamp_us > last_stamp_us:

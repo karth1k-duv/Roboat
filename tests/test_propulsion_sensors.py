@@ -49,12 +49,35 @@ class GpsTest(unittest.TestCase):
                 self.assertIsNone(data["ground_speed_mps"])
                 self.assertIsNone(data["latitude_deg"])
 
-    def test_bad_checksum_coordinates_and_numbers_are_rejected(self):
+    def test_bad_checksum_and_other_sentence_types_are_ignored(self):
         damaged = sentence(FIX).replace(b",2.0,", b",1.0,")
-        for item in (damaged, b"$GNRMC,01", sentence(FIX.replace("3907", "3960")),
-                     sentence(FIX.replace(",2.0,", ",nan,")), sentence(FIX.replace("GNRMC", "GNGGA"))):
+        for item in (damaged, b"$GNRMC,01", sentence(FIX.replace("GNRMC", "GNGGA"))):
             with self.subTest(item=item):
                 self.assertIsNone(gps.decode_rmc(item, GNSS_CAPTURE_TIME))
+
+    def test_checksum_verified_malformed_rmc_is_invalid(self):
+        for payload in ("GNRMC", FIX.replace("3907", "3960"), FIX.replace(",2.0,", ",nan,"),
+                        FIX.replace(",154345.25,", ",251711.25,"), FIX[:-1] + "?"):
+            with self.subTest(payload=payload):
+                _, valid, data = gps.decode_rmc(sentence(payload), GNSS_CAPTURE_TIME)
+                self.assertFalse(valid)
+                self.assertEqual(data["status"], "malformed_rmc")
+                self.assertIsNone(data["ground_speed_mps"])
+
+    def test_split_sentence_survives_timeout_and_recovers_after_overlong_frame(self):
+        serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
+        port = serial.Serial.return_value.__enter__.return_value
+        valid_sentence = sentence(FIX)
+        port.read_until.side_effect = [
+            b"$" + b"x" * (gps.MAX_NMEA_BYTES - 1), b"ignored\n",
+            valid_sentence[:20], b"", valid_sentence[20:-1], valid_sentence[-1:],
+        ]
+        with patch.dict(sys.modules, {"serial": serial}):
+            samples = gps.iter_gps("gps")
+            self.assertTrue(next(samples)[1])
+            samples.close()
+        self.assertEqual(port.read_until.call_count, 6)
+        port.read_until.assert_called_with(size=gps.MAX_NMEA_BYTES)
 
     def test_port_failure_reconnects_without_writing_to_receiver(self):
         done = Mock(wraps=Event())
@@ -108,11 +131,12 @@ class ZedImuTest(unittest.TestCase):
         sl.TIME_REFERENCE = SimpleNamespace(CURRENT="current")
         sl.SensorsData = Mock()
 
-        camera.open.return_value = 0
+        camera.open.return_value = -1
+        camera.is_opened.return_value = True
         camera.get_camera_information.return_value = SimpleNamespace(
             serial_number=42, sensors_configuration=SimpleNamespace(
                 gyroscope_parameters=SimpleNamespace(is_available=True)))
-        camera.get_sensors_data.return_value = 0
+        camera.get_sensors_data.side_effect = [-1, 0]
         imu = sl.SensorsData.return_value.get_imu_data.return_value
         imu.timestamp.get_microseconds.return_value = int(GNSS_CAPTURE_TIME * 1_000_000)
         imu.get_linear_acceleration.return_value = [0, 1, 9.8]
@@ -130,4 +154,7 @@ class ZedImuTest(unittest.TestCase):
         self.assertEqual(data["yaw_rate_dps"], 4)
         self.assertEqual(data["yaw_reference"], "imu_positive_z")
         self.assertTrue(data["acceleration_includes_gravity"])
+        camera.is_opened.assert_called_once()
+        self.assertEqual(camera.get_sensors_data.call_count, 2)
+        sl.SensorsData.return_value.get_imu_data.assert_called_once()
         camera.close.assert_called_once()
