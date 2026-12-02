@@ -1,11 +1,13 @@
 """Produce reproducible propulsion reports from recorded observations."""
 
 import argparse
+from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import replace
 import json
 import math
 from pathlib import Path
+from itertools import accumulate
 from statistics import fmean
 
 from roboat.core.records import read_records
@@ -53,23 +55,35 @@ def integrate(points):
     return sum((tb - ta) * (va + vb) / 2 for (ta, va), (tb, vb) in zip(points, points[1:]))
 
 
+def value_at(points, time, index):
+    tb, vb = points[index]
+    if tb == time:
+        return vb
+    ta, va = points[index - 1]
+    return va + (vb - va) * (time - ta) / (tb - ta)
+
+
 def sustained_speed(speed):
     highest = None
     for segment in speed:
-        left = 0
-        area = 0.0
-        for right, (time, value) in enumerate(segment[1:], 1):
-            previous_time, previous_value = segment[right - 1]
-            area += (time - previous_time) * (value + previous_value) / 2
-            while time - segment[left][0] > SUSTAINED_WINDOW_S + GPS_GAP_S:
-                ta, va = segment[left]
-                tb, vb = segment[left + 1]
-                area -= (tb - ta) * (vb + va) / 2
-                left += 1
-            duration = time - segment[left][0]
-            if duration >= SUSTAINED_WINDOW_S:
-                average = area / duration
-                highest = average if highest is None else max(highest, average)
+        first, last = segment[0][0], segment[-1][0]
+        if last - first < SUSTAINED_WINDOW_S:
+            continue
+        areas = list(accumulate((tb - ta) * (va + vb) / 2
+                                for (ta, va), (tb, vb) in zip(segment, segment[1:])))
+        areas.insert(0, 0.0)
+
+        def area_at(time):
+            time = min(last, max(first, time))
+            index = bisect_left(segment, (time,))
+            t, v = segment[index]
+            return areas[index] - (t - time) * (v + value_at(segment, time, index)) / 2
+
+        window_ends = {time for time, _ in segment if time - first >= SUSTAINED_WINDOW_S}
+        window_ends.update(time + SUSTAINED_WINDOW_S for time, _ in segment if last - time >= SUSTAINED_WINDOW_S)
+        peak = max((area_at(end) - area_at(end - SUSTAINED_WINDOW_S)) / SUSTAINED_WINDOW_S
+                   for end in window_ends)
+        highest = peak if highest is None else max(highest, peak)
     return highest
 
 
@@ -86,7 +100,8 @@ def stop_result(records, speed):
             continue
         driving = bool(left or right)
         if was_driving and not driving:
-            stopped_at = record.capture_seconds
+            received = number(record.data.get("status_received_seconds"))
+            stopped_at = record.capture_seconds if received is None else received
             break
         was_driving = driving
     if stopped_at is None:
@@ -95,11 +110,11 @@ def stop_result(records, speed):
         if not segment[0][0] <= stopped_at <= segment[-1][0]:
             continue
         low_since = None
-        travelled = []
-        for time, value in segment:
-            if time < stopped_at:
-                continue
-            travelled.append((time, value))
+        first = bisect_left(segment, (stopped_at,))
+        travelled = [(stopped_at, value_at(segment, stopped_at, first))]
+        for time, value in segment[first:]:
+            if time > stopped_at:
+                travelled.append((time, value))
             if value > STOP_SPEED_MPS:
                 low_since = None
                 continue
@@ -117,7 +132,7 @@ def power_report(records):
         if record.kind != "measurements" or not record.valid:
             continue
         data = record.data
-        if data.get("provenance") not in ("measured", "simulated"):
+        if data.get("provenance") not in ("measured", "estimated", "simulated"):
             continue
         asset = data.get("asset_id")
         if isinstance(asset, str) and asset:
@@ -192,11 +207,11 @@ def analyze(records):
         "quality": {kind: {"valid": valid[kind], "total": count} for kind, count in counts.items()},
         "series": {"speed": chart(speed, start), "yaw": chart(yaw, start)},
         "method": {
-            "speed": "Receiver ground speed. Sustained speed uses continuous windows of at least 3 s.",
+            "speed": "Receiver ground speed. Sustained speed uses continuous 3 s windows.",
             "acceleration": "Estimated from changes in receiver ground speed.",
             "yaw": "ZED sensor positive Z; verify mounting before interpreting as vessel yaw.",
-            "stop": "Estimated from the first recorded neutral PWM target and 1 s at or below 0.2 m/s.",
-            "power": "Integrates paired voltage and current by asset; gaps over 1 s are excluded.",
+            "stop": "Estimated from the first observed neutral PWM target and 1 s at or below 0.2 m/s.",
+            "power": "Integrates paired voltage and current by asset and provenance; gaps over 1 s are excluded.",
         },
     }
 

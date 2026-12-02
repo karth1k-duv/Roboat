@@ -37,11 +37,24 @@ class PropulsionAnalysisTest(unittest.TestCase):
             self.row(0, "measurements", asset_id="estimate", provenance="estimated",
                      voltage_v=12, current_a=20),
         ]
-        first, second = analyze(rows)["electrical_and_rpm"]
+        first, second, third = analyze(rows)["electrical_and_rpm"]
         self.assertEqual(first["average_power_w"], 60)
         self.assertAlmostEqual(first["energy_wh"], 60 / 3600)
         self.assertEqual(second["peak_current_a"], 4)
         self.assertIsNone(second["energy_wh"])
+        self.assertEqual(third["provenance"], "estimated")
+
+    def test_stop_aligns_to_host_target_time_and_interpolates_initial_speed(self):
+        rows = [
+            self.row(0, "motor", requested_left_pwm=20, requested_right_pwm=20),
+            self.row(0.4, "motor", requested_left_pwm=0, requested_right_pwm=0, status_received_seconds=0.5),
+            self.row(0, "gps", ground_speed_mps=2),
+            self.row(1, "gps", ground_speed_mps=0),
+            self.row(2, "gps", ground_speed_mps=0),
+        ]
+        metrics = analyze(rows)["metrics"]
+        self.assertEqual(metrics["estimated_stop_time_s"], 0.5)
+        self.assertEqual(metrics["estimated_stop_distance_m"], 0.25)
 
     def test_stopping_metrics_require_continuous_valid_samples(self):
         rows = [

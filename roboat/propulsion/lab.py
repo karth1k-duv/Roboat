@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 from threading import Event, Thread
 from urllib.parse import urlsplit
 
@@ -211,7 +212,10 @@ def main():
             pass
         finally:
             shutdown.set()
-            recorder.stop(reason="service_shutdown")
+            try:
+                recorder.stop(reason="service_shutdown")
+            except OSError:
+                print("The archive could not be finalized during shutdown.", file=sys.stderr)
 
 
 if __name__ == "__main__":

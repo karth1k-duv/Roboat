@@ -26,6 +26,8 @@ sudo -v
 backup="$release/previous.service"
 if sudo test -f "$unit"; then
     sudo cat "$unit" > "$backup"
+fi
+if systemctl is-active --quiet "$service"; then
     curl -fsS --max-time 3 http://127.0.0.1:8084/api/status | python3 -c \
         'import json, sys; sys.exit("Stop the current propulsion recording before updating.") if json.load(sys.stdin)["active"] else None'
 fi

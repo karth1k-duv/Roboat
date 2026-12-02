@@ -49,8 +49,8 @@ def _unavailable(status, received):
 def decode_rmc(sentence, received_seconds):
     """Decode a checksummed RMC sentence, or return None for untrusted or unrelated input.
 
-    Capture time uses RMC UTC for a valid fix if it agrees with the host clock
-    within five seconds. Receiver UTC and host receipt time are retained.
+    Use host receipt time to align observations with the Pilot's clock.
+    Preserve the receiver's UTC separately.
     """
     try:
         line = sentence.decode("ascii").strip() if isinstance(sentence, bytes) else sentence.strip()
@@ -88,13 +88,12 @@ def decode_rmc(sentence, received_seconds):
     except ValueError:
         return _unavailable("malformed_rmc", received_seconds)
 
-    use_gnss_time = epoch is not None and abs(epoch - received_seconds) <= 5
-    return epoch if use_gnss_time else received_seconds, True, {
+    return received_seconds, True, {
         "status": "fix", "fix": True, "latitude_deg": latitude, "longitude_deg": longitude,
         "ground_speed_mps": knots * KNOTS_TO_MPS if knots is not None else None,
         "course_over_ground_deg": course % 360 if course is not None else None,
         "gnss_utc_seconds": epoch, "received_seconds": received_seconds,
-        "time_source": "gnss_utc" if use_gnss_time else "host_receive",
+        "time_source": "host_receive",
     }
 
 

@@ -75,8 +75,11 @@ def poll_motor(recorder, shutdown, port):
             capture, valid, data = time.time(), False, {
                 "provenance": "unavailable", "reason": "Pilot status is unavailable."
             }
-        # Compare errors by reason and live samples by ACK timestamp when present.
-        key = data["reason"] if not valid else data.get("motor_sample_seconds") or capture
+        # A new target can appear in status before a new controller ACK.
+        key = data["reason"] if not valid else (
+            data.get("motor_sample_seconds") or capture,
+            data["requested_left_pwm"], data["requested_right_pwm"],
+        )
         if key != previous_key:
             recorder.ingest("motor", "pilot-status", capture, valid, data)
             previous_key = key

@@ -42,7 +42,7 @@ The [configuration inventory](../config/propulsion-tests.json) tracks MK1 and MK
 
 | Source | Captured data | Interpretation |
 | --- | --- | --- |
-| USB u-blox GNSS | Timestamp, fix and receiver ground speed | Invalid or stale samples produce gaps. |
+| USB u-blox GNSS | Jetson receipt time, receiver UTC, fix and ground speed | The Jetson clock aligns samples with Pilot. Invalid or stale samples produce gaps. |
 | Pilot and Uno | Requested PWM, firmware-applied PWM, mode and estimated current | PWM documents commands and controller feedback. Current estimates are labeled. |
 | Optional ZED IMU | Timestamped angular velocity and gravity-inclusive acceleration | Yaw is in the sensor frame until installation alignment is verified. |
 | Future electrical and RPM sensors | Voltage, current, RPM and temperature keyed by asset | The measurement interface accepts provenance. Values stay unavailable while the hardware is absent. |
@@ -56,7 +56,7 @@ python -m roboat.propulsion.analysis runs/<run-id>/boat
 python -m roboat.propulsion.analysis runs/<run-a>/boat runs/<run-b>/boat
 ```
 
-Peak and mean speed use valid receiver samples. Sustained speed uses continuous windows of at least three seconds. The acceleration statistic comes from speed changes. Stopping metrics estimate the interval from a neutral PWM target to a ground speed of at most 0.2 m/s held for a second. Energy calculation requires paired voltage and current for the same asset. Compare like hardware and run conditions before including these results in the technical report.
+Peak and mean speed use valid receiver samples. Sustained speed uses continuous three-second windows. The acceleration statistic comes from speed changes. Stopping metrics estimate the interval from observing a neutral PWM target to a ground speed of at most 0.2 m/s held for a second. Energy calculation requires paired voltage and current for the same asset and labels the data's provenance. Compare like hardware and run conditions before including these results in the technical report.
 
 ## Implementation map
 
