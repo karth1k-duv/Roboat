@@ -70,6 +70,8 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8080 aimmvip@10.4
 
 ## Develop and verify
 
+Use the [solo development workflow](docs/solo-development.md) for coding and reviewing changes on the laptop.
+
 ```sh
 python -m unittest discover -s tests -v
 ```
