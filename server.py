@@ -36,6 +36,7 @@ SERIAL_PERIOD = 0.05
 SERIAL_TIMEOUT = 0.08
 SERIAL_STALE = 0.25
 STOP, ARM, DRIVE = range(3)
+ACTUATOR_REST_POSITION = "B"
 REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?\r?\n")
 ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
 
@@ -61,11 +62,13 @@ class Control:
         self.lock = threading.RLock()
         self.mode_request = None
         self.wake_link = threading.Event()
+        self.poll_link = threading.Event()
         self.lease = None
         self.deadline = 0.0
         self.sequence = 0
         self.target = (0, 0)
         self.last_ack = None
+        self.motor_sample_seconds = None
         self.firmware_armed = False
         self.applied = (0, 0)
         self.gate = None
@@ -81,6 +84,7 @@ class Control:
         now = time.monotonic()
         if self.last_ack is not None and now - self.last_ack >= SERIAL_STALE:
             self.last_ack = None
+            self.motor_sample_seconds = None
             self.firmware_armed = False
             self.applied = (0, 0)
             self._disarm("Motor link timed out.")
@@ -98,6 +102,9 @@ class Control:
             "firmware_armed": self.firmware_armed,
             "left": self.applied[0],
             "right": self.applied[1],
+            "requested_left_pwm": self.target[0],
+            "requested_right_pwm": self.target[1],
+            "motor_sample_seconds": self.motor_sample_seconds,
             "max_power": self.max_power,
             "max_total_pwm": self.max_total_pwm,
             "motor_model_amps": MOTOR_MODEL_AMPS,
@@ -130,6 +137,7 @@ class Control:
                 self.gate = None
                 self.mode_request = requested
                 self.wake_link.set()
+                self.poll_link.set()
             return self._status()
 
     def select_link_mode(self):
@@ -202,6 +210,7 @@ class Control:
         with self.lock:
             self._check_deadlines()
             self._disarm()
+            self.poll_link.set()
             return self._status()
 
     def actuator_request(self, action, body):
@@ -232,8 +241,12 @@ class Control:
                     self.actuator.position = None
                 return
             command = self.actuator.command()
-            position = link.exchange_actuator(command)
-            self.actuator.acknowledge(command, position)
+            lease = self.actuator.lease
+        position = link.exchange_actuator(command)
+        with self.lock:
+            self._check_deadlines()
+            if self.mode_request is None and self.actuator.lease == lease:
+                self.actuator.acknowledge(command, position)
 
     def serial_target(self):
         with self.lock:
@@ -252,7 +265,10 @@ class Control:
     def serial_feedback(self, lease, enabled, outputs):
         with self.lock:
             self._check_deadlines()
+            if self.mode_request is not None:
+                return
             self.last_ack = time.monotonic()
+            self.motor_sample_seconds = time.time()
             self.firmware_armed = enabled
             self.applied = outputs
             if lease is not None and not enabled and self.lease == lease:
@@ -261,6 +277,7 @@ class Control:
     def serial_lost(self):
         with self.lock:
             self.last_ack = None
+            self.motor_sample_seconds = None
             self.firmware_armed = False
             self.applied = (0, 0)
             self._disarm("Motor link disconnected.")
@@ -322,7 +339,7 @@ class SimulatedLink:
 
     def __init__(self):
         self.enabled = False
-        self.position = "A"
+        self.position = ACTUATOR_REST_POSITION
         self.actuator_armed = False
 
     def exchange(self, mode, outputs=(0, 0)):
@@ -335,7 +352,7 @@ class SimulatedLink:
 
     def exchange_actuator(self, command):
         if command == "X":
-            self.position = "A"
+            self.position = ACTUATOR_REST_POSITION
             self.actuator_armed = False
         elif command == "R":
             self.actuator_armed = True
@@ -370,6 +387,7 @@ def run_link(control, done, serial_module, port):
                 with control.lock:
                     if control.mode_request is not None:
                         break
+                    control.poll_link.clear()
                     lease, target = control.serial_target()
                     if lease is None or (enabled and lease != hardware_lease):
                         mode, outputs = STOP, (0, 0)
@@ -377,14 +395,15 @@ def run_link(control, done, serial_module, port):
                         mode, outputs = ARM, (0, 0)
                     else:
                         mode, outputs = DRIVE, target
-                    enabled, applied = link.exchange(mode, outputs)
-                    hardware_lease = lease if enabled else None
-                    control.serial_feedback(lease if mode != STOP else None, enabled, applied)
+                enabled, applied = link.exchange(mode, outputs)
+                hardware_lease = lease if enabled else None
+                control.serial_feedback(lease if mode != STOP else None, enabled, applied)
+                if not control.poll_link.is_set():
                     control.exchange_actuator(link)
                 if last_error is not None:
                     print("Arduino link restored. Arm again to drive.", flush=True)
                     last_error = None
-                control.wake_link.wait(max(0.0, SERIAL_PERIOD - (time.monotonic() - started)))
+                control.poll_link.wait(max(0.0, SERIAL_PERIOD - (time.monotonic() - started)))
         except OSError as error:
             if str(error) != last_error:
                 print(f"Arduino link unavailable ({error})", flush=True)
@@ -682,6 +701,7 @@ def main():
             control.stop()
             done.set()
             control.wake_link.set()
+            control.poll_link.set()
             worker.join(timeout=1)
 
 

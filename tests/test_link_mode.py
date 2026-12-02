@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from server import Control, PilotServer, Rejected, SimulatedLink, STOP, main, run_link, serve_hotspot
+from server import ARM, Control, PilotServer, Rejected, SimulatedLink, STOP, main, run_link, serve_hotspot
 
 
 class LinkModeTest(unittest.TestCase):
@@ -140,6 +140,89 @@ class LinkModeTest(unittest.TestCase):
                 control.wake_link.set()
                 worker.join(2)
         self.assertFalse(worker.is_alive())
+
+    def test_stop_revokes_pilot_while_motor_io_is_blocked(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        control.serial_feedback(None, False, (0, 0))
+        control.arm()
+        done, entered, release, stopped, neutral = (threading.Event() for _ in range(5))
+        calls = []
+
+        class Link(SimulatedLink):
+            def exchange(self, mode, outputs=(0, 0)):
+                calls.append(mode)
+                if mode == ARM:
+                    entered.set()
+                    release.wait(2)
+                elif entered.is_set() and mode == STOP:
+                    neutral.set()
+                return super().exchange(mode, outputs)
+
+        def stop():
+            control.stop()
+            stopped.set()
+
+        with patch("server.SimulatedLink", Link):
+            worker = threading.Thread(target=run_link, args=(control, done, None, None), daemon=True)
+            stopper = threading.Thread(target=stop, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(1))
+                stopper.start()
+                self.assertTrue(stopped.wait(0.5))
+                self.assertFalse(control.status()["armed"])
+                release.set()
+                self.assertTrue(neutral.wait(1))
+                self.assertEqual(calls[:2], [ARM, STOP])
+            finally:
+                release.set()
+                done.set()
+                control.poll_link.set()
+                worker.join(2)
+                if stopper.ident is not None:
+                    stopper.join(1)
+        self.assertFalse(worker.is_alive())
+
+    def test_stop_discards_in_flight_actuator_acknowledgement(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        entered, release, stopped = (threading.Event() for _ in range(3))
+
+        class Link(SimulatedLink):
+            def exchange_actuator(self, command):
+                if command == "A":
+                    entered.set()
+                    release.wait(2)
+                return super().exchange_actuator(command)
+
+        link = Link()
+        control.exchange_actuator(link)
+        lease = control.actuator_request("arm", {})["lease"]
+        control.exchange_actuator(link)
+        control.actuator_request("position", {"lease": lease, "position": "A"})
+
+        def stop():
+            control.stop()
+            stopped.set()
+
+        reader = threading.Thread(target=control.exchange_actuator, args=(link,), daemon=True)
+        stopper = threading.Thread(target=stop, daemon=True)
+        reader.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            stopper.start()
+            self.assertTrue(stopped.wait(0.5))
+        finally:
+            release.set()
+            reader.join(2)
+            if stopper.ident is not None:
+                stopper.join(1)
+        self.assertFalse(reader.is_alive())
+        self.assertFalse(control.status()["actuator"]["online"])
+        self.assertEqual(control.status()["actuator"]["position"], "B")
+        control.exchange_actuator(link)
+        self.assertEqual(control.status()["actuator"], {
+            "online": True, "position": "B", "armed": False, "pending": False,
+        })
 
     def wait_for(self, predicate):
         deadline = time.monotonic() + 1

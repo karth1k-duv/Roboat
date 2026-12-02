@@ -43,42 +43,42 @@ class ActuatorTest(unittest.TestCase):
 
     def test_one_arm_grants_one_move_and_holds_disarmed(self):
         with self.assertRaises(Rejected):
-            self.set_position(None, "B")
+            self.set_position(None, "A")
         lease = self.arm()
         with self.assertRaises(Rejected):
             self.arm()
-        self.assertFalse(self.set_position(lease, "B")["armed"])
+        self.assertFalse(self.set_position(lease, "A")["armed"])
         self.tick()
-        self.assertEqual(self.link.position, "A")
+        self.assertEqual(self.link.position, "B")
         self.assertTrue(self.link.actuator_armed)
-        self.tick()
-        self.assertEqual(self.link.position, "B")
-        self.assertFalse(self.link.actuator_armed)
-        with self.assertRaises(Rejected):
-            self.set_position(lease, "A")
-        self.control.actuator_request("heartbeat", {"lease": lease})
-        self.tick()
-        self.assertEqual(self.link.position, "B")
-        next_lease = self.arm(lease)
-        with self.assertRaises(Rejected):
-            self.set_position(lease, "A")
-        self.set_position(next_lease, "A")
-        self.tick()
-        self.tick()
-        self.assertEqual(self.link.position, "A")
-
-    def test_stop_cancels_in_flight_position(self):
-        lease = self.arm()
-        self.tick()
-        self.set_position(lease, "B")
-        self.control.stop()
-        with self.assertRaises(Rejected):
-            self.arm()
         self.tick()
         self.assertEqual(self.link.position, "A")
         self.assertFalse(self.link.actuator_armed)
         with self.assertRaises(Rejected):
             self.set_position(lease, "B")
+        self.control.actuator_request("heartbeat", {"lease": lease})
+        self.tick()
+        self.assertEqual(self.link.position, "A")
+        next_lease = self.arm(lease)
+        with self.assertRaises(Rejected):
+            self.set_position(lease, "B")
+        self.set_position(next_lease, "B")
+        self.tick()
+        self.tick()
+        self.assertEqual(self.link.position, "B")
+
+    def test_stop_cancels_in_flight_position(self):
+        lease = self.arm()
+        self.tick()
+        self.set_position(lease, "A")
+        self.control.stop()
+        with self.assertRaises(Rejected):
+            self.arm()
+        self.tick()
+        self.assertEqual(self.link.position, "B")
+        self.assertFalse(self.link.actuator_armed)
+        with self.assertRaises(Rejected):
+            self.set_position(lease, "A")
 
     def test_live_actuator_keeps_the_original_deadline(self):
         self.control = Control(100, simulated=False, pilot_password="test-Password")
@@ -126,7 +126,7 @@ class ActuatorTest(unittest.TestCase):
         self.tick()
         with self.assertRaises(Rejected):
             self.set_position(lease, "B")
-        self.assertEqual(self.link.position, "A")
+        self.assertEqual(self.link.position, "B")
 
     def test_actuator_does_not_change_propulsion_target(self):
         drive_lease = self.control.arm()["lease"]

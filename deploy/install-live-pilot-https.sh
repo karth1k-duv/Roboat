@@ -22,15 +22,17 @@ test ! -e "$https_override"
 bench=$(mktemp)
 secure=$(mktemp)
 trap 'rm -f -- "$bench" "$secure"' EXIT
-python3 - "$service" "$bench" "$secure" "$cert" <<'PY'
+python3 - "$service" "$bench" "$secure" "$cert" "$stage" "$app" <<'PY'
+import importlib.util
 import json
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 from urllib.request import urlopen
 
-service, bench, secure, cert = sys.argv[1:]
+service, bench, secure, cert, stage, app = sys.argv[1:]
 with urlopen("http://127.0.0.1:8080/api/status", timeout=3) as reply:
     state = json.load(reply)
 if (not state["simulated"] or not state["online"] or state["mode_transition"]
@@ -50,6 +52,19 @@ if "--serial" in argv:
     argv.insert(3, "--simulate")
 if "--simulate" not in argv:
     raise SystemExit("Unexpected pilot startup mode. No changes applied.")
+
+# Exercise staged imports and the optional dependencies before replacing files.
+sys.path.insert(0, app)
+staged_math = Path(stage) / "drive_math.py"
+spec = importlib.util.spec_from_file_location("roboat.core.drive_math", staged_math)
+drive_math = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = drive_math
+spec.loader.exec_module(drive_math)
+runpy.run_path(str(Path(stage) / "server.py"), run_name="roboat_install_preflight")
+if "--camera" in argv:
+    import cv2
+if "--live-port" in argv:
+    from serial.tools import list_ports
 
 def write_override(path, args):
     Path(path).write_text("[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n", encoding="utf-8")
