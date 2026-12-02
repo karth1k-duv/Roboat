@@ -1,0 +1,133 @@
+from datetime import datetime, timezone
+import sys
+from threading import Event
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import MagicMock, Mock, patch
+
+from roboat.sensors import gps, zed_imu
+
+
+def sentence(payload):
+    checksum = 0
+    for char in payload:
+        checksum ^= ord(char)
+    return f"${payload}*{checksum:02X}\r\n".encode("ascii")
+
+
+FIX = "GNRMC,154345.25,A,3907.0000,N,08630.0000,W,2.0,110.0,021226,,,A"
+NO_FIX = "GNRMC,,V,,,,,,,,,,N"
+GNSS_CAPTURE_TIME = datetime(2026, 12, 2, 15, 43, 45, 250000, timezone.utc).timestamp()
+
+
+class GpsTest(unittest.TestCase):
+    def test_valid_fix_uses_receiver_ground_speed_and_utc(self):
+        capture, valid, data = gps.decode_rmc(sentence(FIX), GNSS_CAPTURE_TIME + 0.2)
+        self.assertTrue(valid)
+        self.assertTrue(data["fix"])
+        self.assertEqual(capture, GNSS_CAPTURE_TIME)
+        self.assertEqual(data["time_source"], "gnss_utc")
+        self.assertAlmostEqual(data["latitude_deg"], 39 + 7 / 60)
+        self.assertEqual(data["longitude_deg"], -86.5)
+        self.assertAlmostEqual(data["ground_speed_mps"], 2 * 1852 / 3600)
+        self.assertEqual(data["course_over_ground_deg"], 110.0)
+
+    def test_disagreeing_clock_uses_host_receive_and_keeps_receiver_time(self):
+        capture, valid, data = gps.decode_rmc(sentence(FIX), GNSS_CAPTURE_TIME + 60)
+        self.assertTrue(valid)
+        self.assertEqual(capture, GNSS_CAPTURE_TIME + 60)
+        self.assertEqual(data["gnss_utc_seconds"], GNSS_CAPTURE_TIME)
+        self.assertEqual(data["time_source"], "host_receive")
+
+    def test_fix_loss_and_dead_reckoning_keep_measurements_null(self):
+        for payload in (NO_FIX, FIX[:-1] + "E"):
+            with self.subTest(payload=payload):
+                _, valid, data = gps.decode_rmc(sentence(payload), GNSS_CAPTURE_TIME)
+                self.assertFalse(valid)
+                self.assertFalse(data["fix"])
+                self.assertEqual(data["status"], "no_fix")
+                self.assertIsNone(data["ground_speed_mps"])
+                self.assertIsNone(data["latitude_deg"])
+
+    def test_bad_checksum_coordinates_and_numbers_are_rejected(self):
+        damaged = sentence(FIX).replace(b",2.0,", b",1.0,")
+        for item in (damaged, b"$GNRMC,01", sentence(FIX.replace("3907", "3960")),
+                     sentence(FIX.replace(",2.0,", ",nan,")), sentence(FIX.replace("GNRMC", "GNGGA"))):
+            with self.subTest(item=item):
+                self.assertIsNone(gps.decode_rmc(item, GNSS_CAPTURE_TIME))
+
+    def test_port_failure_reconnects_without_writing_to_receiver(self):
+        done = Mock(wraps=Event())
+        done.wait.return_value = False
+        serial = SimpleNamespace(SerialException=OSError, Serial=Mock())
+        connection = MagicMock()
+        port = connection.__enter__.return_value
+        port.read_until.return_value = sentence(FIX)
+        serial.Serial.side_effect = [OSError("disconnected"), connection]
+        with patch.dict(sys.modules, {"serial": serial}):
+            samples = gps.iter_gps("gps", shutdown=done)
+            self.assertEqual(next(samples)[2]["status"], "serial_unavailable")
+            self.assertTrue(next(samples)[1])
+            samples.close()
+        done.wait.assert_called_once_with(1)
+        self.assertEqual(serial.Serial.call_count, 2)
+        port.write.assert_not_called()
+
+    def test_missing_rmc_marks_stale_and_recovers_on_next_fix(self):
+        serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
+        port = serial.Serial.return_value.__enter__.return_value
+        port.read_until.side_effect = [b"", sentence(FIX)]
+        with patch.dict(sys.modules, {"serial": serial}), patch.object(
+            gps.time, "monotonic", side_effect=[10, 13, 14]
+        ):
+            samples = gps.iter_gps("gps")
+            self.assertEqual(next(samples)[2]["status"], "stale")
+            self.assertTrue(next(samples)[1])
+            samples.close()
+
+
+class ZedImuTest(unittest.TestCase):
+    def test_missing_optional_sdk_is_an_unavailable_sample(self):
+        with patch.dict(sys.modules, {"pyzed": None, "pyzed.sl": None}):
+            samples = list(zed_imu.iter_zed_imu())
+        self.assertEqual(len(samples), 1)
+        _, valid, data = samples[0]
+        self.assertFalse(valid)
+        self.assertEqual(data["status"], "zed_sdk_unavailable")
+        self.assertIsNone(data["yaw_rate_dps"])
+
+    def test_reads_calibrated_vectors_and_closes_camera(self):
+        pyzed = ModuleType("pyzed")
+        sl = pyzed.sl = ModuleType("pyzed.sl")
+        sl.Camera = Mock()
+        camera = sl.Camera.return_value
+        sl.InitParameters = Mock()
+        sl.DEPTH_MODE = SimpleNamespace(NONE="none")
+        sl.COORDINATE_SYSTEM = SimpleNamespace(RIGHT_HANDED_Z_UP_X_FWD="camera_z_up")
+        sl.ERROR_CODE = SimpleNamespace(SUCCESS=0)
+        sl.TIME_REFERENCE = SimpleNamespace(CURRENT="current")
+        sl.SensorsData = Mock()
+
+        camera.open.return_value = 0
+        camera.get_camera_information.return_value = SimpleNamespace(
+            serial_number=42, sensors_configuration=SimpleNamespace(
+                gyroscope_parameters=SimpleNamespace(is_available=True)))
+        camera.get_sensors_data.return_value = 0
+        imu = sl.SensorsData.return_value.get_imu_data.return_value
+        imu.timestamp.get_microseconds.return_value = int(GNSS_CAPTURE_TIME * 1_000_000)
+        imu.get_linear_acceleration.return_value = [0, 1, 9.8]
+        imu.get_angular_velocity.return_value = [2, 3, 4]
+
+        with patch.dict(sys.modules, {"pyzed": pyzed, "pyzed.sl": sl}):
+            samples = zed_imu.iter_zed_imu(serial_number=42)
+            capture, valid, data = next(samples)
+            samples.close()
+        sl.InitParameters.return_value.set_from_serial_number.assert_called_once_with(42)
+        self.assertEqual(capture, GNSS_CAPTURE_TIME)
+        self.assertTrue(valid)
+        self.assertEqual(data["acceleration_mps2"], [0, 1, 9.8])
+        self.assertEqual(data["angular_velocity_dps"], [2, 3, 4])
+        self.assertEqual(data["yaw_rate_dps"], 4)
+        self.assertEqual(data["yaw_reference"], "imu_positive_z")
+        self.assertTrue(data["acceleration_includes_gravity"])
+        camera.close.assert_called_once()
