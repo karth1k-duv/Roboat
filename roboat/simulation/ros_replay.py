@@ -17,7 +17,7 @@ def pose_components(record):
     # Roboat course coordinates are starboard, ahead, clockwise.
     # ROS coordinates are forward, left, counterclockwise.
     yaw = -record.data["heading"]
-    return record.data["y"], -record.data["x"], sin(yaw / 2), cos(yaw / 2)
+    return float(record.data["y"]), -float(record.data["x"]), sin(yaw / 2), cos(yaw / 2)
 
 
 def make_publisher(node):

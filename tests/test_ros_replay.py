@@ -11,6 +11,7 @@ class RosReplayTest(unittest.TestCase):
         record = Record("run", "source", 1, 1, "test", "course_tick", True, data)
         forward, left, z, w = pose_components(record)
         self.assertEqual((forward, left), (3, -2))
+        self.assertTrue(all(isinstance(value, float) for value in (forward, left, z, w)))
         self.assertAlmostEqual(z, -2**-0.5)
         self.assertAlmostEqual(w, 2**-0.5)
         data["pose_valid"] = False
