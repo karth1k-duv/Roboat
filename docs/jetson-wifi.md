@@ -44,8 +44,42 @@ During the first activation, a transient `systemd-run` timer (`iu-guest-deadman`
 - Wired path unchanged: `end0` connected on `Roboat-EAP`, SSH to 10.42.43.1 worked throughout, and `roboat-live` was active.
 - Pilot over HTTPS, verified with the stored local CA `/etc/roboat/tls/roboat-pilot-ca.crt` and read-only GETs only: `/`, `/api/status`, `/api/gcs/overview`, `/api/gcs/health`, and `/api/gcs/cameras` returned 200. Status reported `simulated: true`, `armed: false`, `firmware_armed: false`, `actuator.armed: false`, and requested PWM 0/0. ZED 1 (`/api/camera/1.jpg`), ZED 2 (`/api/camera/2.jpg`), and the OAK-D Pro W (`/api/camera/oak.jpg`) returned valid, non-stale JPEG frames. Pilot was not modified.
 
+## Tailscale backup access
+
+The Jetson is on the team's existing private tailnet as `roboat-jetson`, for backup access while it has the IU Guest uplink. Tailscale 1.104.7 was already installed, and `tailscaled` was already enabled at boot. The stored node login was still valid, so `tailscale up` reached `Running` without a new sign-in. No auth key was used.
+
+```sh
+sudo tailscale up --hostname=roboat-jetson --accept-dns=false --accept-routes=false     --ssh=false --advertise-exit-node=false --advertise-routes= --shields-up=false --timeout=60s
+```
+
+The Jetson does not accept tailnet DNS (`CorpDNS false`) and does not accept routes. Tailscale SSH, advertised routes, the exit node, Serve, and Funnel are all off. `/etc/resolv.conf`, the `main` table, and the `IU-Guest-Uplink` profile are unchanged. Pilot is not served on the tailnet, and its address is still 10.42.43.1:8443 on the Roboat network.
+
+### Routing fix
+
+tailscaled marks its own sockets with `0x80000`. Its policy rules send marked packets to `main` (5210), then to `default` (5230), and then to `unreachable` (5250). The uplink's default route exists only in table 200 (rule 32770), so all of tailscaled's control and DERP traffic failed with `connect: network is unreachable`. The drop-in `/etc/systemd/system/tailscaled.service.d/50-roboat-uplink-table200.conf` adds one rule each time tailscaled starts and removes it when tailscaled stops:
+
+```
+5240: from all fwmark 0x80000/0xff0000 lookup 200
+```
+
+Marked traffic to the boat subnet still matches `main` at 5210 and goes out `end0`. Only marked traffic with no `main` route uses the uplink. Unmarked and forwarded traffic is unaffected. `ip route get 1.1.1.1 from 10.42.43.50 iif end0` still returns `Network is unreachable`.
+
+To revert, remove the drop-in, run `sudo systemctl daemon-reload`, run `sudo ip rule del priority 5240`, and restart `tailscaled`. To leave the tailnet without deregistering, run `sudo tailscale down`.
+
+### Evidence (2026-12-02, about 18:45–18:52 EST, wired SSH)
+
+- Before the fix, `tailscale status` reported the node as logged out, with the last control fetch failing with `network is unreachable`. The rule list showed `5250 unreachable` with no table-200 fallback.
+- After the fix: `BackendState Running`, `Self.Online true`, hostname `roboat-jetson`, a `.ts.net` name, two Tailscale IPs, and prefs `CorpDNS=false`, `RouteAll=false`, `RunSSH=false`, no advertised routes, and no exit node.
+- `tailscale netcheck`: UDP available, nearest DERP Chicago. `tailscale ping -c 3` to the only peer online at the time got pongs through DERP (Dallas), 45–205 ms, and did not establish a direct path.
+- `systemctl restart tailscaled` recreated rule 5240 from the drop-in, and the node was online again within about 2 s. No live `network is unreachable` dial errors appeared after the restart. The only remaining ones were older buffered log lines being uploaded.
+- Firewall: tailscaled added its standard `ts-input`, `ts-forward`, and `ts-postrouting` chains. The `ts-postrouting` MASQUERADE matches only Tailscale's `0x40000` mark. The `nm-shared-end0` MASQUERADE is still present.
+- Pilot over trusted HTTPS from Windows, with no certificate bypass: `/`, `/api/gcs/health`, and `/api/gcs/overview` returned 200. `/api/status` reported `simulated: true`, `armed: false`, `firmware_armed: false`, actuator `armed: false`, and requested PWM 0/0. `POST /api/arm` without the password returned 401. `roboat-live`, `roboat-monitor`, `roboat-oak-preview`, and `roboat-propulsion-lab` were active.
+
 ## Pending
 
 - Autoconnect is off, so the uplink does not return after a reboot or a drop until someone runs `nmcli con up`. Enabling autoconnect and the reboot behavior have not been tested.
 - IU Guest may limit session length or rate. A long-duration check has not been run.
 - Windows curl rejected the private CA because it could not check revocation (`schannel: the revocation status is unknown`). Python `ssl` with the same CA file verified the chain and IP. Use `--ssl-no-revoke` with `--cacert` for Windows curl checks.
+- Tailscale needs the uplink. With autoconnect off, `roboat-jetson` stays offline on the tailnet after a reboot until someone brings up `IU-Guest-Uplink` over the wired path. Tailscale cannot replace the wired path for that step.
+- The Windows laptop's Tailscale client (1.104.5) is installed and running but logged out. SSH from the laptop over the tailnet and the laptop-to-Jetson path type (direct or DERP) have not been checked. Both need the user to sign in to the laptop.
+- tailscaled health warning: the Jetson kernel or iptables-nft lacks `connmark`, so the CONNMARK restore rule was not installed. That rule matters only for subnet-router or exit-node reply routing, and neither is enabled.
