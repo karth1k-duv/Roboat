@@ -61,7 +61,7 @@ As on the other topics, `header.stamp` is playback time. The original capture ti
 
 ## Remaining work
 
-- Run `zed_svo` against a real SVO with the Jetson's SDK. Confirm that the timestamp, confidence, and `valid` accessors behave as the [official API reference](https://www.stereolabs.com/docs/api/python/classpyzed_1_1sl_1_1Pose.html) describes.
+- On the Jetson, with the user-scoped ZED SDK 5.6.0 Python runtime, `zed_svo` at `da4b6db` read the official Stereolabs indoor wall sample (original ZED, vendor calibration via `--settings-dir`, `--no-imu-fusion`). `--tracking-mode gen1` wrote 1138 pose records, all valid, over 18.95 s of capture time. The SDK warns that `PERFORMANCE` depth is deprecated. `--tracking-mode gen3` failed with `Could not enable positional tracking: FAILURE` because the SDK expects `positional_tracking_2.3.model2` under the system path `/usr/local/zed/resources`, which was not installed. Record a ZED 2i SVO to check GEN_3 and SDK IMU fusion, and compare the confidence values with the [official API reference](https://www.stereolabs.com/docs/api/python/classpyzed_1_1sl_1_1Pose.html).
 - Measure the camera-to-hull transform, then calibrate visual yaw noise, gyro noise, and gyro bias.
 - Identify an independent IMU with a shared clock, or record tracking with `--no-imu-fusion`.
 - Add GPS after outdoor tests and a surveyed origin.
