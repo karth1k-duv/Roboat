@@ -14,13 +14,16 @@ from sensor_msgs.msg import Illuminance
 from std_msgs.msg import String
 
 from roboat.core.records import read_records, write_record
+from roboat.localization import fixture
+from roboat.localization.planar_fusion import fuse
 from roboat.simulation.course import course_records
 from roboat.simulation.esp32 import sample
 from roboat.telemetry.dock import SampleLog
 
 
 PREFIX = "/roboat/sim"
-TOPIC_TYPES = {"record": String, "pose": PoseStamped, "illuminance": Illuminance}
+TOPIC_TYPES = {"record": String, "pose": PoseStamped, "illuminance": Illuminance,
+               "zed_pose": PoseStamped, "fused_pose": PoseStamped}
 
 
 def receive_replay(node, path, typed_topic, *selectors):
@@ -130,6 +133,43 @@ def check_dock(node, directory):
     print(f"Dock replay delivered {len(expected)} records and {len(received['illuminance'])} valid lux samples.")
 
 
+def write(path, records):
+    with path.open("w", encoding="utf-8") as stream:
+        for record in records:
+            write_record(stream, record)
+
+
+def assert_orientation(actual, expected):
+    for name, value in zip("xyzw", expected):
+        assert isclose(getattr(actual, name), value, abs_tol=1e-9), (name, getattr(actual, name), value)
+
+
+def check_localization(node, directory):
+    poses = list(fixture.pose_records("ros-smoke", "integration"))
+    fused = list(fuse(poses, fixture.gyro_records("ros-smoke", "integration"), revision="integration"))
+    for name, records, topic in (("zed_pose.jsonl", poses, "zed_pose"), ("fused.jsonl", fused, "fused_pose")):
+        path = directory / name
+        write(path, records)
+        received = receive_replay(node, path, topic)
+        assert_records(received["record"], records)
+        others = [key for key in TOPIC_TYPES if key not in ("record", topic) and received[key]]
+        assert not others, others
+        expected = [record for record in records if record.valid]
+        assert 0 < len(expected) < len(records)
+        assert len(received[topic]) == len(expected), (len(received[topic]), len(expected))
+        for message, record in zip(received[topic], expected):
+            assert_header(message.header, "sim_odom")
+            position = message.pose.position
+            if topic == "zed_pose":
+                assert (position.x, position.y, position.z) == tuple(record.data["position_m"])
+                assert_orientation(message.pose.orientation, record.data["orientation_xyzw"])
+            else:
+                assert (position.x, position.y, position.z) == (*record.data["position_m"], 0.0)
+                yaw = record.data["yaw_rad"]
+                assert_orientation(message.pose.orientation, (0.0, 0.0, sin(yaw / 2), cos(yaw / 2)))
+        print(f"{topic} replay delivered {len(records)} records and {len(expected)} valid poses.")
+
+
 def main():
     rclpy.init(args=[])
     node = rclpy.create_node("roboat_replay_smoke")
@@ -137,6 +177,7 @@ def main():
         with TemporaryDirectory() as path:
             check_course(node, Path(path))
             check_dock(node, Path(path))
+            check_localization(node, Path(path))
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

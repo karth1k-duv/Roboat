@@ -85,6 +85,7 @@ python3 -m roboat.simulation.ros_replay runs/rehearsal-01/boat/slalom.jsonl \
 | --- | --- |
 | `/roboat/sim/pose` | `geometry_msgs/msg/PoseStamped` for each valid course pose. ROS uses positive X forward and positive Y left. |
 | `/roboat/sim/illuminance` | `sensor_msgs/msg/Illuminance` for each valid light reading, in lux. Replay `runs/rehearsal-01/dock/illuminance.jsonl` with `--wait-for-topic illuminance` to see it. |
+| `/roboat/sim/zed_pose`, `/roboat/sim/fused_pose` | `geometry_msgs/msg/PoseStamped` for each valid ZED or fused localization pose. See the [localization guide](localization.md). |
 | `/roboat/sim/record` | `std_msgs/msg/String` carrying the original JSON, including source, sequence, capture time, software revision, and validity. Invalid observations still appear here. |
 
 The wait option gives ROS up to 10 seconds to match a subscriber before playback begins. With no `--wait-for-topic`, it waits for the raw record topic. You can repeat `--wait-for-topic` to wait for several subscribers.
@@ -98,7 +99,7 @@ python3 -m roboat.simulation.ros_replay runs/rehearsal-01/dock/illuminance.jsonl
 
 ROS message headers use publish time. The JSON record keeps the original capture time. For a dock log with multiple devices or resets, select one `--source` and `--boot` per replay. For example, select `--source esp32:simulated-light --boot bench-fixture` for the sample stream above. Delayed light readings replay in device capture order. Earlier Gate files produced by `roboat.simulation.gate_log` also publish poses.
 
-All three topics publish observation data. The replay does not subscribe to commands or interact with the boat.
+All topics publish observation data. The replay does not subscribe to commands or interact with the boat.
 
 ## Verification and remaining work
 

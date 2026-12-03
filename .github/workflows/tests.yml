@@ -38,7 +38,7 @@ jobs:
       ROS_AUTOMATIC_DISCOVERY_RANGE: LOCALHOST
     steps:
       - uses: actions/checkout@v4
-      - name: Replay Gate and dock recordings over ROS 2
+      - name: Replay Gate, dock, and localization recordings over ROS 2
         shell: bash
         run: |
           source /opt/ros/jazzy/setup.bash

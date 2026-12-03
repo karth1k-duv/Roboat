@@ -6,10 +6,15 @@ from pathlib import Path
 import time
 
 from roboat.core.records import read_records
+from roboat.localization.pose import (
+    FUSED_KIND, TRACKING_KIND, fused_pose, tracking_pose, yaw_quaternion,
+)
 
 
 PREFIX = "/roboat/sim"
 RECORD, POSE, LIGHT = "record", "pose", "illuminance"
+ZED_POSE, FUSED_POSE = "zed_pose", "fused_pose"
+TOPICS = (RECORD, POSE, LIGHT, ZED_POSE, FUSED_POSE)
 
 
 def finite_value(value, label):
@@ -40,6 +45,22 @@ def pose_components(record):
             sin(yaw / 2), cos(yaw / 2))
 
 
+def localization_components(record):
+    """Return (frame_id, position, orientation) for a fully valid pose, else None."""
+    if record.kind == TRACKING_KIND:
+        position, orientation, _ = tracking_pose(record)
+        if position is None or orientation is None:
+            return None
+        return record.data["frame"], position, orientation
+    if record.kind == FUSED_KIND:
+        pose = fused_pose(record)
+        if pose is None:
+            return None
+        # Planar estimate: zero height and a yaw-only rotation.
+        return record.data["frame"], (pose[0], pose[1], 0.0), yaw_quaternion(pose[2])
+    return None
+
+
 def make_publisher(node):
     from geometry_msgs.msg import PoseStamped
     from sensor_msgs.msg import Illuminance
@@ -49,6 +70,8 @@ def make_publisher(node):
         RECORD: node.create_publisher(String, f"{PREFIX}/{RECORD}", 10),
         POSE: node.create_publisher(PoseStamped, f"{PREFIX}/{POSE}", 10),
         LIGHT: node.create_publisher(Illuminance, f"{PREFIX}/{LIGHT}", 10),
+        ZED_POSE: node.create_publisher(PoseStamped, f"{PREFIX}/{ZED_POSE}", 10),
+        FUSED_POSE: node.create_publisher(PoseStamped, f"{PREFIX}/{FUSED_POSE}", 10),
     }
 
     def publish(record, topic, value):
@@ -66,6 +89,16 @@ def make_publisher(node):
             message.header.stamp = node.get_clock().now().to_msg()
             message.illuminance = value
             publishers[LIGHT].publish(message)
+        elif topic in (ZED_POSE, FUSED_POSE):
+            frame, position, orientation = value
+            message = PoseStamped()
+            message.header.frame_id = frame
+            # Playback time, like the other typed topics. Capture time is in the JSON record.
+            message.header.stamp = node.get_clock().now().to_msg()
+            point, rotation = message.pose.position, message.pose.orientation
+            point.x, point.y, point.z = position
+            rotation.x, rotation.y, rotation.z, rotation.w = orientation
+            publishers[topic].publish(message)
 
     return publishers, publish
 
@@ -102,8 +135,11 @@ def prepare_frames(records, speed):
         try:
             delay = finite_value(elapsed / speed, "Scaled replay time")
             pose = pose_components(record)
+            localization = localization_components(record)
             if pose is not None:
                 yield delay, record, POSE, pose
+            elif localization is not None:
+                yield delay, record, ZED_POSE if record.kind == TRACKING_KIND else FUSED_POSE, localization
             elif record.kind == LIGHT and record.valid:
                 lux = finite_value(record.data.get("lux"), "lux")
                 if lux < 0:
@@ -166,7 +202,7 @@ def main():
     parser.add_argument("--boot", help="Boot ID filter for dock recordings")
     parser.add_argument("--wait-for-subscriber", type=float, metavar="SECONDS",
                         help="Wait for discovery instead of starting after one second")
-    parser.add_argument("--wait-for-topic", choices=(RECORD, POSE, LIGHT), action="append",
+    parser.add_argument("--wait-for-topic", choices=TOPICS, action="append",
                         help="Topic to require before replaying (repeatable, default: record)")
     parser.add_argument("--dry-run", action="store_true", help="Validate records without ROS installed")
     args = parser.parse_args()
