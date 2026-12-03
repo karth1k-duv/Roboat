@@ -37,7 +37,6 @@ document.addEventListener("gcs:recorder-status", event => {
     recording.textContent = active ? "REC ON" : "REC OFF";
   }
   logStatus.textContent = state ? (active ? "Recording is active." : "Recorder is idle.") : "Recorder status unavailable.";
-  if (state) document.querySelector("#gcs-log-content").textContent = state.run_id ? `Run · ${state.run_id}` : "";
 });
 
 window.gcsIsPilotTab = () => document.querySelector("#gcs-tab-pilot").getAttribute("aria-selected") === "true";

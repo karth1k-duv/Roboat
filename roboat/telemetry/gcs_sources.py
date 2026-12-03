@@ -7,6 +7,13 @@ import shutil
 import time
 
 
+CAMERA_FIELDS = (
+    "name", "provider", "valid", "online", "sequence", "capture_seconds", "timestamp_source",
+    "age_seconds", "capture_fps", "preview_fps", "read_failures", "open_failures",
+    "encode_failures", "dropped_frames", "throttled_frames", "stale",
+)
+
+
 def get_json(port, path):
     connection = HTTPConnection("127.0.0.1", port, timeout=0.4)
     try:
@@ -64,7 +71,7 @@ def poll_auxiliary(recorder, shutdown, port, *, pilot=True):
     while not shutdown.is_set():
         at = time.time()
         system = health.sample(recorder.root)
-        recorder.ingest_sample("system", "orin-host", at, bool(system), {
+        publish(recorder, "system", "orin-host", at, bool(system), {
             **system, "provenance": "measured" if system else "unavailable",
         })
         if pilot:
@@ -77,29 +84,45 @@ def pilot_observations(recorder, port):
     try:
         status = get_json(port, "/api/status")
     except (OSError, HTTPException, ValueError, RecursionError):
-        recorder.ingest_sample("network", "pilot-loopback", time.time(), False, {
+        publish(recorder, "network", "pilot-loopback", time.time(), False, {
             "provenance": "unavailable", "scope": "pilot_loopback_http",
             "reason": "Pilot status is unreachable",
         })
     else:
         at = time.time()
-        recorder.ingest_sample("network", "pilot-loopback", at, True, {
+        publish(recorder, "network", "pilot-loopback", at, True, {
             "provenance": "measured", "scope": "pilot_loopback_http",
             "latency_ms": round((time.monotonic() - start) * 1000, 2),
         })
         if status.get("simulated") is False:
-            recorder.ingest_sample("safety", "pilot-state", at, True, {
+            actuator = status.get("actuator")
+            publish(recorder, "safety", "pilot-state", at, True, {
                 "provenance": "controller_feedback", "online": status.get("online") is True,
                 "drive_armed": status.get("armed") is True, "firmware_armed": status.get("firmware_armed") is True,
-                "actuator_armed": (status.get("actuator") or {}).get("armed") is True,
+                "actuator_armed": isinstance(actuator, dict) and actuator.get("armed") is True,
                 "applied_left_pwm": status.get("left"), "applied_right_pwm": status.get("right"),
             })
     try:
         cameras = get_json(port, "/api/gcs/cameras").get("cameras", [])
     except (OSError, HTTPException, ValueError, RecursionError):
         return
+    if not isinstance(cameras, list):
+        return
     for camera in cameras[:8]:
-        online = camera.get("online") is True
-        recorder.ingest_sample("camera", camera.get("name") or "camera", time.time(), online, {
-            **camera, "provenance": "measured" if online else "unavailable",
+        if not isinstance(camera, dict):
+            continue
+        live = camera.get("valid") is True
+        name = str(camera.get("name") or "camera")[:80]
+        sample = {key: camera[key] for key in CAMERA_FIELDS if key in camera}
+        publish(recorder, "camera", name, time.time(), live, {
+            **sample, "provenance": "measured" if live else "unavailable",
+        })
+
+
+def publish(recorder, kind, source, at, valid, sample):
+    try:
+        recorder.ingest_sample(kind, source, at, valid, sample)
+    except (ValueError, OverflowError):
+        recorder.ingest_sample(kind, "gcs-" + kind, at, False, {
+            "provenance": "unavailable", "reason": "Source returned invalid diagnostics",
         })

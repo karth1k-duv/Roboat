@@ -7,7 +7,7 @@ export async function gcsRequest(path, { method = "GET", body, raw = false, sign
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch("/api/gcs" + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store",
-    signal: signal || AbortSignal.timeout(4000),
+    signal: signal || AbortSignal.timeout(path.startsWith("/lab/runs/") ? 13000 : 4000),
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));

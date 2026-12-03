@@ -68,7 +68,7 @@ function mountTesting(root) {
   category.addEventListener("change",renderCategories); experiment.addEventListener("change",renderCategories); $(root,"[data-config]").addEventListener("change",renderCategories); $(root,"[data-sources]").addEventListener("change",renderCategories);
   form.addEventListener("submit",e=>{e.preventDefault(); if($(root,"[data-start]").disabled)return; const cat=category.value, body={category:cat,test_type:experiment.value,sources:[...root.querySelectorAll("[data-sources] input:checked")].map(x=>x.value),notes:$(root,"[data-notes]").value}; if(cat==="propulsion"){body.configuration=$(root,"[data-config]").value;if(experiment.value==="individual")body.motor_id=$(root,"[data-motor]").value;} void command("/lab/start",body);});
   $(root,"[data-stop]").addEventListener("click",()=>void command("/lab/stop",{})); $(root,"[data-mark]").addEventListener("click",()=>{const label=$(root,"[data-marker]").value.trim();if(label)void command("/lab/marker",{label});});
-  window.addEventListener("resize",drawLive); void poll(); timer=setInterval(poll,2000); document.addEventListener("gcs:tab",e=>{if(e.detail?.tab==="testing")void poll();});
+  window.addEventListener("resize",drawLive); void poll(); setInterval(poll,2000); document.addEventListener("gcs:tab",e=>{if(e.detail?.tab==="testing")void poll();});
 }
 
 function mountLogs(root) {

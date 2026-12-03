@@ -60,6 +60,10 @@ class GatewayTest(unittest.TestCase):
         _, active = self.call("POST", base + "/start", {"category": "gps", "test_type": "static_drift"})
         run_id = active["active"]["run_id"]
         self.assertEqual(self.call("POST", base + "/marker", {"label": "Begin"})[0], 200)
+        self.assertEqual(self.call("POST", "/api/arm")[0], 200)
+        self.assertEqual(self.call("POST", "/api/stop")[0], 200)
+        self.assertTrue(self.call("GET", base + "/status")[1]["active"])
+        self.assertFalse(self.call("GET", "/api/status")[1]["armed"])
         self.call("POST", base + "/stop", {})
         _, replay = self.call("GET", f"{base}/runs/{run_id}/replay.json?offset=1&limit=1")
         self.assertEqual(replay["records"][0]["data"]["label"], "Begin")

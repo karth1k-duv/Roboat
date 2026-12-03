@@ -5,7 +5,7 @@ set "UPLOAD=roboat-pilot-%RANDOM%-%RANDOM%.tgz"
 set "ARCHIVE=%TEMP%\%UPLOAD%"
 if exist "%ARCHIVE%" exit /b 1
 
-tar -czf "%ARCHIVE%" -C "%~dp0.." server.py actuator.py gate.py camera_preview.py web roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py deploy/install-jetson.sh deploy/make-pilot-tls.sh
+tar -czf "%ARCHIVE%" -C "%~dp0.." server.py actuator.py gate.py camera_preview.py web roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py roboat/core/gcs_gateway.py roboat/telemetry/gcs_sources.py deploy/install-jetson.sh deploy/make-pilot-tls.sh
 if errorlevel 1 goto failed
 scp -o StrictHostKeyChecking=yes "%ARCHIVE%" "%JETSON%:%UPLOAD%"
 if errorlevel 1 goto failed

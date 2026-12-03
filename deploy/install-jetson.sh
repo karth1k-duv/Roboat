@@ -8,7 +8,7 @@ unit=/etc/systemd/system/$service
 password_file=/etc/roboat/pilot-password
 tls_directory=/etc/roboat/tls
 hotspot_ip=10.42.43.1
-files=(server.py actuator.py gate.py camera_preview.py web/index.html web/app.js web/bindings.js web/dashboard.js web/mobile.html web/mobile.js web/style.css roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py)
+files=(server.py actuator.py gate.py camera_preview.py web/index.html web/app.js web/bindings.js web/dashboard.js web/mobile.html web/mobile.js web/style.css roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py roboat/core/gcs_gateway.py roboat/telemetry/gcs_sources.py web/gcs-shell.css web/gcs-shell.js web/gcs-client.js web/gcs-testing.css web/gcs-testing.js web/gcs-sensors.css web/gcs-sensors.js)
 existing_unit=$(systemctl show "$service" --property=FragmentPath --value)
 if [[ -n "$existing_unit" ]]; then
     app=$(systemctl show "$service" --property=WorkingDirectory --value)

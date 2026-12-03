@@ -136,9 +136,10 @@ function render() {
       card(container, camera.name, [
         ["Stream", camera.stream || "JPEG preview"], ["Capture rate", available(camera.capture_fps, " fps")],
         ["Preview rate", available(camera.preview_fps, " fps")], ["Last frame age", available(camera.age_seconds, " s")],
-        ["Dropped frames", available(camera.dropped_frames, "", 0)], ["Capture errors", available(camera.errors, "", 0)],
+        ["Dropped frames", available(camera.dropped_frames, "", 0)],
+        ["Capture errors", available(camera.read_failures + camera.open_failures + camera.encode_failures, "", 0)],
         ["Calibration", "Unverified"],
-      ], camera.online ? "Available" : "Unavailable");
+      ], camera.valid ? "Available" : camera.online ? "Stale" : "Unavailable");
     }
     if (!cameras.some(camera => camera.name === "OAK-D Pro W")) card(container, "OAK-D Pro W", [["Stream", "PoE camera provider"], ["Configuration", "Shared preview not configured"]], "Unavailable");
     if (!cameras.some(camera => camera.name.startsWith("ZED"))) card(container, "ZED 2i cameras", [["Stream", "Shared preview"], ["Configuration", "No ZED preview configured for this session"]], "Unavailable");

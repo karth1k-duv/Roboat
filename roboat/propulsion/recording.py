@@ -5,6 +5,7 @@ Ground Control Station experiment category from ``config/gcs-experiments.json``.
 It never opens a serial port, frames controller packets, or drives a motor.
 """
 
+from collections import deque
 from dataclasses import dataclass, field
 import csv
 import io
@@ -154,7 +155,7 @@ def _sources(value, category):
     return [item for item in allowed if item in value]
 
 
-def as_api_record(record, now):
+def as_api_record(record, now, arrivals=()):
     if record is None:
         return None
     value = json.loads(record.to_json())
@@ -163,6 +164,8 @@ def as_api_record(record, now):
     if age > STALE_AFTER_SECONDS[record.kind]:
         value["valid"] = False
         value["data"] = {**record.data, "provenance": "unavailable", "reason": "Stale observation"}
+    if value["valid"] and len(arrivals) > 1 and arrivals[-1] > arrivals[0]:
+        value["rate_hz"] = round((len(arrivals) - 1) / (arrivals[-1] - arrivals[0]), 2)
     return value
 
 
@@ -184,6 +187,7 @@ class TrialRecorder:
         self.active = None
         self.error = None
         self.latest = dict.fromkeys(STALE_AFTER_SECONDS)
+        self.arrivals = {kind: deque(maxlen=8) for kind in self.latest}
         self.sequences = {}
 
     def snapshot(self):
@@ -201,7 +205,8 @@ class TrialRecorder:
                 "source_catalog": [{"id": row["id"], "label": row["label"]} for row in SOURCES.values()],
                 "active": self.active.summary if self.active else None,
                 "events": list(self.active.events[-RECENT_EVENTS:]) if self.active else [],
-                "latest": {kind: as_api_record(record, now) for kind, record in self.latest.items()},
+                "latest": {kind: as_api_record(record, now, self.arrivals[kind])
+                           for kind, record in self.latest.items()},
                 "simulated": self.simulated,
                 "error": self.error,
             }
@@ -379,6 +384,13 @@ class TrialRecorder:
                 source, kind, capture_seconds, valid, dict(data),
                 trial.summary["run_id"] if trial else "propulsion-live",
             )
+            previous = self.latest[kind]
+            arrivals = self.arrivals[kind]
+            if (previous is None or previous.source != source or not valid or
+                    capture_seconds - previous.capture_seconds > STALE_AFTER_SECONDS[kind]):
+                arrivals.clear()
+            if valid and (not arrivals or capture_seconds > arrivals[-1]):
+                arrivals.append(capture_seconds)
             self.latest[kind] = record
             if not trial:
                 return
@@ -490,15 +502,25 @@ class TrialRecorder:
             raise ValueError("Offset must be a nonnegative integer.")
         if type(limit) is not int or not 1 <= limit <= REPLAY_LIMIT:
             raise ValueError(f"Limit must be between 1 and {REPLAY_LIMIT}.")
-        run, records = self.load(run_id)
-        page = records[offset:offset + limit]
+        directory = self._directory(run_id)
+        run = summarize(self._completed_manifest(directory))
+        run_manifest.verify(directory)
+        lines, total = [], 0
+        with (directory / "records.jsonl").open(encoding="utf-8") as stream:
+            for line in stream:
+                if not line.strip():
+                    continue
+                if offset <= total < offset + limit:
+                    lines.append(line)
+                total += 1
+        page = list(read_records(lines))
         end = offset + len(page)
         return {
             "run": run,
             "records": [json.loads(record.to_json()) for record in page],
             "offset": offset,
-            "total": len(records),
-            "next_offset": end if end < len(records) else None,
+            "total": total,
+            "next_offset": end if end < total else None,
         }
 
 

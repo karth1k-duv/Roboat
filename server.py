@@ -19,6 +19,7 @@ from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, lab_route
 from roboat.core.map_snapshot import read_map_snapshot
+from roboat.telemetry.gcs_sources import CAMERA_FIELDS
 
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -556,7 +557,8 @@ class PilotHandler(BaseHTTPRequestHandler):
             gateway.stream(self)
         elif self.path == "/api/gcs/cameras":
             self.reply(200, {"cameras": [
-                {"url": url, **preview.status()} for url, preview in self.server.camera_previews.items()
+                {"url": url, **{key: value for key, value in preview.status().items() if key in CAMERA_FIELDS}}
+                for url, preview in self.server.camera_previews.items()
             ]})
         elif self.path == "/api/gcs/overview":
             if self.gcs_authorized():
@@ -688,7 +690,7 @@ def main():
         parser.error("--port must be between 1 and 65535")
     if not 1 <= args.gcs_lab_port <= 65535 or args.gcs_lab_port == args.port:
         parser.error("choose a separate valid loopback recorder port")
-    if args.simulation_only and (not args.simulate or args.live_port or args.camera or args.oak_preview):
+    if args.simulation_only and (not args.simulate or args.serial or args.live_port or args.camera or args.oak_preview):
         parser.error("--simulation-only needs --simulate and cannot configure hardware sources")
     if args.hotspot_bind:
         try:
@@ -725,7 +727,7 @@ def main():
         except OSError as error:
             parser.error(f"could not load hotspot TLS certificate and key: {error}")
     live_port = args.serial or args.live_port
-    if live_port is None and sys.platform.startswith("linux"):
+    if live_port is None and not args.simulation_only and sys.platform.startswith("linux"):
         live_port = "/dev/ttyACM0"
 
     if args.camera:

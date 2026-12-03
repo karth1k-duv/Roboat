@@ -6,6 +6,8 @@ Working away from the boat? Start with the [offline simulation guide](docs/offli
 
 For GPS and motor telemetry, supervised recordings, and offline comparison reports, see the [Propulsion Lab guide](docs/propulsion-testing.md).
 
+To run the unified local Pilot, Testing, Sensors, Logs, and Settings preview, see [Roboat Ground Control](docs/ground-control.md).
+
 ## Open the dashboard
 
 Join the private Roboat Wi-Fi network. At the makerspace it is **EF2-Roboat2.4**.

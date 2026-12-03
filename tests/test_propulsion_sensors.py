@@ -80,6 +80,27 @@ class GpsTest(unittest.TestCase):
         self.assertEqual(port.read_until.call_count, 6)
         port.read_until.assert_called_with(size=gps.MAX_NMEA_BYTES)
 
+    def test_gga_and_gst_enrich_valid_fix_without_guessing_accuracy(self):
+        serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
+        port = serial.Serial.return_value.__enter__.return_value
+        port.read_until.side_effect = [
+            sentence("GNGGA,154345.25,3907.0000,N,08630.0000,W,1,08,0.92,5.0,M,0.0,M,,"),
+            sentence(FIX),
+            sentence("GNGST,154345.25,0.4,1.2,0.8,45,0.3,0.4,1.6"),
+            sentence(FIX),
+        ]
+        with patch.dict(sys.modules, {"serial": serial}):
+            samples = gps.iter_gps("gps")
+            _, valid, without_gst = next(samples)
+            self.assertTrue(valid)
+            self.assertEqual(without_gst["fix_quality"], 1)
+            self.assertEqual(without_gst["satellites"], 8)
+            self.assertEqual(without_gst["hdop"], 0.92)
+            self.assertNotIn("horizontal_accuracy_m", without_gst)
+            _, _, with_gst = next(samples)
+            self.assertEqual(with_gst["horizontal_accuracy_m"], 0.5)
+            samples.close()
+
     def test_refuses_known_motor_controller_ports_before_opening(self):
         serial = ModuleType("serial")
         serial.Serial = Mock()
