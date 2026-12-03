@@ -154,10 +154,10 @@ class FakeDai:
         self.ImgFrame = SimpleNamespace(Type=SimpleNamespace(BGR888p="BGR888p"))
 
 
-def make_publisher(directory, script, fps=5.0, cv=None, **dai_options):
+def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, **dai_options):
     clock = FakeClock()
     shutdown = Event()
-    dai = FakeDai(lambda: FakeQueue(script, clock, shutdown), **dai_options)
+    dai = FakeDai(lambda: FakeQueue(script, clock, shutdown, step), **dai_options)
     publisher = OakJpegPublisher(CAMERA_IP, Path(directory) / "oak-preview.jpg", fps=fps,
                                  dai=dai, cv=cv or FakeCv(), monotonic=clock)
     return publisher, dai, shutdown, clock
@@ -236,6 +236,13 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(publisher.status["published"], 4)
             self.assertEqual(publisher.status["throttled"], 16)
             self.assertGreater(dai.queue.polls, 40)
+
+    def test_preview_keeps_frames_that_arrive_slightly_early(self):
+        with tempfile.TemporaryDirectory() as directory:
+            publisher, _, shutdown, _ = make_publisher(
+                directory, [FakeFrame() for _ in range(5)], step=0.195)
+            self.assertTrue(publisher.run_once(shutdown))
+            self.assertEqual(publisher.status["published"], 5)
 
     def test_bad_frames_count_failures_and_keep_last_good_file(self):
         with tempfile.TemporaryDirectory() as directory:

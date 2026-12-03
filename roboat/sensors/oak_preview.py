@@ -18,6 +18,7 @@ import argparse
 import ipaddress
 import os
 from pathlib import Path
+import signal
 import sys
 import tempfile
 from threading import Event
@@ -214,8 +215,9 @@ class OakJpegPublisher:
 
         self.status["state"] = "streaming"
         interval = 1.0 / self.fps
-        next_publish = self._monotonic()
-        last_frame = next_publish
+        slack = 0.12 * interval
+        next_publish = None
+        last_frame = self._monotonic()
         try:
             while not shutdown.is_set() and pipeline.isRunning():
                 frame = queue.tryGet()
@@ -228,10 +230,10 @@ class OakJpegPublisher:
                     shutdown.wait(POLL_SECONDS)
                     continue
                 last_frame = now
-                if now < next_publish:
+                if next_publish is not None and now < next_publish - slack:
                     self.status["throttled"] += 1
                     continue
-                next_publish = max(next_publish + interval, now)
+                next_publish = now + interval if next_publish is None else max(next_publish + interval, now)
                 self._publish(cv, frame)
             if not shutdown.is_set():
                 self._error("disconnected", "Pipeline stopped running")
@@ -290,13 +292,17 @@ def main(argv=None):
     except (ValueError, OakUnavailable) as error:
         print(f"oak_preview: {error}", file=sys.stderr)
         return 2
+    shutdown = Event()
+    previous_sigterm = signal.signal(signal.SIGTERM, lambda *_: shutdown.set())
     try:
-        publisher.run()
+        publisher.run(shutdown)
     except OakDeviceMismatch as error:
         print(f"oak_preview: {error}", file=sys.stderr)
         return 3
     except KeyboardInterrupt:
         pass
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
     return 0
 
 

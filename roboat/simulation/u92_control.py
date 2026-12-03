@@ -61,6 +61,8 @@ class U92ControlFixture:
         """Advance simulated time and force neutral after joystick heartbeat timeout."""
         if not isfinite(now) or now < 0:
             raise ValueError("Time must be finite and non-negative.")
+        if self.last_input_seconds is not None and now < self.last_input_seconds:
+            raise ValueError("Input time cannot move backwards.")
         if not self.active:
             return self._result("stopped")
         if self.last_input_seconds is not None and now >= self.last_input_seconds + self.timeout_seconds:

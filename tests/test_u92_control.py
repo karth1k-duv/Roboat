@@ -1,4 +1,5 @@
 import subprocess
+from pathlib import Path
 import sys
 import unittest
 
@@ -40,7 +41,7 @@ class U92ControlFixtureTests(unittest.TestCase):
     def test_cli_help_explains_offline_boundary_and_examples(self):
         result = subprocess.run(
             [sys.executable, "-m", "roboat.simulation.u92_control", "--help"],
-            check=True, capture_output=True, text=True,
+            check=True, capture_output=True, text=True, cwd=Path(__file__).resolve().parents[1],
         )
         self.assertIn("no serial, board pins, or ESC pulse output", result.stdout)
         self.assertIn("--timeout", result.stdout)
