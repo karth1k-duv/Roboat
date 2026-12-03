@@ -49,7 +49,14 @@ Don't deploy:
 | ZED SDK depth, IMU and live SLAM (T9) | Previews use USB 2; Jetson clock was about 3 h off with NTP unsynchronized | Verify SuperSpeed, single SDK camera owner, camera-to-hull transform and NTP before fusing. |
 | Uno compile in CI (T10) | No compile job yet | Add the `arduino-cli` job, or install `arduino-cli` locally before any firmware change. |
 
+## Jetson deployment (2026-12-03)
+
+- `main` and `pre-unify-main` pushed to GitHub (`17e2a41..c530491`).
+- The recorder (`roboat-propulsion-lab`) now runs release `c530491` from `~/roboat-gcs/releases/c53049152cb4d51a748256e454c1b5a1c7816b8d` through drop-in `91-gcs-release-c530491.conf`. Before the restart, no recording was active. Afterwards the service was active, recorder status returned 200 and `POST /api/drive` returned 404. To roll back, remove that drop-in, run `systemctl daemon-reload` and restart `roboat-propulsion-lab` (it returns to release `8b424ae`).
+- `roboat-live` was not restarted. It stays on `da4b6db`, whose Pilot, web and sensor files match `main`.
+- Verified with the Pilot CA: `/`, `/api/gcs/health` and `/api/gcs/overview` returned 200; `POST /api/arm` without the password returned 401. Status: online, Simulation, disarmed, firmware disarmed, actuator disarmed, requested PWM 0/0. Live, OAK and recorder services active.
+- Real time is an operator switch in Pilot with the password. Arming is separate. Nothing was armed, driven or flashed. `roboat-monitor` (8082) is still active; retire it in T7.
+
 ## Next steps (owner decides)
 
-1. Approve pushing `main` and the `pre-unify-main` tag to GitHub.
-2. Continue with the MERGE_PLAN §6 task branches, starting with T1 (docs and stale test counts) and T2 (capture the Jetson units).
+1. Continue with the MERGE_PLAN §6 task branches, starting with T1 (docs and stale test counts) and T2 (capture the Jetson units).
