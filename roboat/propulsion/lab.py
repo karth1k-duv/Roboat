@@ -67,18 +67,29 @@ class LabHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def read_json(self):
+    def read_body(self):
+        # Read an in-limit body before any reply. Closing a socket with unread
+        # data makes Windows reset it, and the client loses the 403/404 reply.
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return None
+        if not 0 < size <= MAX_REQUEST_BYTES:
+            return None
+        return self.rfile.read(size)
+
+    def read_json(self, raw):
         if self.headers.get_content_type() != "application/json":
             raise ValueError("The request must contain JSON.")
-        size = int(self.headers.get("Content-Length", "0"))
-        if not 0 < size <= MAX_REQUEST_BYTES:
+        if raw is None:
             raise ValueError(f"The request must be 1–{MAX_REQUEST_BYTES} bytes.")
-        body = json.loads(self.rfile.read(size))
+        body = json.loads(raw)
         if not isinstance(body, dict):
             raise ValueError("The request must be a JSON object.")
         return body
 
     def do_POST(self):
+        raw = self.read_body()
         if not self.local_request():
             return
         recorder = self.server.recorder
@@ -87,7 +98,7 @@ class LabHandler(BaseHTTPRequestHandler):
             self.respond(404, {"error": "Unknown recording endpoint."})
             return
         try:
-            body = self.read_json()
+            body = self.read_json(raw)
         except (ValueError, RecursionError):
             self.respond(400, {"error": "Send a valid JSON request of at most 4096 bytes."})
             return

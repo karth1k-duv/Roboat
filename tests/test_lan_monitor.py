@@ -53,6 +53,16 @@ class LanMonitorTest(unittest.TestCase):
                 self.assertEqual(failure_reply.code, 405)
             self.assertEqual(upstream.paths, ["/mobile", "/api/status", "/api/map", "/api/camera/2.jpg"])
 
+    def test_pilot_unavailable_is_a_bad_gateway(self):
+        closed = HTTPServer(("127.0.0.1", 0), DummyPilotHandler)
+        port = closed.server_port
+        closed.server_close()
+        monitor = MonitorServer(("127.0.0.1", 0), IPv4Network("127.0.0.0/8"), port)
+        with running(monitor) as base, self.assertRaises(HTTPError) as failure:
+            urlopen(base + "/api/status", timeout=5)
+        with failure.exception as response:
+            self.assertEqual(response.code, 502)
+
     def test_outside_subnet_is_rejected(self):
         monitor = MonitorServer(("127.0.0.1", 0), IPv4Network("10.42.43.0/24"))
         with running(monitor) as base, self.assertRaises(HTTPError) as failure:
