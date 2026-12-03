@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#101820">
+    <meta name="theme-color" content="#0b141b">
     <title>Roboat Ground Control</title>
     <link rel="stylesheet" href="/style.css">
     <link rel="stylesheet" href="/gcs-shell.css">
@@ -16,10 +16,10 @@
   </head>
   <body class="gcs-shell">
     <main>
-      <header class="gcs-header">
-        <div class="gcs-brand"><span class="gcs-mark" aria-hidden="true">R</span><div><p>ROBOAT · GROUND CONTROL</p><h1>Pilot station</h1></div></div>
+      <h1 class="gcs-title">Roboat <span>Ground Control</span></h1>
+      <header class="gcs-header" aria-label="Station status and emergency stop">
         <div class="gcs-header-right">
-          <div class="gcs-indicators"><span class="connection" id="connection" role="status" data-online="false">Connecting.</span><span id="gcs-arming">Disarmed</span><span class="gcs-recording" id="gcs-recording" role="status" data-recording="false">REC —</span></div>
+          <div class="gcs-indicators" role="group" aria-label="Station status"><span class="connection" id="connection" role="status" data-online="false">Connecting.</span><span id="gcs-arming">Disarmed</span><span class="gcs-recording" id="gcs-recording" role="status" data-recording="false">REC —</span></div>
           <button class="stop" id="stop" type="button" disabled aria-label="Emergency stop">E-STOP</button>
         </div>
       </header>
@@ -82,10 +82,10 @@
           </aside>
         </div>
       </section>
-      <section id="gcs-testing" role="tabpanel" aria-labelledby="gcs-tab-testing" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">SAFE WORKSPACE</p><h2>Testing</h2><p>Run and review propulsion trials without changing Pilot controls.</p></div></div><div class="panel gcs-module" data-gcs-testing><p>Loading testing tools…</p></div></section>
-      <section id="gcs-sensors" role="tabpanel" aria-labelledby="gcs-tab-sensors" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">ACQUISITION STATUS</p><h2>Sensors</h2><p>Live availability and recent sensor observations.</p></div></div><div class="panel gcs-module" data-gcs-sensors><p>Loading sensor status…</p></div></section>
-      <section id="gcs-logs" role="tabpanel" aria-labelledby="gcs-tab-logs" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">RECORDER</p><h2>Logs</h2><p>Recent activity and recording state.</p></div></div><div id="gcs-log-status" role="status">Waiting for recorder status.</div><div id="gcs-log-content"></div><div class="panel gcs-module" data-gcs-logs></div></section>
-      <section id="gcs-settings" role="tabpanel" aria-labelledby="gcs-tab-settings" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">STATION</p><h2>Settings</h2><p>Connection credentials and Pilot configuration.</p></div></div><div class="panel gcs-module gcs-settings-panel"><h3>Control bindings</h3><p>Keyboard and Xbox bindings are managed in the Pilot settings view.</p><button type="button" class="binding-control" id="gcs-open-bindings">Open Pilot control bindings</button><div id="gcs-settings-extra"></div></div></section>
+      <section id="gcs-testing" role="tabpanel" aria-labelledby="gcs-tab-testing" hidden><div class="gcs-module" data-gcs-testing><p>Loading testing tools…</p></div></section>
+      <section id="gcs-sensors" role="tabpanel" aria-labelledby="gcs-tab-sensors" hidden><div class="gcs-page-heading"><h2>Sensors</h2><p>Each source reports Available, Stale, or Unavailable. Readings stay Unavailable until a valid observation arrives.</p></div><div class="gcs-module" data-gcs-sensors><p>Loading sensor status…</p></div></section>
+      <section id="gcs-logs" role="tabpanel" aria-labelledby="gcs-tab-logs" hidden><div id="gcs-log-status" role="status">Waiting for recorder status.</div><div id="gcs-log-content"></div><div class="gcs-module" data-gcs-logs></div></section>
+      <section id="gcs-settings" role="tabpanel" aria-labelledby="gcs-tab-settings" hidden><div class="gcs-page-heading"><h2>Settings</h2><p>Display preferences and Pilot control bindings.</p></div><div class="gcs-settings-grid"><section class="panel gcs-module" aria-labelledby="gcs-display-title"><h3 id="gcs-display-title">Display and station</h3><div id="gcs-settings-extra"></div></section><section class="panel gcs-module gcs-settings-panel" aria-labelledby="gcs-bindings-title"><h3 id="gcs-bindings-title">Control bindings</h3><p>Keyboard and Xbox bindings are edited in the Pilot settings view.</p><button type="button" class="binding-control" id="gcs-open-bindings">Open Pilot control bindings</button></section></div></section>
     </main>
   </body>
 </html>
