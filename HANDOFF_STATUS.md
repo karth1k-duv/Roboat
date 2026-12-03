@@ -75,6 +75,13 @@ Don't deploy:
 - U92 bring-up after flashing, props clear of people: power the ESCs with Pilot disarmed and confirm they arm at neutral without spinning; arm Pilot at low thrust and check both U92 directions; unplug USB while driving and confirm they stop within 0.3 s.
 - GPS map: **Clear track** button, fading trail, start dot, course arrow once movement exceeds 2 m in 10 s, and distance since start or clear. Verified in the local preview.
 
+### Motor selection (2026-12-03, release `ea0491e`)
+
+- Pilot: **Motors** (All four / Minn Kotas only / U92s only), **Minn Kota balance** and **U92 balance**, saved per browser. The U92s now take their own `U1 id L R` frame (reply `OKU id L R`); the Uno advertises it as ` S1 U1` on the B1 reply, and Pilot never sends U1 to firmware that doesn't. U92s stay at 1500 µs unless armed and commanded, and return to neutral on disarm and the 300 ms watchdog.
+- The firmware and Pilot must be deployed together: an older Pilot rejects the new B1 reply.
+- Flashed 6,580 bytes, written and verified (hex SHA-256 `f92a3aa7…f0aa2a`). The previous flash is at `~/firmware-backups/motor-select-20261203141834/uno-before.hex`. `roboat-live` runs `ea0491e` via `97-gcs-release-ea0491e.conf`; page, health and three cameras 200, arm without password 401, Simulation, disarmed, PWM 0/0.
+- Not yet exercised in Real time on the boat: each Motors choice and each balance slider.
+
 ## Next steps (owner decides)
 
 1. Continue with the MERGE_PLAN §6 task branches, starting with T1 (docs and stale test counts) and T2 (capture the Jetson units).
