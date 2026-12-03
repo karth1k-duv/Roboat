@@ -45,10 +45,10 @@ The preview and release keep experiment recording independent of the pilot. Vali
 
 ## Optional hardware tools
 
-For the OAK provider, identify the camera on the PoE network first. Install DepthAI v3 in an isolated environment that can import OpenCV. The Jetson's prepared interpreter is `~/roboat-gcs/hardware/oak-venv/bin/python`. Run the module with the verified IPv4 address and camera device ID:
+For the OAK provider, identify the camera on the PoE network first. The Jetson has an isolated DepthAI v3 environment and a verified copy of the provider script. Run it with the verified IPv4 address and camera device ID:
 
 ```bash
-~/roboat-gcs/hardware/oak-venv/bin/python -m roboat.sensors.oak_preview \
+~/roboat-gcs/hardware/oak-venv/bin/python ~/roboat-gcs/hardware/oak_preview.py \
   --ip <verified-camera-ip> --device-id <verified-device-id> --output <shared-jpeg>
 ```
 
