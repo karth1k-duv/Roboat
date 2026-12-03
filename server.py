@@ -46,7 +46,9 @@ SERIAL_TIMEOUT = 0.08
 SERIAL_STALE = 0.25
 STOP, ARM, DRIVE = range(3)
 ACTUATOR_REST_POSITION = "B"
-REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?\r?\n")
+REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?( U1)?\r?\n")
+U92_REPLY = re.compile(rb"OKU ([0-9]{1,6}) (-?[0-9]{1,3}) (-?[0-9]{1,3})\r?\n")
+MOTOR_SETS = ("all", "minn_kota", "u92")
 ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
 
 
@@ -81,6 +83,10 @@ class Control:
         self.motor_sample_seconds = None
         self.firmware_armed = False
         self.applied = (0, 0)
+        # U92 ESCs on D10/D11: commanded separately, neutral unless driving.
+        self.u92_target = (0, 0)
+        self.u92_applied = (0, 0)
+        self.u92_available = False
         self.gate = None
         # Manual driving in Simulation moves this boat around the practice buoys.
         self.free_drive = None
@@ -88,6 +94,7 @@ class Control:
     def _disarm(self, reason="Stopped by the pilot."):
         self.lease = None
         self.target = (0, 0)
+        self.u92_target = (0, 0)
         self.actuator.reset()
         if self.gate is not None:
             self.gate.navigator.abort(reason)
@@ -116,6 +123,11 @@ class Control:
             "right": self.applied[1],
             "requested_left_pwm": self.target[0],
             "requested_right_pwm": self.target[1],
+            "u92_available": self.u92_available,
+            "u92_left": self.u92_applied[0],
+            "u92_right": self.u92_applied[1],
+            "requested_u92_left_pwm": self.u92_target[0],
+            "requested_u92_right_pwm": self.u92_target[1],
             "motor_sample_seconds": self.motor_sample_seconds,
             "max_power": self.max_power,
             "max_total_pwm": self.max_total_pwm,
@@ -186,6 +198,8 @@ class Control:
         total_pwm = body.get("total_pwm", self.max_total_pwm)
         budget_amps = body.get("budget_amps", self.max_budget_amps)
         trim = body.get("trim", 0)
+        u92_trim = body.get("u92_trim", 0)
+        motors = body.get("motors", "all")
         if (
             type(sequence) is not int
             or not 1 <= sequence <= 2**53 - 1
@@ -200,8 +214,8 @@ class Control:
             or not 0 <= total_pwm <= 200
             or type(budget_amps) not in (int, float)
             or not 0 <= budget_amps <= MAX_BUDGET_AMPS
-            or type(trim) is not int
-            or not -MAX_TRIM <= trim <= MAX_TRIM
+            or any(type(value) is not int or not -MAX_TRIM <= value <= MAX_TRIM for value in (trim, u92_trim))
+            or motors not in MOTOR_SETS
         ):
             raise Rejected(400, "Invalid drive command.")
         with self.lock:
@@ -219,10 +233,9 @@ class Control:
                     self.deadline = time.monotonic() + BROWSER_TIMEOUT
                 return self._status()
             self.budget_amps = min(budget_amps, self.max_budget_amps)
-            self.target = mix(
-                forward, turn, min(power, self.max_power),
-                min(total_pwm, self.max_total_pwm), self.budget_amps, trim,
-            )
+            limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
+            self.target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
+            self.u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
             self.deadline = time.monotonic() + BROWSER_TIMEOUT
             return self._status()
 
@@ -281,7 +294,8 @@ class Control:
                         forward, turn, self.max_power, self.max_total_pwm, self.budget_amps,
                     )
             elif self.gate is None and self.free_drive is not None and self.simulated:
-                self.free_drive.coast(time.monotonic(), self.applied)
+                combined = (max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
+                self.free_drive.coast(time.monotonic(), tuple(combined))
             return self.lease, self.target
 
     def serial_feedback(self, lease, enabled, outputs):
@@ -296,8 +310,17 @@ class Control:
             if lease is not None and not enabled and self.lease == lease:
                 self._disarm("Motor controller disarmed.")
 
+    def u92_feedback(self, available, outputs):
+        with self.lock:
+            if self.mode_request is not None:
+                return
+            self.u92_available = available
+            self.u92_applied = outputs
+
     def serial_lost(self):
         with self.lock:
+            self.u92_applied = (0, 0)
+            self.u92_available = False
             self.last_ack = None
             self.motor_sample_seconds = None
             self.firmware_armed = False
@@ -313,6 +336,7 @@ class ArduinoLink:
         )
         self.message_id = 0
         self.supports_actuator = False
+        self.supports_u92 = False
 
     def exchange(self, mode, outputs=(0, 0)):
         self.message_id = self.message_id % 999999 + 1
@@ -332,7 +356,21 @@ class ArduinoLink:
         ):
             raise OSError("Unexpected Arduino reply.")
         self.supports_actuator = match.group(5) is not None
+        self.supports_u92 = match.group(6) is not None
         return bool(enabled), (left, right)
+
+    def exchange_u92(self, outputs):
+        self.message_id = self.message_id % 999999 + 1
+        frame = f"U1 {self.message_id} {outputs[0]} {outputs[1]}\n".encode("ascii")
+        if self.port.write(frame) != len(frame):
+            raise OSError("Incomplete U92 write.")
+        match = U92_REPLY.fullmatch(self.port.read_until(b"\n", size=32))
+        if match is None:
+            raise OSError("No valid U92 reply.")
+        message_id, left, right = map(int, match.groups())
+        if message_id != self.message_id or not all(-255 <= pwm <= 255 for pwm in (left, right)):
+            raise OSError("Unexpected U92 reply.")
+        return left, right
 
     def exchange_actuator(self, command):
         self.message_id = self.message_id % 999999 + 1
@@ -358,6 +396,7 @@ class ArduinoLink:
 
 class SimulatedLink:
     supports_actuator = True
+    supports_u92 = True
 
     def __init__(self):
         self.enabled = False
@@ -371,6 +410,9 @@ class SimulatedLink:
 
     def close(self):
         pass
+
+    def exchange_u92(self, outputs):
+        return outputs if self.enabled else (0, 0)
 
     def exchange_actuator(self, command):
         if command == "X":
@@ -417,9 +459,12 @@ def run_link(control, done, serial_module, port):
                         mode, outputs = ARM, (0, 0)
                     else:
                         mode, outputs = DRIVE, target
+                    u92 = control.u92_target if mode == DRIVE else (0, 0)
                 enabled, applied = link.exchange(mode, outputs)
                 hardware_lease = lease if enabled else None
                 control.serial_feedback(lease if mode != STOP else None, enabled, applied)
+                if link.supports_u92:
+                    control.u92_feedback(True, link.exchange_u92(u92 if enabled else (0, 0)))
                 if not control.poll_link.is_set():
                     control.exchange_actuator(link)
                 if last_error is not None:

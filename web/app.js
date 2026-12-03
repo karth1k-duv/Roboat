@@ -32,6 +32,9 @@ const ui = {
   budgetReading: document.querySelector("#budget-amps-reading"),
   trim: document.querySelector("#trim"),
   trimReading: document.querySelector("#trim-reading"),
+  u92Trim: document.querySelector("#u92-trim"),
+  u92TrimReading: document.querySelector("#u92-trim-reading"),
+  motorSet: document.querySelector("#motor-set"),
   leftEstimate: document.querySelector("#left-estimate"),
   rightEstimate: document.querySelector("#right-estimate"),
   totalEstimate: document.querySelector("#estimated-total"),
@@ -285,8 +288,10 @@ function render() {
   setText(ui.powerReading, ui.power.value + "%");
   setText(ui.powerLimit, ui.power.max + "% command ceiling per motor");
   setText(ui.budgetReading, ui.budget.value + " A");
-  const trim = ui.trim.valueAsNumber;
-  setText(ui.trimReading, trim > 0 ? `Right −${trim}%` : trim < 0 ? `Left −${-trim}%` : "Even");
+  for (const [slider, reading] of [[ui.trim, ui.trimReading], [ui.u92Trim, ui.u92TrimReading]]) {
+    const trim = slider.valueAsNumber;
+    setText(reading, trim > 0 ? `Right −${trim}%` : trim < 0 ? `Left −${-trim}%` : "Even");
+  }
   renderTelemetry(ui, status);
   const webSteering = armed && !session.pad && !session.gate;
   ui.joystick.disabled = !webSteering;
@@ -577,6 +582,8 @@ async function sendDrive(replace = false) {
     power: ui.power.valueAsNumber,
     budget_amps: ui.budget.valueAsNumber,
     trim: ui.trim.valueAsNumber,
+    u92_trim: ui.u92Trim.valueAsNumber,
+    motors: ui.motorSet.value,
   };
   try {
     const data = await request("drive", { password: session.password, body, signal: controller.signal });
@@ -638,13 +645,19 @@ ui.gamepad.addEventListener("change", pollGamepad);
 ui.password.addEventListener("input", render);
 ui.power.addEventListener("input", inputChanged);
 ui.budget.addEventListener("input", inputChanged);
-// Motor balance is a per-boat hardware correction, so it persists in this browser.
-const TRIM_KEY = "roboat.motor-trim.v1";
-ui.trim.value = localStorage.getItem(TRIM_KEY) ?? "0";
-ui.trim.addEventListener("input", () => {
-  localStorage.setItem(TRIM_KEY, ui.trim.value);
-  inputChanged();
-});
+// Balance and motor choice are per-boat settings, so they persist in this browser.
+for (const [control, key, fallback] of [
+  [ui.trim, "roboat.motor-trim.v1", "0"],
+  [ui.u92Trim, "roboat.u92-trim.v1", "0"],
+  [ui.motorSet, "roboat.motor-set.v1", "all"],
+]) {
+  control.value = localStorage.getItem(key) ?? fallback;
+  if (!control.value) control.value = fallback;
+  control.addEventListener(control === ui.motorSet ? "change" : "input", () => {
+    localStorage.setItem(key, control.value);
+    inputChanged();
+  });
+}
 ui.stop.addEventListener("click", () => stopPilot());
 ui.linkMode.addEventListener("change", changeLinkMode);
 ui.actuatorArm.addEventListener("click", () => actuatorRequest("arm"));

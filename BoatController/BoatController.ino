@@ -24,10 +24,10 @@ static_assert(SERVO_POSITION_A_US >= MIN_PULSE_WIDTH && SERVO_POSITION_A_US <= M
               SERVO_POSITION_B_US >= MIN_PULSE_WIDTH && SERVO_POSITION_B_US <= MAX_PULSE_WIDTH,
               "Servo position must be within the Arduino Servo library's default pulse range.");
 
-// Two ApisQueen U92 bidirectional ESCs follow the left and right drive outputs.
+// Two ApisQueen U92 bidirectional ESCs, commanded by U1 frames while armed.
 // Signal: U92-1 on D10 (left), U92-2 on D11 (right), Servo-library pulses.
 // 1500 us is neutral (ESC stopped and arming); forward and reverse are +/- span.
-// Neutral is sent from power-up, whenever disarmed, and on the 300 ms watchdog.
+// Neutral is sent from power-up, whenever disarmed, and on the 300 ms B1 watchdog.
 constexpr uint8_t U92_LEFT_PIN = 10;
 constexpr uint8_t U92_RIGHT_PIN = 11;
 constexpr int U92_NEUTRAL_US = 1500;
@@ -63,16 +63,30 @@ uint32_t lastServoCommand = 0;
 
 Servo u92Left;
 Servo u92Right;
+int u92LeftTarget = 0;
+int u92RightTarget = 0;
+int u92LeftValue = 0;
+int u92RightValue = 0;
 
 void writeU92(Servo &esc, int signedDuty, bool inverted) {
   long offset = long(signedDuty) * U92_SPAN_US / 255;
   esc.writeMicroseconds(U92_NEUTRAL_US + int(inverted ? -offset : offset));
 }
 
-// The U92s mirror the ramped Minn Kota outputs, so they share the reversal pause.
 void updateU92() {
-  writeU92(u92Left, armed ? left.direction * left.duty : 0, U92_LEFT_INVERTED);
-  writeU92(u92Right, armed ? right.direction * right.duty : 0, U92_RIGHT_INVERTED);
+  writeU92(u92Left, u92LeftValue, U92_LEFT_INVERTED);
+  writeU92(u92Right, u92RightValue, U92_RIGHT_INVERTED);
+}
+
+void stopU92() {
+  u92LeftTarget = u92RightTarget = 0;
+  u92LeftValue = u92RightValue = 0;
+  updateU92();
+}
+
+// Slew toward the target; a zero target returns to neutral at once.
+int rampU92Value(int value, int target) {
+  return target == 0 ? 0 : constrain(target, value - PWM_STEP, value + PWM_STEP);
 }
 
 void setServoPosition(char position) {
@@ -118,7 +132,7 @@ void disarm(uint32_t now) {
   right.target = 0;
   writeDuty(left, 0, now);
   writeDuty(right, 0, now);
-  updateU92();
+  stopU92();
 }
 
 void rampMotor(Motor &motor, uint32_t now) {
@@ -196,7 +210,41 @@ bool handleServoFrame(uint32_t now) {
   return true;
 }
 
+bool handleU92Frame() {
+  long id, leftTarget, rightTarget;
+  char *cursor = frame + 3;
+  if (!readField(cursor, id, ' ') || id < 1 || id > 999999 ||
+      !readField(cursor, leftTarget, ' ') || leftTarget < -255 || leftTarget > 255 ||
+      !readField(cursor, rightTarget, '\0') || rightTarget < -255 || rightTarget > 255 ||
+      (!armed && (leftTarget != 0 || rightTarget != 0))) {
+    return false;
+  }
+  if (armed) {
+    u92LeftTarget = int(leftTarget);
+    u92RightTarget = int(rightTarget);
+    if (u92LeftTarget == 0 || u92RightTarget == 0) {
+      u92LeftValue = rampU92Value(u92LeftValue, u92LeftTarget);
+      u92RightValue = rampU92Value(u92RightValue, u92RightTarget);
+      updateU92();
+    }
+  }
+  Serial.print(F("OKU "));
+  Serial.print(id);
+  Serial.print(' ');
+  Serial.print(u92LeftValue);
+  Serial.print(' ');
+  Serial.println(u92RightValue);
+  return true;
+}
+
 void handleFrame(uint32_t now) {
+  if (strncmp(frame, "U1 ", 3) == 0) {
+    if (!handleU92Frame()) {
+      disarm(now);
+      stopServo();
+    }
+    return;
+  }
   if (strncmp(frame, "S1 ", 3) == 0) {
     if (!handleServoFrame(now)) {
       stopServo();
@@ -241,7 +289,7 @@ void handleFrame(uint32_t now) {
   Serial.print(left.direction * left.duty);
   Serial.print(' ');
   Serial.print(right.direction * right.duty);
-  Serial.println(F(" S1"));
+  Serial.println(F(" S1 U1"));
 }
 
 void setup() {
@@ -289,6 +337,8 @@ void loop() {
     lastRamp = now;
     rampMotor(left, now);
     rampMotor(right, now);
+    u92LeftValue = rampU92Value(u92LeftValue, u92LeftTarget);
+    u92RightValue = rampU92Value(u92RightValue, u92RightTarget);
     updateU92();
   }
 }

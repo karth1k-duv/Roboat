@@ -32,9 +32,19 @@ class U92FirmwareTest(unittest.TestCase):
             self.assertLess(neutral, setup.index(f"{side}.attach("))
 
     def test_disarm_and_watchdog_return_the_escs_to_neutral(self):
-        self.assertIn("updateU92();", body("disarm"))
-        self.assertIn("armed ? left.direction * left.duty : 0", body("updateU92"))
-        self.assertIn("armed ? right.direction * right.duty : 0", body("updateU92"))
+        self.assertIn("stopU92();", body("disarm"))
+        stop = body("stopU92")
+        self.assertIn("u92LeftValue = u92RightValue = 0;", stop)
+        self.assertIn("updateU92();", stop)
+
+    def test_u92_frames_cannot_move_a_disarmed_board(self):
+        frame = body("handleU92Frame")
+        self.assertIn("(!armed && (leftTarget != 0 || rightTarget != 0))", frame)
+        handler = body("handleFrame")
+        self.assertRegex(handler, r'"U1 ", 3\) == 0\) \{\n\s+if \(!handleU92Frame\(\)\) \{\n\s+disarm\(now\);')
+        self.assertIn('F(" S1 U1")', SKETCH)
+
+    def test_watchdog_disarms(self):
         self.assertRegex(body("loop"), r"armed && now - lastCommand >= SERIAL_WATCHDOG_MS\) \{\n\s+disarm\(now\);")
 
     def test_existing_pins_are_unchanged(self):
