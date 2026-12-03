@@ -396,8 +396,14 @@ async function sendActuatorHeartbeat() {
   }
 }
 
-function toggleActuator() {
-  if (!actuatorArmed) return;
+// One gamepad press arms the actuator if needed, then makes its single
+// position change; the server disarms the actuator after that change.
+async function toggleActuator() {
+  if (!actuatorArmed) {
+    if (ui.actuatorArm.disabled) return;
+    await actuatorRequest("arm");
+    if (!actuatorArmed) return;
+  }
   actuatorRequest("position", status?.actuator?.position === "B" ? "A" : "B");
 }
 
