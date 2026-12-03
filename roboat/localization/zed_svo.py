@@ -9,6 +9,10 @@ the tracking origin where the SVO starts. It is not yet a hull pose. Spatial
 memory (area memory) is disabled, so this output is visual or
 visual-inertial odometry without loop closure or relocalization.
 
+Tracking modes: GEN_3 (default) runs without SDK depth but needs the SDK's
+downloadable positional tracking model. GEN_1 uses classical PERFORMANCE
+depth and is the only mode available for the original ZED (no IMU).
+
 Official API: https://www.stereolabs.com/docs/api/python/classpyzed_1_1sl_1_1Camera.html
 """
 
@@ -25,6 +29,8 @@ from roboat.localization.pose import (
 FRAME = "zed_odom"
 BODY_FRAME = "zed_left_camera_flu"
 MAX_CONSECUTIVE_GRAB_FAILURES = 30
+# tracking mode -> (SDK POSITIONAL_TRACKING_MODE, SDK DEPTH_MODE)
+TRACKING_MODES = {"gen3": ("GEN_3", "NONE"), "gen1": ("GEN_1", "PERFORMANCE")}
 
 
 class ZedSvoError(RuntimeError):
@@ -41,12 +47,16 @@ def _name(value):
     return str(getattr(value, "name", value)).rsplit(".", 1)[-1]
 
 
-def iter_svo_poses(svo_path, *, imu_fusion=True, max_frames=None, sl=None):
+def iter_svo_poses(svo_path, *, imu_fusion=True, max_frames=None, settings_dir=None,
+                   tracking_mode="gen3", sl=None):
     """Yield (capture_seconds, valid, data) for each grabbed SVO frame.
 
     Raises ZedSvoError if the SDK is missing, the file cannot be opened, or
     tracking cannot start. The camera is always closed.
     """
+    if tracking_mode not in TRACKING_MODES:
+        raise ZedSvoError(f"Unknown tracking mode: {tracking_mode}")
+    sdk_mode, depth_mode = TRACKING_MODES[tracking_mode]
     if sl is None:
         try:
             import pyzed.sl as sl
@@ -55,6 +65,8 @@ def iter_svo_poses(svo_path, *, imu_fusion=True, max_frames=None, sl=None):
     path = Path(svo_path)
     if not path.is_file():
         raise ZedSvoError(f"SVO file not found: {path}")
+    if settings_dir is not None and not Path(settings_dir).is_dir():
+        raise ZedSvoError(f"Calibration directory not found: {settings_dir}")
 
     camera = sl.Camera()
     tracking_enabled = False
@@ -64,6 +76,9 @@ def iter_svo_poses(svo_path, *, imu_fusion=True, max_frames=None, sl=None):
         init.svo_real_time_mode = False
         init.coordinate_system = sl.COORDINATE_SYSTEM.RIGHT_HANDED_Z_UP_X_FWD
         init.coordinate_units = sl.UNIT.METER
+        init.depth_mode = getattr(sl.DEPTH_MODE, depth_mode)
+        if settings_dir is not None:
+            init.optional_settings_path = str(Path(settings_dir).resolve())
         result = camera.open(init)
         if result != sl.ERROR_CODE.SUCCESS:
             raise ZedSvoError(f"Could not open SVO: {_name(result)}")
@@ -73,6 +88,7 @@ def iter_svo_poses(svo_path, *, imu_fusion=True, max_frames=None, sl=None):
         tracking = sl.PositionalTrackingParameters()
         tracking.enable_imu_fusion = bool(imu_fusion)
         tracking.enable_area_memory = False
+        tracking.mode = getattr(sl.POSITIONAL_TRACKING_MODE, sdk_mode)
         result = camera.enable_positional_tracking(tracking)
         if result != sl.ERROR_CODE.SUCCESS:
             raise ZedSvoError(f"Could not enable positional tracking: {_name(result)}")
@@ -84,6 +100,7 @@ def iter_svo_poses(svo_path, *, imu_fusion=True, max_frames=None, sl=None):
             "clock": f"zed:{serial}:sdk", "time_source": "zed_svo_pose_timestamp",
             "camera_serial": serial, "imu_id": f"zed:{serial}",
             "sdk_imu_fusion": bool(imu_fusion), "area_memory": False,
+            "tracking_mode": sdk_mode, "depth_mode": depth_mode,
             "hull_calibrated": False, "input": {"type": "svo", "name": path.name},
         }
         runtime = sl.RuntimeParameters()
@@ -154,6 +171,10 @@ def main(argv=None):
     parser.add_argument("--no-imu-fusion", action="store_true",
                         help="Track visually only, so the ZED IMU stays independent")
     parser.add_argument("--max-frames", type=int)
+    parser.add_argument("--settings-dir", type=Path, help="directory of offline ZED calibration files")
+    parser.add_argument("--tracking-mode", choices=sorted(TRACKING_MODES), default="gen3",
+                        help="gen3 (default, no SDK depth, needs the SDK tracking model) or "
+                             "gen1 (classical PERFORMANCE depth; required for the original ZED)")
     args = parser.parse_args(argv)
     if args.max_frames is not None and args.max_frames <= 0:
         parser.error("--max-frames must be positive.")
@@ -163,7 +184,9 @@ def main(argv=None):
         with args.output.open("x", encoding="utf-8") as stream:
             created = True
             for record in svo_records(args.svo, args.run_id, args.revision,
-                                      imu_fusion=not args.no_imu_fusion, max_frames=args.max_frames):
+                                      imu_fusion=not args.no_imu_fusion, max_frames=args.max_frames,
+                                      settings_dir=args.settings_dir,
+                                      tracking_mode=args.tracking_mode):
                 write_record(stream, record)
                 counts[record.valid] += 1
     except (ZedSvoError, OSError) as error:

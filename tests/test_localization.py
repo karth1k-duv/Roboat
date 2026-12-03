@@ -29,6 +29,8 @@ def fake_sdk(states, stamps_ns, grabs):
                                                    SEARCHING=SimpleNamespace(name="SEARCHING"))
     sl.COORDINATE_SYSTEM = SimpleNamespace(RIGHT_HANDED_Z_UP_X_FWD="z_up_x_fwd")
     sl.UNIT = SimpleNamespace(METER="meter")
+    sl.DEPTH_MODE = SimpleNamespace(NONE="none", PERFORMANCE="performance")
+    sl.POSITIONAL_TRACKING_MODE = SimpleNamespace(GEN_1="gen_1", GEN_3="gen_3")
     sl.REFERENCE_FRAME = SimpleNamespace(WORLD="world")
     for name in ("Camera", "InitParameters", "PositionalTrackingParameters", "RuntimeParameters",
                  "Pose", "Translation", "Orientation"):
@@ -75,15 +77,18 @@ class ZedSvoTest(unittest.TestCase):
         grabs = [0, SimpleNamespace(name="CORRUPTED_FRAME"), 0, 0, 0, 11]
         _, sl, camera = fake_sdk(["OK", "OK", "SEARCHING", "OK"],
                                  [5_000_000_000, 5_000_000_000, 5_066_000_000, 5_133_000_000], grabs)
-        samples = list(zed_svo.iter_svo_poses(self.svo, sl=sl))
+        samples = list(zed_svo.iter_svo_poses(self.svo, settings_dir=self.directory, sl=sl))
 
         init = sl.InitParameters.return_value
         init.set_from_svo_file.assert_called_once_with(str(self.svo))
         self.assertFalse(init.svo_real_time_mode)
         self.assertEqual((init.coordinate_system, init.coordinate_units), ("z_up_x_fwd", "meter"))
+        self.assertEqual(init.depth_mode, "none")
+        self.assertEqual(Path(init.optional_settings_path), self.directory.resolve())
         tracking = sl.PositionalTrackingParameters.return_value
         self.assertTrue(tracking.enable_imu_fusion)
         self.assertFalse(tracking.enable_area_memory)
+        self.assertEqual(tracking.mode, "gen_3")
         camera.get_position.assert_called_with(sl.Pose.return_value, "world")
 
         # The repeated timestamp is dropped, and the corrupted grab is skipped.
@@ -97,6 +102,7 @@ class ZedSvoTest(unittest.TestCase):
                          ("zed_odom", "zed_left_camera_flu", "zed:1234:sdk"))
         self.assertFalse(data["hull_calibrated"])
         self.assertTrue(data["sdk_imu_fusion"])
+        self.assertEqual((data["tracking_mode"], data["depth_mode"]), ("GEN_3", "NONE"))
         _, lost_valid, lost = samples[1]
         self.assertFalse(lost_valid)
         self.assertEqual(lost["status"], "SEARCHING")
@@ -109,6 +115,12 @@ class ZedSvoTest(unittest.TestCase):
         position, _, yaw = tracking_pose(record)
         self.assertEqual(position, (1.0, 2.0, 0.1))
         self.assertAlmostEqual(yaw, pi / 2)
+
+    def test_unknown_tracking_mode_is_rejected_before_opening(self):
+        _, sl, camera = fake_sdk([], [], [])
+        with self.assertRaisesRegex(zed_svo.ZedSvoError, "Unknown tracking mode"):
+            list(zed_svo.iter_svo_poses(self.svo, tracking_mode="gen2", sl=sl))
+        camera.open.assert_not_called()
 
     def test_open_failure_closes_without_tracking(self):
         _, sl, camera = fake_sdk([], [], [])
@@ -123,12 +135,16 @@ class ZedSvoTest(unittest.TestCase):
         output = self.directory / "pose.jsonl"
         with patch.dict(sys.modules, {"pyzed": pyzed, "pyzed.sl": sl}), redirect_stderr(io.StringIO()):
             zed_svo.main([str(self.svo), str(output), "--run-id", "bench", "--revision", "abc",
-                          "--no-imu-fusion"])
+                          "--no-imu-fusion", "--tracking-mode", "gen1"])
         with output.open(encoding="utf-8") as stream:
             records = list(read_records(stream))
         self.assertEqual([(record.source, record.sequence, record.kind) for record in records],
                          [("zed_pose:1234", 0, "pose_tracking")])
         self.assertFalse(records[0].data["sdk_imu_fusion"])
+        self.assertEqual((records[0].data["tracking_mode"], records[0].data["depth_mode"]),
+                         ("GEN_1", "PERFORMANCE"))
+        self.assertEqual(sl.InitParameters.return_value.depth_mode, "performance")
+        self.assertEqual(sl.PositionalTrackingParameters.return_value.mode, "gen_1")
         self.assertFalse(sl.PositionalTrackingParameters.return_value.enable_imu_fusion)
         camera.close.assert_called_once()
 

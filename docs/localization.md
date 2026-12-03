@@ -21,6 +21,8 @@ python3 -m roboat.localization.zed_svo trial.svo2 trial-pose.jsonl --run-id benc
 
 `--no-imu-fusion` turns off the SDK's IMU fusion. The ZED's own IMU then counts as independent of the visual pose. `--max-frames N` stops the recording early.
 
+`--settings-dir DIR` reads offline calibration files, for example when a recording's camera has never been connected to this host. `--tracking-mode gen3` (the default) runs without SDK depth but needs the SDK's downloadable positional tracking model. `--tracking-mode gen1` uses classical `PERFORMANCE` depth; the [original ZED](https://www.stereolabs.com/docs/positional-tracking/) supports only GEN_1. Each record stores `tracking_mode` and `depth_mode`.
+
 With Jazzy sourced, the replay publishes valid poses on `/roboat/sim/zed_pose` or `/roboat/sim/fused_pose`. Add `--wait-for-topic zed_pose` or `--wait-for-topic fused_pose` to wait for a subscriber first.
 
 ## `pose_tracking` records (`roboat.pose_tracking.v1`)
