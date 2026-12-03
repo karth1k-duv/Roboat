@@ -46,6 +46,15 @@ class U92ControlFixtureTests(unittest.TestCase):
         self.assertIn("--timeout", result.stdout)
         self.assertIn("--duration", result.stdout)
 
+    def test_late_command_cannot_restart_timed_out_session(self):
+        fixture = U92ControlFixture(timeout_seconds=0.25)
+        fixture.start()
+        fixture.step(0, 1)
+        self.assertEqual(fixture.step(0.25, -1)["state"], "timeout_stop")
+        self.assertFalse(fixture.active)
+        with self.assertRaises(RuntimeError):
+            fixture.step(0.26, -1)
+
 
 if __name__ == "__main__":
     unittest.main()

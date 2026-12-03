@@ -50,6 +50,8 @@ class U92ControlFixture:
             raise ValueError("Power must be between 0 and 100 percent.")
         if self.last_input_seconds is not None and now < self.last_input_seconds:
             raise ValueError("Input time cannot move backwards.")
+        if self.last_input_seconds is not None and now >= self.last_input_seconds + self.timeout_seconds:
+            return self.tick(now)
         self.last_input_seconds = now
         # mix is the existing pure signed thrust allocator; inputs are normalized.
         self.output = mix(max(-1, min(1, forward)), max(-1, min(1, turn)), power)
@@ -57,6 +59,8 @@ class U92ControlFixture:
 
     def tick(self, now):
         """Advance simulated time and force neutral after joystick heartbeat timeout."""
+        if not isfinite(now) or now < 0:
+            raise ValueError("Time must be finite and non-negative.")
         if not self.active:
             return self._result("stopped")
         if self.last_input_seconds is not None and now >= self.last_input_seconds + self.timeout_seconds:
