@@ -256,10 +256,12 @@ export function setupDashboardTabs(onChange) {
     }
     onChange(selected.id);
   }
-  for (const [index, tab] of dashboardTabs.entries()) {
+  for (const tab of dashboardTabs) {
     tab.addEventListener("click", () => showDashboardTab(tab));
     tab.addEventListener("keydown", event => {
-      const length = dashboardTabs.length;
+      const visibleTabs = dashboardTabs.filter(item => !item.hidden);
+      const index = visibleTabs.indexOf(tab);
+      const length = visibleTabs.length;
       const next = {
         ArrowLeft: (index + length - 1) % length, ArrowRight: (index + 1) % length,
         Home: 0, End: length - 1,
@@ -267,8 +269,8 @@ export function setupDashboardTabs(onChange) {
       if (next === undefined) return;
       event.preventDefault();
       event.stopPropagation();
-      dashboardTabs[next].focus();
-      showDashboardTab(dashboardTabs[next]);
+      visibleTabs[next].focus();
+      showDashboardTab(visibleTabs[next]);
     });
   }
 }

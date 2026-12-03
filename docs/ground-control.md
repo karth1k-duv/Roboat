@@ -33,6 +33,11 @@ The same-origin REST service forwards only explicitly listed experiment routes.
 
 ## Access on the Roboat network
 
+Join the Roboat Wi-Fi and open `https://10.42.43.1:8443/` on a phone or laptop. No terminal command is needed for everyday use.
+
+- **Phone Monitor.** A touch screen up to 900 px wide, or up to 500 px tall in landscape, opens the Monitor layout. It shows the map, cameras, telemetry, history, Testing, Sensors, Logs, and Settings. It hides the Pilot password, operating mode, arm and gate controls, E-STOP, and control bindings. A Pilot session that is active when the screen becomes a Monitor is stopped.
+- **Laptop Pilot.** A mouse or trackpad screen keeps the full Pilot view. The live Pilot starts in Simulation with propulsion and the launcher disarmed.
+
 Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data without a password, including GPS position, recordings, and exports. They can also start and stop recordings and add markers and notes. These recorder commands do not drive motors or actuators.
 
 - Arm, drive, gate practice, mode changes, STOP, and actuator commands still require the installed Pilot password. Ground Control browser requests never send it.

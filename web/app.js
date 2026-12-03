@@ -79,6 +79,10 @@ function isPilotTab() {
   return typeof window.gcsIsPilotTab !== "function" || window.gcsIsPilotTab();
 }
 
+function isCompactMonitor() {
+  return document.documentElement.dataset.compactMonitor === "true";
+}
+
 function directionsHeld() {
   return new Set([...heldKeys.values(), ...heldPointers.values()]);
 }
@@ -200,7 +204,7 @@ function pollGamepad() {
 
 function renderArmButtons() {
   const busy = Boolean(session || arming || status?.armed || status?.firmware_armed);
-  const canArm = isPilotTab() && status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
+  const canArm = !isCompactMonitor() && isPilotTab() && status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
   ui.arm.disabled = !canArm;
   ui.gateStart.disabled = !canArm || !status?.simulated;
   ui.gamepad.disabled = Boolean(session || arming);
@@ -254,7 +258,7 @@ function render() {
     : online ? (status.simulated ? "Simulation" : "Arduino online")
     : status ? (status.simulated ? "Starting simulation" : "Arduino offline") : "Server offline");
   if (status) ui.linkMode.value = status.simulated ? "simulation" : "realtime";
-  ui.linkMode.disabled = !status || !passwordText() || modeChanging();
+  ui.linkMode.disabled = isCompactMonitor() || !status || !passwordText() || modeChanging();
   ui.mode.dataset.armed = armed;
   let mode = "Disarmed";
   if (armed) mode = session.gate ? "Gate run" : "Armed";
@@ -266,7 +270,7 @@ function render() {
   ui.password.disabled = pending || armed || modeChanging() || Boolean(actuatorSession || actuatorAction);
   renderArmButtons();
   renderActuator();
-  ui.gate.hidden = !status?.simulated;
+  ui.gate.hidden = isCompactMonitor() || !status?.simulated;
   drawMap();
   ui.stop.disabled = !(passwordText() || session || arming || actuatorSession || actuatorAction);
   ui.power.disabled = ui.budget.disabled = Boolean(session?.gate);
@@ -310,7 +314,7 @@ async function request(path, { password, body, signal, keepalive = false } = {})
 
 function renderActuator() {
   const info = status?.actuator;
-  const ready = Boolean(info?.online && passwordText() && !modeChanging());
+  const ready = !isCompactMonitor() && Boolean(info?.online && passwordText() && !modeChanging());
   ui.actuatorArm.disabled = !ready || actuatorArmed || Boolean(actuatorAction || info?.pending);
   for (const button of ui.actuatorPositions) {
     button.disabled = !ready || !actuatorArmed || Boolean(actuatorAction);
@@ -495,7 +499,7 @@ function modeChanging() {
 }
 
 async function changeLinkMode() {
-  if (!status || modeChanging() || !passwordText()) return;
+  if (isCompactMonitor() || !status || modeChanging() || !passwordText()) return;
   const mode = ui.linkMode.value;
   const password = session?.password || actuatorSession?.password || passwordText();
   releaseControls();
@@ -813,6 +817,13 @@ setupDashboardTabs(id => {
 document.addEventListener("gcs:tab", event => {
   if (event.detail?.tab !== "pilot" && (session || arming || actuatorSession || actuatorAction)) {
     stopPilot("Controls stopped when leaving Pilot.");
+  }
+  render();
+});
+
+document.addEventListener("gcs:layout", event => {
+  if (event.detail?.monitor && (session || arming || actuatorSession || actuatorAction)) {
+    stopPilot("Controls stopped when switching to Monitor.");
   }
   render();
 });

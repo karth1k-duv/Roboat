@@ -168,3 +168,13 @@ html { scroll-padding-top: var(--strip-offset); scroll-padding-bottom: 16px; }
   .gcs-shell .stop { min-width: 96px; padding: 0 12px; }
   .gcs-tabs button { padding-inline: 10px; font-size: .84rem; }
 }
+
+.gcs-monitor-only,
+.gcs-shell .dashboard-tabs [hidden],
+.gcs-shell main:has(#gcs-pilot[hidden]) .gcs-auth { display: none; }
+
+[data-compact-monitor="true"] .gcs-shell .gcs-pilot-only { display: none; }
+[data-compact-monitor="true"] .gcs-monitor-only { display: inline; }
+[data-compact-monitor="true"] .gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr); }
+[data-compact-monitor="true"] .gcs-header-right { grid-template-columns: minmax(0, 1fr); }
+[data-compact-monitor="true"] .gcs-shell .gcs-tabs button { min-height: 44px; }
