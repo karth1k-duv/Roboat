@@ -30,10 +30,12 @@ let latency = null;
 let looking = false;
 let activeTab = "pilot";
 let zoom = 17;
+// Points at or before this capture time are hidden after "Clear track".
+let trackSince = Number(sessionStorage.getItem("roboat.gps-track-since")) || 0;
 const tiles = new Map();
 
 map.insertAdjacentHTML("afterbegin", '<div class="gcs-map-options"><button type="button" data-layer="local" aria-pressed="true">Local Sensor View</button><button type="button" data-layer="gps" aria-pressed="false">GPS map</button></div>');
-map.insertAdjacentHTML("beforeend", '<div data-geo hidden><div class="gcs-map-options"><label>Map zoom <input type="range" data-zoom min="12" max="22" value="17"></label></div><canvas data-track role="img" aria-label="GPS position history and horizontal uncertainty"></canvas><p data-map-message role="status"></p></div>');
+map.insertAdjacentHTML("beforeend", '<div data-geo hidden><div class="gcs-map-options"><label>Map zoom <input type="range" data-zoom min="12" max="22" value="17"></label><button type="button" data-clear-track>Clear track</button></div><canvas data-track role="img" aria-label="GPS position history and horizontal uncertainty"></canvas><p data-map-message role="status"></p></div>');
 const geo = $("[data-geo]");
 const canvas = $("[data-track]");
 for (const button of map.querySelectorAll("[data-layer]")) {
@@ -48,6 +50,11 @@ for (const button of map.querySelectorAll("[data-layer]")) {
 }
 $("[data-zoom]").addEventListener("input", event => {
   zoom = Number(event.target.value);
+  draw();
+});
+$("[data-clear-track]").addEventListener("click", () => {
+  trackSince = (overview.track || []).at(-1)?.timestamp || Date.now() / 1000;
+  sessionStorage.setItem("roboat.gps-track-since", String(trackSince));
   draw();
 });
 new ResizeObserver(draw).observe(canvas);
@@ -232,7 +239,10 @@ function draw() {
   ctx.fillStyle = "#152a34";
   ctx.fillRect(0, 0, width, height);
   const gps = dataOf(latest("gps"));
-  const track = overview.track || [];
+  const fullTrack = overview.track || [];
+  const kept = fullTrack.filter(point => point.timestamp > trackSince);
+  // Keep the current position visible even right after clearing.
+  const track = kept.length ? kept : fullTrack.slice(-1);
   const last = track.at(-1);
   const note = $("[data-map-message]");
   if (!last) {
@@ -258,14 +268,49 @@ function draw() {
     const dx = ((px - x + world * 1.5) % world) - world / 2;
     return [width / 2 + dx, py - top];
   };
-  ctx.beginPath();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = "#72d9c4";
-  track.forEach((point, index) => {
-    const [px, py] = canvasPoint(point);
-    index ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-  });
-  ctx.stroke();
+  // Older segments fade so the latest movement stands out.
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  for (let index = 1; index < track.length; index++) {
+    const [ax, ay] = canvasPoint(track[index - 1]);
+    const [bx, by] = canvasPoint(track[index]);
+    ctx.strokeStyle = `rgba(114, 217, 196, ${0.2 + 0.8 * index / (track.length - 1)})`;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+  }
+  if (track.length > 1) {
+    const [sx, sy] = canvasPoint(track[0]);
+    ctx.fillStyle = "#facb8d";
+    ctx.beginPath();
+    ctx.arc(sx, sy, 4, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  const metres = (a, b) => {
+    const north = (b.lat - a.lat) * 111320;
+    const east = (b.lon - a.lon) * 111320 * Math.cos(a.lat * Math.PI / 180);
+    return [east, north];
+  };
+  let travelled = 0;
+  for (let index = 1; index < track.length; index++) travelled += Math.hypot(...metres(track[index - 1], track[index]));
+  // Course arrow from the last ~10 s of movement, shown once it exceeds GPS jitter.
+  const recent = track.filter(point => point.timestamp >= last.timestamp - 10)[0];
+  const [east, north] = recent ? metres(recent, last) : [0, 0];
+  if (Math.hypot(east, north) >= 2) {
+    const angle = Math.atan2(east, north);
+    ctx.save();
+    ctx.translate(width / 2, height / 2);
+    ctx.rotate(angle);
+    ctx.fillStyle = "#b5ffec";
+    ctx.beginPath();
+    ctx.moveTo(0, -22);
+    ctx.lineTo(8, -8);
+    ctx.lineTo(-8, -8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
   if (Number.isFinite(gps.horizontal_accuracy_m) && gps.horizontal_accuracy_m >= 0) {
     const metersPerPixel = 40075016.7 * Math.cos(last.lat * Math.PI / 180) / (256 * 2 ** zoom);
     const radius = Math.min(height * 2, gps.horizontal_accuracy_m / Math.max(.001, metersPerPixel));
@@ -281,6 +326,7 @@ function draw() {
   note.textContent = [
     last.simulated ? "Simulated" : gps.fix ? "GPS fix" : "Last known position",
     last.lat.toFixed(6) + ", " + last.lon.toFixed(6),
+    travelled.toFixed(1) + " m since " + (trackSince ? "clear" : "start"),
     overview.offline_tiles ? "Offline tiles" : "Track only",
     Number.isFinite(gps.horizontal_accuracy_m) ? available(gps.horizontal_accuracy_m, " m") + " accuracy" : "Accuracy unavailable",
   ].join(" · ");

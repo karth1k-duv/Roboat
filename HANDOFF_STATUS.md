@@ -64,6 +64,16 @@ Don't deploy:
 - `roboat-live` now runs release `e9290ac` (drop-ins `94-…7f26a80`, `95-…e9290ac`): one Xbox X press arms the actuator and makes its single move, and manual driving in Simulation moves a simulated boat around the practice buoys. Verified 200 for page, health and all three cameras, 401 for arm without the password, Simulation, disarmed, PWM 0/0. Roll back by removing `95-` then `94-` and restarting `roboat-live`.
 - Not yet bench-checked: the X press in Real time and the servo's physical travel.
 
+### After the first water test (2026-12-03 evening)
+
+- The replacement port MD30C driver is installed (operator report). One Minn Kota still runs faster than the other, so the cause is not the old driver.
+- Operator reported forward and reverse swapped on the water. Firmware now sets `LEFT_INVERTED` and `RIGHT_INVERTED` to `true`. **Check steering after flashing:** if left and right turns are now swapped, the motor leads are also swapped side to side.
+- Pilot has a **Motor balance** slider (±30 %) that lowers the faster side; it is saved per browser and sent with each drive command.
+- U92s: firmware drives U92-1 on D10 and U92-2 on D11 with Servo pulses that mirror the left and right drive outputs. Neutral 1500 µs is written before attach, on disarm, and on the 300 ms watchdog; full command is ±400 µs. 1500 µs neutral and 1100–1900 µs are the common bidirectional-ESC convention and the U92 manual says the thruster does not run at 1.5 ms, but this is **not yet measured on this ESC**. This replaces the separate-arm gating in MERGE_PLAN §7 at the owner's request.
+- Uno compile: 6,138 bytes (previous sketch 5,772 bytes, matching the bench readback). Not flashed yet.
+- U92 bring-up after flashing, props clear of people: power the ESCs with Pilot disarmed and confirm they arm at neutral without spinning; arm Pilot at low thrust and check both U92 directions; unplug USB while driving and confirm they stop within 0.3 s.
+- GPS map: **Clear track** button, fading trail, start dot, course arrow once movement exceeds 2 m in 10 s, and distance since start or clear. Verified in the local preview.
+
 ## Next steps (owner decides)
 
 1. Continue with the MERGE_PLAN §6 task branches, starting with T1 (docs and stale test counts) and T2 (capture the Jetson units).
