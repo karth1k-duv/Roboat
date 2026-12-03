@@ -6,8 +6,9 @@
 // Arduino Uno R3 with two Cytron MD30C drivers in external PWM/DIR mode.
 // Left driver: PWM D5, DIR D7. Right driver: PWM D6, DIR D8.
 // Connect Uno GND to both driver signal GND pins. PWM LOW applies braking.
-constexpr bool LEFT_INVERTED = false;
-constexpr bool RIGHT_INVERTED = false;
+// Water test 2026-12-03: forward and reverse were swapped on both Minn Kotas.
+constexpr bool LEFT_INVERTED = true;
+constexpr bool RIGHT_INVERTED = true;
 constexpr uint32_t SERIAL_WATCHDOG_MS = 300;
 constexpr uint32_t REVERSAL_PAUSE_MS = 350;
 constexpr uint32_t RAMP_INTERVAL_MS = 10;
@@ -22,6 +23,19 @@ constexpr char SERVO_REST_POSITION = 'B';
 static_assert(SERVO_POSITION_A_US >= MIN_PULSE_WIDTH && SERVO_POSITION_A_US <= MAX_PULSE_WIDTH &&
               SERVO_POSITION_B_US >= MIN_PULSE_WIDTH && SERVO_POSITION_B_US <= MAX_PULSE_WIDTH,
               "Servo position must be within the Arduino Servo library's default pulse range.");
+
+// Two ApisQueen U92 bidirectional ESCs follow the left and right drive outputs.
+// Signal: U92-1 on D10 (left), U92-2 on D11 (right), Servo-library pulses.
+// 1500 us is neutral (ESC stopped and arming); forward and reverse are +/- span.
+// Neutral is sent from power-up, whenever disarmed, and on the 300 ms watchdog.
+constexpr uint8_t U92_LEFT_PIN = 10;
+constexpr uint8_t U92_RIGHT_PIN = 11;
+constexpr int U92_NEUTRAL_US = 1500;
+constexpr int U92_SPAN_US = 400;  // 1100-1900 us at full command.
+constexpr bool U92_LEFT_INVERTED = false;
+constexpr bool U92_RIGHT_INVERTED = false;
+static_assert(U92_NEUTRAL_US - U92_SPAN_US >= MIN_PULSE_WIDTH && U92_NEUTRAL_US + U92_SPAN_US <= MAX_PULSE_WIDTH,
+              "U92 pulses must be within the Arduino Servo library's default pulse range.");
 
 struct Motor {
   uint8_t pwmPin;
@@ -46,6 +60,20 @@ Servo positionServo;
 char servoPosition = SERVO_REST_POSITION;
 bool servoArmed = false;
 uint32_t lastServoCommand = 0;
+
+Servo u92Left;
+Servo u92Right;
+
+void writeU92(Servo &esc, int signedDuty, bool inverted) {
+  long offset = long(signedDuty) * U92_SPAN_US / 255;
+  esc.writeMicroseconds(U92_NEUTRAL_US + int(inverted ? -offset : offset));
+}
+
+// The U92s mirror the ramped Minn Kota outputs, so they share the reversal pause.
+void updateU92() {
+  writeU92(u92Left, armed ? left.direction * left.duty : 0, U92_LEFT_INVERTED);
+  writeU92(u92Right, armed ? right.direction * right.duty : 0, U92_RIGHT_INVERTED);
+}
 
 void setServoPosition(char position) {
   servoPosition = position;
@@ -90,6 +118,7 @@ void disarm(uint32_t now) {
   right.target = 0;
   writeDuty(left, 0, now);
   writeDuty(right, 0, now);
+  updateU92();
 }
 
 void rampMotor(Motor &motor, uint32_t now) {
@@ -221,6 +250,11 @@ void setup() {
   beginMotor(right, now);
   setServoPosition(SERVO_REST_POSITION);
   positionServo.attach(SERVO_SIGNAL_PIN);
+  // Write neutral before attach so the first pulse each ESC sees is neutral.
+  u92Left.writeMicroseconds(U92_NEUTRAL_US);
+  u92Right.writeMicroseconds(U92_NEUTRAL_US);
+  u92Left.attach(U92_LEFT_PIN);
+  u92Right.attach(U92_RIGHT_PIN);
   Serial.begin(115200);
 }
 
@@ -255,5 +289,6 @@ void loop() {
     lastRamp = now;
     rampMotor(left, now);
     rampMotor(right, now);
+    updateU92();
   }
 }
