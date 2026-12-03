@@ -1,0 +1,339 @@
+"""Regression tests for the general GCS experiment recorder."""
+
+from http.client import HTTPConnection
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
+import unittest
+from unittest.mock import patch
+
+from roboat.core import run_manifest
+from roboat.core.records import Record, write_record
+from roboat.propulsion import acquisition, recording
+from roboat.propulsion.acquisition import experiment_samples, run_simulation
+from roboat.propulsion.analysis import analyze
+from roboat.propulsion.lab import make_server
+from roboat.propulsion.recording import CATEGORIES, TEST_TYPES, TrialConflict, TrialRecorder, records_csv
+
+
+CAMERA = {"category": "camera", "test_type": "exposure", "notes": "Dock glare", "sources": ["camera"]}
+LEGACY = {"configuration": "minn_kota_pair", "test_type": "straight", "notes": "Paired trial"}
+
+
+def write_legacy_run(root, run_id):
+    """Write a sealed archive exactly as the pre-category Propulsion Lab did."""
+    metadata = {"configuration": "minn_kota_pair", "test_type": "stop", "motor_id": None, "notes": "old"}
+    directory = run_manifest.initialize(root, run_id, "boat", "old-rev", "bench", recording.RULESET, metadata)
+    with (directory / "records.jsonl").open("x", encoding="utf-8") as stream:
+        for sequence in range(3):
+            write_record(stream, Record(run_id, "usb-gnss", sequence, 10.0 + sequence, "old-rev", "gps",
+                                        True, {"ground_speed_mps": 1.0, "provenance": "measured"}))
+    run_manifest.seal(directory)
+
+
+class CatalogTests(unittest.TestCase):
+    def setUp(self):
+        archive = TemporaryDirectory()
+        self.addCleanup(archive.cleanup)
+        self.root = Path(archive.name)
+        self.recorder = TrialRecorder(self.root, "test-revision")
+
+    def test_status_lists_nine_categories_and_keeps_old_fields(self):
+        status = self.recorder.snapshot()
+        self.assertEqual(
+            [row["id"] for row in status["categories"]],
+            ["propulsion", "camera", "gps", "imu", "network", "electrical", "computing", "safety", "custom"],
+        )
+        for row in status["categories"]:
+            self.assertEqual(set(row), {"id", "label", "experiments", "sources"})
+            self.assertTrue(all(set(item) == {"id", "label"} for item in row["experiments"]))
+        propulsion = status["categories"][0]
+        self.assertEqual(propulsion["experiments"], list(TEST_TYPES))
+        self.assertEqual(propulsion["sources"], ["gps", "imu", "motor", "measurements"])
+        for field in ("configurations", "motors", "test_types", "active", "latest", "simulated", "error"):
+            self.assertIn(field, status)
+        # Real mode publishes no readings until an adapter reports one.
+        self.assertEqual(set(status["latest"]),
+                         {"gps", "imu", "motor", "measurements", "camera", "network", "system", "safety"})
+        self.assertTrue(all(value is None for value in status["latest"].values()))
+        status["categories"][0]["experiments"].clear()
+        self.assertTrue(CATEGORIES["propulsion"]["experiments"])
+
+    def test_start_validation_is_explicit(self):
+        cases = (
+            ({**CAMERA, "category": "sonar"}, "category"),
+            ({**CAMERA, "test_type": "straight"}, "experiment"),
+            ({**CAMERA, "sources": ["gps"]}, "sources available"),
+            ({**CAMERA, "sources": []}, "distinct sources"),
+            ({**CAMERA, "sources": ["camera", "camera"]}, "distinct sources"),
+            ({**CAMERA, "sources": "camera"}, "distinct sources"),
+            ({**CAMERA, "configuration": "minn_kota_pair"}, "propulsion trials only"),
+            ({**CAMERA, "notes": "x" * 1001}, "1000"),
+            ({**CAMERA, "drive": {"left": 255}}, "unknown"),
+            ({**CAMERA, "metadata": {"bad key": 1}}, "Metadata names"),
+            ({**CAMERA, "metadata": {"nested": {"a": 1}}}, "Metadata values"),
+            ({**CAMERA, "metadata": {"value": float("nan")}}, "Metadata values"),
+            ({**LEGACY, "category": "propulsion", "sources": ["camera"]}, "sources available"),
+        )
+        for request, message in cases:
+            with self.subTest(request=request), self.assertRaisesRegex(ValueError, message):
+                self.recorder.start(request)
+        self.assertIsNone(self.recorder.snapshot()["active"])
+        self.assertEqual(list(self.root.iterdir()), [])
+
+
+class ExperimentRecordingTests(unittest.TestCase):
+    def setUp(self):
+        archive = TemporaryDirectory()
+        self.addCleanup(archive.cleanup)
+        self.root = Path(archive.name)
+        self.recorder = TrialRecorder(self.root, "test-revision")
+        self.addCleanup(self.recorder.stop)
+
+    def test_non_propulsion_trial_filters_sources_and_records_annotations(self):
+        active = self.recorder.start({**CAMERA, "metadata": {"operator": "KD", "lux": 1200}})["active"]
+        run_id = active["run_id"]
+        self.assertTrue(run_id.startswith("camera-"))
+        self.assertEqual((active["category"], active["test_type"], active["sources"]),
+                         ("camera", "exposure", ["camera"]))
+        self.assertIsNone(active["configuration"])
+        now = time.time()
+        self.recorder.ingest_sample("camera", "zed-health", now, True,
+                                    {"frame_rate_hz": 29.8, "provenance": "measured"})
+        # Not selected for this recording: visible live but not archived.
+        self.recorder.ingest_sample("imu", "zed-imu", now, True, {"yaw_rate_dps": 1.0, "provenance": "measured"})
+        self.recorder.ingest("motor", "pilot-status", now, True, {"applied_left_pwm": 10})
+        self.assertEqual(self.recorder.snapshot()["latest"]["imu"]["data"]["yaw_rate_dps"], 1.0)
+        state = self.recorder.marker("  Sun behind cloud ")
+        self.assertEqual(state["events"][-1]["label"], "Sun behind cloud")
+        self.recorder.note("Lens wiped")
+        self.recorder.stop()
+
+        self.assertEqual(run_manifest.verify(self.root / run_id / "boat"), 1)
+        manifest = run_manifest.load_manifest(self.root / run_id / "boat")
+        self.assertEqual(manifest["ruleset"], recording.GENERIC_RULESET)
+        self.assertEqual(manifest["metadata"]["operator_metadata"], {"operator": "KD", "lux": 1200})
+        run, records = self.recorder.load(run_id)
+        self.assertEqual(run, active)
+        self.assertEqual([row.kind for row in records],
+                         ["lab_event", "camera", "lab_event", "lab_event", "lab_event"])
+        self.assertEqual([row.data["event"] for row in records if row.kind == "lab_event"],
+                         ["recording_started", "marker", "note", "recording_stopped"])
+        self.assertEqual(records[2].data["label"], "Sun behind cloud")
+        self.assertEqual(records[3].data["text"], "Lens wiped")
+        self.assertEqual(records[-1].data["observation_count"], 1)
+        self.assertTrue(all(row.source == "gcs-recorder" for row in records if row.kind == "lab_event"))
+        self.assertIn("zed-health", records_csv(records))
+        report = analyze(records)
+        self.assertIsNone(report["metrics"]["peak_speed_mps"])
+        self.assertEqual(report["quality"]["camera"], {"valid": 1, "total": 1})
+
+    def test_category_defaults_to_all_its_sources(self):
+        active = self.recorder.start({"category": "safety", "test_type": "stop_response"})["active"]
+        self.assertEqual(active["sources"], ["safety", "motor", "network"])
+        self.assertEqual(active["notes"], "")
+
+    def test_annotations_require_an_active_bounded_recording(self):
+        with self.assertRaises(TrialConflict):
+            self.recorder.marker("orphan")
+        self.recorder.start(CAMERA)
+        for label in ("", "   ", "x" * 201, 5, None):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.recorder.marker(label)
+        with patch("roboat.propulsion.recording.MAX_EVENTS", 2):
+            self.recorder.marker("one")
+            self.recorder.note("two")
+            with self.assertRaises(TrialConflict):
+                self.recorder.marker("three")
+
+    def test_sample_ingest_rejects_unbounded_or_mock_readings_in_real_mode(self):
+        now = time.time()
+        cases = (
+            ("sonar", "adapter", now, True, {"provenance": "measured"}),
+            ("camera", "", now, True, {"provenance": "measured"}),
+            ("camera", "adapter", float("inf"), True, {"provenance": "measured"}),
+            ("camera", "adapter", now, True, {"value": 1}),
+            ("camera", "adapter", now, True, {"provenance": "unavailable"}),
+            ("camera", "adapter", now, True, {"provenance": "simulated"}),
+            ("camera", "adapter", now, True, {"value": float("nan"), "provenance": "measured"}),
+            ("camera", "adapter", now, True, {"blob": "x" * 5000, "provenance": "measured"}),
+            ("measurements", "meter", now, True, {"voltage_v": 12.0, "asset_id": "nope", "provenance": "measured"}),
+        )
+        for case in cases:
+            with self.subTest(case=case[:2]), self.assertRaises(ValueError):
+                self.recorder.ingest_sample(*case)
+        self.assertTrue(all(value is None for value in self.recorder.snapshot()["latest"].values()))
+        self.recorder.ingest_sample("network", "ping", now, False, {"provenance": "unavailable", "reason": "No route"})
+        self.assertFalse(self.recorder.snapshot()["latest"]["network"]["valid"])
+
+    def test_simulator_rejects_hardware_provenance(self):
+        simulated = TrialRecorder(self.root, "test-revision", simulated=True)
+        with self.assertRaisesRegex(ValueError, "simulator"):
+            simulated.ingest_sample("system", "tegrastats", time.time(), True, {"provenance": "measured"})
+        simulated.ingest_sample("system", "sim", time.time(), True, {"cpu_percent": 4, "provenance": "simulated"})
+        self.assertEqual(simulated.snapshot()["latest"]["system"]["data"]["provenance"], "simulated")
+
+    def test_sample_limit_applies_to_generic_recordings(self):
+        run_id = self.recorder.start({"category": "network", "test_type": "latency"})["active"]["run_id"]
+        with patch("roboat.propulsion.recording.MAX_SAMPLES", 2):
+            for index in range(3):
+                self.recorder.ingest_sample("network", "ping", time.time(), True,
+                                            {"round_trip_ms": index, "provenance": "measured"})
+        self.assertIsNone(self.recorder.snapshot()["active"])
+        self.assertEqual(self.recorder.load(run_id)[1][-1].data["reason"], "sample_limit")
+
+    def test_replay_pages_are_bounded_and_require_sealed_runs(self):
+        run_id = self.recorder.start({"category": "gps", "test_type": "static_drift"})["active"]["run_id"]
+        with self.assertRaises(FileNotFoundError):
+            self.recorder.replay(run_id)
+        for index in range(5):
+            self.recorder.ingest_sample("gps", "usb-gnss", 100.0 + index, True,
+                                        {"fix": True, "provenance": "measured"})
+        self.recorder.stop()
+        first = self.recorder.replay(run_id, 0, 3)
+        self.assertEqual((first["total"], first["next_offset"], len(first["records"])), (7, 3, 3))
+        self.assertEqual(first["records"][0]["data"]["event"], "recording_started")
+        last = self.recorder.replay(run_id, first["next_offset"], 500)
+        self.assertEqual((len(last["records"]), last["next_offset"]), (4, None))
+        self.assertEqual(self.recorder.replay(run_id, 50, 10)["records"], [])
+        for offset, limit in ((-1, 10), (0, 0), (0, 501), ("0", 10)):
+            with self.subTest(offset=offset, limit=limit), self.assertRaises(ValueError):
+                self.recorder.replay(run_id, offset, limit)
+
+    def test_legacy_archive_and_start_remain_propulsion(self):
+        write_legacy_run(self.root, "propulsion-20240101-000000-0123abcd")
+        old = self.recorder.history()[0]
+        self.assertEqual((old["category"], old["configuration"], old["sources"]),
+                         ("propulsion", "minn_kota_pair", ["gps", "imu", "motor", "measurements"]))
+        self.assertEqual(self.recorder.replay(old["run_id"])["total"], 3)
+        active = self.recorder.start(LEGACY)["active"]
+        self.assertTrue(active["run_id"].startswith("propulsion-"))
+        self.assertEqual(active["category"], "propulsion")
+        self.recorder.ingest("motor", "pilot-status", time.time(), True, {"applied_left_pwm": 10})
+        self.recorder.stop()
+        explicit = self.recorder.start({**LEGACY, "category": "propulsion", "sources": ["gps"]})["active"]
+        self.recorder.ingest("motor", "pilot-status", time.time(), True, {"applied_left_pwm": 10})
+        self.recorder.stop()
+        camera = self.recorder.start(CAMERA)["active"]
+        self.recorder.stop()
+        history = self.recorder.history()
+        self.assertEqual([row["run_id"] for row in history],
+                         [camera["run_id"], explicit["run_id"], active["run_id"], old["run_id"]])
+        records = self.recorder.load(active["run_id"])[1]
+        self.assertEqual(records[1].data["channel_motor_ids"], {"left": "MK1", "right": "MK2"})
+        self.assertEqual([row.kind for row in self.recorder.load(explicit["run_id"])[1]],
+                         ["lab_event", "lab_event"])
+        manifest = run_manifest.load_manifest(self.root / active["run_id"] / "boat")
+        self.assertEqual(manifest["ruleset"], recording.RULESET)
+        self.assertEqual(manifest["metadata"]["catalog_version"], 1)
+
+
+class SimulationTests(unittest.TestCase):
+    def test_experiment_samples_are_deterministic_and_labeled_simulated(self):
+        for category in CATEGORIES:
+            if category == "propulsion":
+                continue
+            for experiment in CATEGORIES[category]["experiments"]:
+                samples = experiment_samples(category, experiment["id"], 9)
+                self.assertEqual(samples, experiment_samples(category, experiment["id"], 9))
+                self.assertTrue(set(CATEGORIES[category]["sources"]) <= set(samples))
+                self.assertTrue(all(data["provenance"] == "simulated" for data in samples.values()))
+        self.assertTrue(experiment_samples("safety", "stop_response", 20)["safety"]["stop_requested"])
+
+    def test_simulation_thread_records_only_selected_sources(self):
+        with TemporaryDirectory() as archive:
+            recorder = TrialRecorder(archive, "test-revision", simulated=True)
+            run_id = recorder.start({"category": "computing", "test_type": "cpu_load"})["active"]["run_id"]
+            shutdown = Event()
+            with patch.object(acquisition, "SIM_PERIOD_SECONDS", 0.01):
+                worker = Thread(target=run_simulation, args=(recorder, shutdown), daemon=True)
+                worker.start()
+                deadline = time.time() + 2
+                while recorder.active and recorder.active.count < 3 and time.time() < deadline:
+                    time.sleep(0.01)
+                shutdown.set()
+                worker.join(2)
+            recorder.stop()
+            records = recorder.load(run_id)[1]
+            kinds = {row.kind for row in records}
+            self.assertEqual(kinds, {"lab_event", "system"})
+            self.assertTrue(all(row.data["provenance"] == "simulated" for row in records if row.kind == "system"))
+            self.assertTrue(recorder.history()[0]["simulated"])
+
+
+class ExperimentHTTPTests(unittest.TestCase):
+    def setUp(self):
+        archive = TemporaryDirectory()
+        self.addCleanup(archive.cleanup)
+        self.recorder = TrialRecorder(archive.name, "test-revision", simulated=True)
+        self.service = make_server(self.recorder, 0)
+        thread = Thread(target=self.service.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 2)
+        self.addCleanup(self.service.server_close)
+        self.addCleanup(self.service.shutdown)
+        self.addCleanup(self.recorder.stop)
+        self.origin = f"http://127.0.0.1:{self.service.server_port}"
+
+    def request(self, method, path, body=None):
+        connection = HTTPConnection("127.0.0.1", self.service.server_port, timeout=2)
+        headers = {"Origin": self.origin} if method == "POST" else {}
+        try:
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+                body = json.dumps(body)
+            connection.request(method, path, body, headers)
+            response = connection.getresponse()
+            payload = response.read().decode("utf-8")
+            if response.getheader("Content-Type", "").startswith("application/json"):
+                payload = json.loads(payload)
+            return response.status, payload
+        finally:
+            connection.close()
+
+    def test_generic_trial_markers_and_replay_over_http(self):
+        status, state = self.request("GET", "/api/status")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(state["categories"]), 9)
+        self.assertEqual(self.request("POST", "/api/marker", {"label": "early"})[0], 409)
+        status, state = self.request("POST", "/api/start", {**CAMERA, "sources": ["camera", "system"]})
+        self.assertEqual(status, 200)
+        run_id = state["active"]["run_id"]
+        self.assertEqual(state["active"]["category"], "camera")
+        self.assertEqual(self.request("POST", "/api/marker", {"label": "glare", "extra": 1})[0], 400)
+        self.assertEqual(self.request("POST", "/api/marker", {"label": "glare"})[1]["events"][0]["label"], "glare")
+        self.assertEqual(self.request("POST", "/api/note", {"text": "cloud"})[0], 200)
+        self.recorder.ingest_sample("camera", "simulated-camera", time.time(), True,
+                                    {"frame_rate_hz": 30, "provenance": "simulated"})
+        self.assertEqual(self.request("POST", "/api/stop", {})[0], 200)
+
+        status, runs = self.request("GET", "/api/runs")
+        self.assertEqual(runs["runs"][0]["category"], "camera")
+        status, page = self.request("GET", f"/api/runs/{run_id}/replay.json?offset=0&limit=2")
+        self.assertEqual(status, 200)
+        self.assertEqual((page["total"], page["next_offset"], len(page["records"])), (5, 2, 2))
+        status, page = self.request("GET", f"/api/runs/{run_id}/replay.json?offset=2")
+        self.assertEqual((page["next_offset"], [row["kind"] for row in page["records"]]),
+                         (None, ["lab_event", "camera", "lab_event"]))
+        for query in ("limit=0", "limit=501", "offset=-1", "offset=1&offset=2", "page=1", "limit=1e3"):
+            with self.subTest(query=query):
+                self.assertEqual(self.request("GET", f"/api/runs/{run_id}/replay.json?{query}")[0], 400)
+        self.assertEqual(self.request("GET", "/api/runs/missing-run/replay.json")[0], 404)
+        for name in ("records.csv", "records.jsonl", "report.json"):
+            with self.subTest(name=name):
+                self.assertEqual(self.request("GET", f"/api/runs/{run_id}/{name}")[0], 200)
+        status, report = self.request("GET", f"/api/runs/{run_id}/report.json")
+        self.assertEqual(report["run"]["category"], "camera")
+
+    def test_legacy_start_without_category_is_propulsion(self):
+        status, state = self.request("POST", "/api/start", LEGACY)
+        self.assertEqual(status, 200)
+        self.assertEqual(state["active"]["category"], "propulsion")
+        self.assertEqual(self.request("POST", "/api/drive", {"left": 255})[0], 404)
+        self.assertEqual(self.request("POST", "/api/stop", {})[0], 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

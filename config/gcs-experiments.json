@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {"id": "gps", "label": "GPS receiver", "stale_after_s": 3.0},
+    {"id": "imu", "label": "IMU", "stale_after_s": 1.0},
+    {"id": "motor", "label": "Pilot motor feedback", "stale_after_s": 1.0},
+    {"id": "measurements", "label": "Electrical and RPM measurements", "stale_after_s": 3.0},
+    {"id": "camera", "label": "Camera stream health", "stale_after_s": 2.0},
+    {"id": "network", "label": "Network link", "stale_after_s": 3.0},
+    {"id": "system", "label": "Computer health", "stale_after_s": 5.0},
+    {"id": "safety", "label": "Safety state", "stale_after_s": 1.0}
+  ],
+  "categories": [
+    {"id": "propulsion", "label": "Propulsion", "sources": ["gps", "imu", "motor", "measurements"]},
+    {"id": "camera", "label": "Camera", "sources": ["camera", "imu", "system"], "experiments": [
+      {"id": "stream_health", "label": "Stream health and frame rate"},
+      {"id": "exposure", "label": "Exposure and glare"},
+      {"id": "color_capture", "label": "Buoy color capture"}
+    ]},
+    {"id": "gps", "label": "GPS", "sources": ["gps"], "experiments": [
+      {"id": "static_drift", "label": "Static position drift"},
+      {"id": "fix_acquisition", "label": "Fix acquisition time"},
+      {"id": "moving_track", "label": "Moving track"}
+    ]},
+    {"id": "imu", "label": "IMU", "sources": ["imu"], "experiments": [
+      {"id": "static_bias", "label": "Static bias"},
+      {"id": "heading_sweep", "label": "Heading sweep"},
+      {"id": "vibration", "label": "Vibration"}
+    ]},
+    {"id": "network", "label": "Network", "sources": ["network"], "experiments": [
+      {"id": "latency", "label": "Round-trip latency"},
+      {"id": "range", "label": "Range walk"},
+      {"id": "reconnect", "label": "Reconnect after link loss"}
+    ]},
+    {"id": "electrical", "label": "Electrical", "sources": ["measurements", "motor"], "experiments": [
+      {"id": "battery_load", "label": "Battery under load"},
+      {"id": "current_draw", "label": "Current draw"},
+      {"id": "thermal", "label": "Thermal"}
+    ]},
+    {"id": "computing", "label": "Computing", "sources": ["system"], "experiments": [
+      {"id": "cpu_load", "label": "CPU and GPU load"},
+      {"id": "thermal", "label": "Thermal throttling"},
+      {"id": "storage", "label": "Storage throughput"}
+    ]},
+    {"id": "safety", "label": "Safety", "sources": ["safety", "motor", "network"], "experiments": [
+      {"id": "stop_response", "label": "STOP response"},
+      {"id": "heartbeat_timeout", "label": "Heartbeat timeout"},
+      {"id": "link_loss", "label": "Link loss"}
+    ]},
+    {"id": "custom", "label": "Custom", "sources": ["gps", "imu", "motor", "measurements", "camera", "network", "system", "safety"], "experiments": [
+      {"id": "custom", "label": "Custom experiment"}
+    ]}
+  ]
+}

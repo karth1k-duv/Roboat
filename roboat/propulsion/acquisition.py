@@ -130,6 +130,56 @@ def simulation_samples(test_type, configuration, tick):
     }
 
 
+def experiment_samples(category, test_type, tick):
+    """Return reproducible mock observations for a non-propulsion experiment.
+
+    Every payload is labeled simulated so it cannot be mistaken for bench evidence.
+    """
+    elapsed = tick * SIM_PERIOD_SECONDS
+    wave = math.sin(elapsed * 0.8)
+    link_down = category == "network" and test_type in ("reconnect", "range") and 4.0 <= elapsed < 6.0
+    stopped = category == "safety" and elapsed >= 3.0
+    pwm = 0 if stopped or not tick else 60
+    return {
+        "gps": {"fix": True, "satellites": 12, "ground_speed_mps": abs(0.05 * wave),
+                "horizontal_accuracy_m": 1.2 + 0.2 * wave, "provenance": "simulated"},
+        "imu": {"yaw_rate_dps": 0.4 * wave, "acceleration_mps2": [0.02 * wave, 0.0, 9.81],
+                "frame": "body_forward_left_up", "provenance": "simulated"},
+        "motor": {**dict(zip(OUTPUT_FIELDS, (pwm, pwm, pwm, pwm))),
+                  "mode": "simulation", "online": True, "provenance": "simulated"},
+        "measurements": {"asset_id": "propulsion-1", "voltage_v": 13.1 - 0.01 * elapsed,
+                         "current_a": 0.5 + 0.1 * pwm, "provenance": "simulated"},
+        "camera": {"camera_id": "zed-left", "frame_rate_hz": 30.0 - abs(wave), "dropped_frames": 0,
+                   "mean_luma": 120 + 40 * wave, "provenance": "simulated"},
+        "network": {"connected": not link_down, "round_trip_ms": None if link_down else 18 + 4 * wave,
+                    "signal_dbm": -55 - elapsed if test_type == "range" else -55, "provenance": "simulated"},
+        "system": {"cpu_percent": 35 + 10 * wave, "gpu_percent": 20 + 5 * wave,
+                   "temperature_c": 48 + 0.1 * elapsed, "disk_free_gb": 40.0, "provenance": "simulated"},
+        "safety": {"stop_requested": stopped, "armed": not stopped, "heartbeat_age_s": 0.1,
+                   "provenance": "simulated"},
+    }
+
+
+def acquire_samples(recorder, shutdown, source_id, source, adapter, *args, **kwargs):
+    """Feed any catalog source from an independent adapter through validated ingest."""
+    try:
+        for capture, valid, payload in adapter(*args, shutdown=shutdown, **kwargs):
+            if shutdown.is_set():
+                return
+            provenance = payload.get("provenance") or ("measured" if valid else "unavailable")
+            try:
+                recorder.ingest_sample(source_id, source, capture, valid, {**payload, "provenance": provenance})
+            except ValueError as error:
+                recorder.ingest(source_id, source, time.time(), False,
+                                {"provenance": "unavailable", "reason": f"Rejected sample: {error}"})
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        if not shutdown.is_set():
+            recorder.ingest(
+                source_id, source, time.time(), False,
+                {"provenance": "unavailable", "reason": f"{type(error).__name__}: {error}"},
+            )
+
+
 def run_simulation(recorder, shutdown):
     run_id, tick = None, 0
     capture_start = 0.0
@@ -140,7 +190,12 @@ def run_simulation(recorder, shutdown):
             if run_id != active["run_id"]:
                 run_id, tick, capture_start = active["run_id"], 0, time.time()
             capture = capture_start + tick * SIM_PERIOD_SECONDS
-            for kind, data in simulation_samples(active["test_type"], active["configuration"], tick).items():
-                recorder.ingest(kind, f"simulated-{kind}", capture, True, data, expected_run=run_id)
+            if active.get("category", "propulsion") == "propulsion":
+                samples = simulation_samples(active["test_type"], active["configuration"], tick)
+            else:
+                samples = experiment_samples(active["category"], active["test_type"], tick)
+            for kind, data in samples.items():
+                if kind in active.get("sources", samples):
+                    recorder.ingest(kind, f"simulated-{kind}", capture, True, data, expected_run=run_id)
             tick += 1
         shutdown.wait(SIM_PERIOD_SECONDS)

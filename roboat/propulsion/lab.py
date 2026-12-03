@@ -10,10 +10,10 @@ import signal
 import subprocess
 import sys
 from threading import Event, Thread
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from roboat.propulsion.acquisition import acquire_adapter, poll_motor, run_simulation
-from roboat.propulsion.recording import TrialConflict, TrialRecorder, records_csv
+from roboat.propulsion.recording import REPLAY_LIMIT, TrialConflict, TrialRecorder, records_csv
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -25,7 +25,11 @@ PAGES = {
     "/propulsion-test.css": ("propulsion-test.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
 }
-EXPORT = re.compile(r"/api/runs/([A-Za-z0-9][A-Za-z0-9_-]{0,79})/(records\.csv|records\.jsonl|report\.json)")
+EXPORT = re.compile(
+    r"/api/runs/([A-Za-z0-9][A-Za-z0-9_-]{0,79})/(records\.csv|records\.jsonl|report\.json|replay\.json)"
+)
+POSTS = ("/api/start", "/api/stop", "/api/marker", "/api/note")
+INTEGER = re.compile(r"0|[1-9][0-9]{0,8}")
 MAX_REQUEST_BYTES = 4096
 
 
@@ -78,7 +82,7 @@ class LabHandler(BaseHTTPRequestHandler):
             return
         recorder = self.server.recorder
         path = urlsplit(self.path).path
-        if path not in ("/api/start", "/api/stop"):
+        if path not in POSTS:
             self.respond(404, {"error": "Unknown recording endpoint."})
             return
         try:
@@ -87,7 +91,18 @@ class LabHandler(BaseHTTPRequestHandler):
             self.respond(400, {"error": "Send a valid JSON request of at most 4096 bytes."})
             return
         try:
-            state = recorder.start(body) if path == "/api/start" else recorder.stop()
+            if path == "/api/start":
+                state = recorder.start(body)
+            elif path == "/api/stop":
+                state = recorder.stop()
+            elif path == "/api/marker":
+                if set(body) != {"label"}:
+                    raise ValueError("Send only a marker label.")
+                state = recorder.marker(body["label"])
+            else:
+                if set(body) != {"text"}:
+                    raise ValueError("Send only note text.")
+                state = recorder.note(body["text"])
         except TrialConflict as error:
             self.respond(409, {"error": str(error)})
         except ValueError as error:
@@ -101,7 +116,8 @@ class LabHandler(BaseHTTPRequestHandler):
         if not self.local_request():
             return
         recorder = self.server.recorder
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path in PAGES:
             filename, content_type = PAGES[path]
             try:
@@ -115,19 +131,39 @@ class LabHandler(BaseHTTPRequestHandler):
         elif path == "/api/runs":
             self.respond(200, {"runs": recorder.history()})
         elif match := EXPORT.fullmatch(path):
-            self.export(recorder, *match.groups())
+            self.export(recorder, *match.groups(), url.query)
         else:
             self.respond(404, {"error": "Unknown Propulsion Lab endpoint."})
 
-    def export(self, recorder, run_id, filename):
+    @staticmethod
+    def page(query):
+        fields = parse_qs(query, keep_blank_values=True, max_num_fields=4)
+        if not set(fields) <= {"offset", "limit"} or any(len(value) != 1 for value in fields.values()):
+            raise ValueError("Use one offset and one limit.")
+        values = {name: value[0] for name, value in fields.items()}
+        if any(not INTEGER.fullmatch(value) for value in values.values()):
+            raise ValueError("Offset and limit must be nonnegative integers.")
+        return int(values.get("offset", "0")), int(values.get("limit", "200"))
+
+    def export(self, recorder, run_id, filename, query=""):
+        if filename == "replay.json":
+            try:
+                offset, limit = self.page(query)
+                if not 1 <= limit <= REPLAY_LIMIT:
+                    raise ValueError(f"Limit must be between 1 and {REPLAY_LIMIT}.")
+            except ValueError as error:
+                self.respond(400, {"error": str(error)})
+                return
         try:
-            run, records = recorder.load(run_id)
-            if filename == "records.csv":
-                payload, content_type = records_csv(records), "text/csv"
+            if filename == "replay.json":
+                payload, content_type = recorder.replay(run_id, offset, limit), "application/json"
+            elif filename == "records.csv":
+                payload, content_type = records_csv(recorder.load(run_id)[1]), "text/csv"
             elif filename == "records.jsonl":
-                payload = "".join(record.to_json() + "\n" for record in records)
+                payload = "".join(record.to_json() + "\n" for record in recorder.load(run_id)[1])
                 content_type = "application/x-ndjson"
             else:
+                run, records = recorder.load(run_id)
                 from roboat.propulsion.analysis import analyze
 
                 payload, content_type = {"run": run, **analyze(records)}, "application/json"
