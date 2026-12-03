@@ -1,0 +1,55 @@
+# Roboat handoff status: unified `main` (2026-12-03)
+
+This page covers the local merge described in [MERGE_PLAN.md](MERGE_PLAN.md) §2. Day-to-day decisions and the full evidence log stay in [docs/development-handoff.md](docs/development-handoff.md).
+
+## What is on local `main`
+
+- `main` contains `codex/jetson-wifi` (fast-forward), `codex/u92-signal-verification` (merge `1c2fedb`) and `codex/direct-monitor` (merge `a3f50e3`). `origin/codex/unified-gcs` and `origin/codex/direct-monitor` are both ancestors of `main`.
+- Rollback tag: `pre-unify-main` = `17e2a41` (the `main` the plan was written from).
+- Local `main` is 42 merge commits plus the follow-up commits below ahead of `origin/main`. **Nothing has been pushed.** Pushing `main` and the tag needs the owner's go-ahead.
+- Follow-up commits made during verification:
+  - Leftover merge resolutions C1 (handoff Monitor line), C2 (one README entry for Ground Control on 8443) and C6 (`.gitignore` for `*.zip` and `.codex-attachments/`). `.gitattributes` now forces LF for `*.service`, `*.conf` and `*.ino`; the stored files were already LF, so there are no content changes.
+  - Fix for a Windows-only flaky test: the Propulsion Lab server replied 403/404 before reading the request body, so Windows reset the socket and the client could lose the reply. It now reads the in-limit body first. A scratch reproduction with 400 POSTs to an unknown endpoint dropped 3 replies with the old behavior and 0 with the fix.
+  - New test: the LAN Monitor returns 502 when Pilot is unreachable.
+
+## Verification on this Windows laptop
+
+| Check | Result |
+|---|---|
+| `python -m unittest discover -s tests` (Python 3.15.2) | 189 tests, OK in 15 of 15 consecutive full runs after the lab fix. `tests.test_gcs_experiments` alone: 30 of 30. |
+| Before the lab fix | 1 error in 18 full runs (`test_legacy_start_without_category_is_propulsion`, WinError 10053) |
+| Uno compile (`arduino-cli compile --fqbn arduino:avr:uno BoatController`) | **Not run.** `arduino-cli` is not installed on this laptop. The merge didn't change `BoatController/BoatController.ino` (byte-identical to `origin/main`), so the last recorded compile and readback (bench run `bench-uno-2026-12-02-FyujkqrF`, 5,772 bytes) still describes the sketch. |
+| Jetson | Nothing deployed or restarted. No firmware flashed. |
+
+## Ready for live Jetson deployment (software checks passed; deploy still needs the owner's go-ahead)
+
+These are already live on the Jetson as release `da4b6db` or are offline-only additions that never touch actuators:
+
+- Ground Control (Pilot, Testing, Sensors, Logs, Settings) on `https://10.42.43.1:8443/`, with phones on the read-only Monitor layout. Release `da4b6db` is live; the merged tree adds documentation and offline tools on top of it.
+- Shared recorder and 9 experiment categories (`config/gcs-experiments.json`, `roboat/propulsion/recording.py`), including the lab fix above.
+- Offline U92 receiver-trace analysis (`roboat/propulsion/receiver_trace.py`). It reads exported logic-analyzer files only and imports no hardware interface (`tests/test_receiver_trace.py` checks this).
+- GPS diagnostics, OAK discovery and preview, offline ZED SVO tracking, planar fusion and ROS 2 replay.
+- Jetson Wi-Fi uplink (table 200) and Tailscale backup access: already configured on the Jetson by hand and documented in [docs/jetson-wifi.md](docs/jetson-wifi.md). Scripting it is T4.
+
+Before any deploy: follow MERGE_PLAN §6 T2 so the live units and drop-ins are pulled from the Jetson into the repo, keep the previous release directory and drop-in for rollback, and confirm HTTPS 200, 401 without the password, and disarmed status afterwards.
+
+Don't deploy:
+- `deploy/roboat-monitor.service` / `install-monitor-jetson.sh` (8082 LAN Monitor). It's superseded by the GCS Monitor layout (C3). [docs/jetson-wifi.md](docs/jetson-wifi.md) recorded `roboat-monitor` as active on the Jetson, so retire it there in T7 after a read-only check.
+
+## Waiting on hardware bench verification
+
+| Item | What's blocking | Check needed |
+|---|---|---|
+| Port MD30C driver | Reported broken; replacement arriving 2026-12-04 | Fit the new driver with propulsion power isolated. Check port D5 PWM, D7 direction at the MD30C input and signal ground, then run a supervised low-throttle test. Don't run Minn Kota tests on the port channel until then. |
+| U92 ESCs on D10/D11 | The firmware has **no** D10/D11 code yet; `u92_pair` has an empty `pilot_pwm_mapping`; the ESC neutral pulse, arming sequence and signal-loss behavior are unmeasured | Capture a receiver trace ([docs/u92-signal-check.md](docs/u92-signal-check.md)), create `config/u92-signal.json` from measured values, then implement T8 (gated firmware, server and UI). Bench acceptance per MERGE_PLAN §7.9: scope D10/D11 neutral after R/N, pull USB to confirm signal loss, measure STOP latency. |
+| Servo travel and USB link | Servo acknowledged over USB with the mechanism detached; a transient USB disconnect was seen | Physical travel and sustained-link check ([docs/hardware.md](docs/hardware.md#two-position-ds3218mg-servo)). |
+| Live steering, gamepad, actuator motion, reboot behavior | Never exercised on the live Pilot | Supervised bench check with propulsion isolated, then props out of the water. |
+| Minn Kota performance | The stationary run measured no thrust, RPM or stopping | Supervised on-water trials after the port driver is replaced. |
+| GPS fix | No fix indoors | Outdoor validation. |
+| ZED SDK depth, IMU and live SLAM (T9) | Previews use USB 2; Jetson clock was about 3 h off with NTP unsynchronized | Verify SuperSpeed, single SDK camera owner, camera-to-hull transform and NTP before fusing. |
+| Uno compile in CI (T10) | No compile job yet | Add the `arduino-cli` job, or install `arduino-cli` locally before any firmware change. |
+
+## Next steps (owner decides)
+
+1. Approve pushing `main` and the `pre-unify-main` tag to GitHub.
+2. Continue with the MERGE_PLAN §6 task branches, starting with T1 (docs and stale test counts) and T2 (capture the Jetson units).

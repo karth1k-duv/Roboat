@@ -14,8 +14,8 @@ Join the private Roboat Wi-Fi network. At the makerspace it is **EF2-Roboat2.4**
 
 | Device | Page | What you can do |
 | --- | --- | --- |
-| Phone or laptop for viewing | [Roboat Monitor](http://10.42.43.1:8082/) | View the boat-relative map, bow cameras, and motor telemetry. No pilot password needed. |
-| Laptop for piloting | [Roboat Pilot](https://10.42.43.1:8443/) | Use **Map**, **Cameras**, **Telemetry**, and **Settings**, plus steering and gamepad controls. The Jetson certificate must be trusted and commands require the existing pilot password. |
+| Phone | [Roboat Ground Control](https://10.42.43.1:8443/) | Opens the read-only Monitor layout: boat-relative map, bow cameras, and motor telemetry. No pilot password needed. |
+| Laptop | [Roboat Ground Control](https://10.42.43.1:8443/) | Opens Pilot with **Map**, **Cameras**, **Telemetry**, and **Settings**, plus steering and gamepad controls. The Jetson certificate must be trusted and commands require the existing pilot password. |
 
 The makerspace Pilot uses HTTPS directly over Wi-Fi and starts in **Simulation**. The [live-pilot HTTPS installer](deploy/install-live-pilot-https.sh) configures the existing `roboat-live.service` without replacing its certificate or password.
 
