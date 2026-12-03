@@ -57,6 +57,13 @@ Don't deploy:
 - Verified with the Pilot CA: `/`, `/api/gcs/health` and `/api/gcs/overview` returned 200; `POST /api/arm` without the password returned 401. Status: online, Simulation, disarmed, firmware disarmed, actuator disarmed, requested PWM 0/0. Live, OAK and recorder services active.
 - Real time is an operator switch in Pilot with the password. Arming is separate. Nothing was armed, driven or flashed. `roboat-monitor` (8082) is still active; retire it in T7.
 
+### Later on 2026-12-03
+
+- OAK preview rotated 180° with `--rotate-180` (drop-in `roboat-oak-preview.service.d/50-rotate-180.conf`); a fresh frame was upright after the Jetson's unexplained restart.
+- The second ZED re-enumerated on hub port `4.1.1`; drop-in `93-zed2-hub-port.conf` points Pilot there. Both ZEDs and the OAK returned 200.
+- `roboat-live` now runs release `e9290ac` (drop-ins `94-…7f26a80`, `95-…e9290ac`): one Xbox X press arms the actuator and makes its single move, and manual driving in Simulation moves a simulated boat around the practice buoys. Verified 200 for page, health and all three cameras, 401 for arm without the password, Simulation, disarmed, PWM 0/0. Roll back by removing `95-` then `94-` and restarting `roboat-live`.
+- Not yet bench-checked: the X press in Real time and the servo's physical travel.
+
 ## Next steps (owner decides)
 
 1. Continue with the MERGE_PLAN §6 task branches, starting with T1 (docs and stale test counts) and T2 (capture the Jetson units).
