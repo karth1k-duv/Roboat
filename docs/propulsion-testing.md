@@ -36,7 +36,7 @@ The installer checks the USB vendor before opening the port and starts a separat
 3. Conduct the supervised manual trial in Pilot. The lab captures telemetry throughout. Establish the Minn Kota baseline first with matched straight runs in opposite directions, then turning, stopping and individual diagnostics.
 4. Return the boat to a supervised neutral state and end the recording. Exclude trials with unresolved sensor gaps or changed conditions from a direct comparison. Record any excluded trial and its reason.
 
-The [configuration inventory](../config/propulsion-tests.json) tracks MK1 and MK2 on the installed left and right channels, MK3 and MK4 as untested spares, and both U92s. The two-U92 and mixed configurations accept recording metadata. The U92 ESC interface, second battery, and loaded hull weight remain unverified. A 100 Ah capacity does not establish a 100 A continuous discharge rating.
+The [configuration inventory](../config/propulsion-tests.json) tracks MK1 and MK2 on the installed left and right channels, MK3 and MK4 as untested spares, and both U92s. The two-U92 and mixed configurations accept recording metadata. The U92 ESC interface, second battery, and loaded hull weight remain unverified. The [U92 receiver signal check](u92-signal-check.md) covers offline receiver trace analysis. A 100 Ah capacity does not establish a 100 A continuous discharge rating.
 
 ## Data and interpretation
 
