@@ -110,7 +110,7 @@ class OakJpegPublisher:
 
     def __init__(self, camera_ip, output_path, fps=DEFAULT_FPS, size=DEFAULT_SIZE,
                  quality=DEFAULT_QUALITY, expected_device_id=None, dai=None, cv=None,
-                 monotonic=time.monotonic):
+                 monotonic=time.monotonic, rotate_180=False):
         self.camera_ip = parse_camera_ip(camera_ip)
         self.output_path = Path(output_path)
         fps = float(fps)
@@ -126,6 +126,7 @@ class OakJpegPublisher:
         self.size = (width, height)
         self.quality = quality
         self.expected_device_id = expected_device_id
+        self.rotate_180 = bool(rotate_180)  # The camera is mounted upside down.
         self._dai = dai
         self._cv = cv
         self._monotonic = monotonic
@@ -169,6 +170,8 @@ class OakJpegPublisher:
     def _publish(self, cv, frame):
         try:
             image = frame.getCvFrame()
+            if self.rotate_180:
+                image = cv.rotate(image, cv.ROTATE_180)
             ok, encoded = cv.imencode(".jpg", image, [cv.IMWRITE_JPEG_QUALITY, self.quality])
             payload = encoded.tobytes() if ok and encoded is not None else None
         except Exception as error:  # Bad frames must not stop the stream.
@@ -282,10 +285,11 @@ def main(argv=None):
     parser.add_argument("--size", type=_size, default=DEFAULT_SIZE, help="WIDTHxHEIGHT, default 640x400")
     parser.add_argument("--quality", type=int, default=DEFAULT_QUALITY)
     parser.add_argument("--device-id", help="optional expected DepthAI device ID to confirm the camera")
+    parser.add_argument("--rotate-180", action="store_true", help="rotate the preview for an upside-down mount")
     args = parser.parse_args(argv)
     try:
         publisher = OakJpegPublisher(args.ip, args.output, args.fps, args.size, args.quality,
-                                     args.device_id)
+                                     args.device_id, rotate_180=args.rotate_180)
         if not args.output.parent.is_dir():
             raise ValueError(f"Output directory does not exist: {args.output.parent}")
         publisher._modules()

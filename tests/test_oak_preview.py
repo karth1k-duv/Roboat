@@ -71,6 +71,10 @@ class FakeEncoded:
 
 class FakeCv:
     IMWRITE_JPEG_QUALITY = 1
+    ROTATE_180 = 180
+
+    def rotate(self, image, code):
+        return ("rotated", code, image)
 
     def __init__(self, payload=JPEG):
         self.payload = payload
@@ -154,12 +158,12 @@ class FakeDai:
         self.ImgFrame = SimpleNamespace(Type=SimpleNamespace(BGR888p="BGR888p"))
 
 
-def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, **dai_options):
+def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, rotate_180=False, **dai_options):
     clock = FakeClock()
     shutdown = Event()
     dai = FakeDai(lambda: FakeQueue(script, clock, shutdown, step), **dai_options)
     publisher = OakJpegPublisher(CAMERA_IP, Path(directory) / "oak-preview.jpg", fps=fps,
-                                 dai=dai, cv=cv or FakeCv(), monotonic=clock)
+                                 dai=dai, cv=cv or FakeCv(), monotonic=clock, rotate_180=rotate_180)
     return publisher, dai, shutdown, clock
 
 
@@ -226,6 +230,14 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(publisher.status["device_id"], "ID-A")
             self.assertEqual(publisher.status["state"], "stopped")
             self.assertTrue(dai.stopped and dai.closed)
+
+    def test_rotate_180_turns_each_frame_before_encoding(self):
+        for rotate, expected in ((False, "image"), (True, ("rotated", 180, "image"))):
+            with self.subTest(rotate=rotate), tempfile.TemporaryDirectory() as directory:
+                cv = FakeCv()
+                publisher, _, shutdown, _ = make_publisher(directory, [FakeFrame()], cv=cv, rotate_180=rotate)
+                publisher.run_once(shutdown)
+                self.assertEqual(cv.calls[0][1], expected)
 
     def test_caps_publish_rate_with_nonblocking_polls(self):
         with tempfile.TemporaryDirectory() as directory:
