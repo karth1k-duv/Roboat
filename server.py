@@ -677,6 +677,8 @@ def main():
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
+    parser.add_argument("--oak-ip", default=os.environ.get("ROBOAT_OAK_IPV4"),
+                        help="configured OAK IPv4 address shown in Sensors")
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
                         help="PEM containing the HTTPS certificate and private key")
     parser.add_argument("--hotspot-https-port", type=int, default=8443)
@@ -710,6 +712,14 @@ def main():
         parser.error("choose a separate valid loopback recorder port")
     if args.simulation_only and (not args.simulate or args.serial or args.live_port or args.camera or args.oak_preview):
         parser.error("--simulation-only needs --simulate and cannot configure hardware sources")
+    if args.oak_ip is not None:
+        from roboat.sensors.oak_preview import parse_camera_ip
+        if args.oak_preview is None:
+            parser.error("--oak-ip requires --oak-preview")
+        try:
+            args.oak_ip = parse_camera_ip(args.oak_ip)
+        except ValueError as error:
+            parser.error(str(error))
     if args.hotspot_bind:
         try:
             hotspot = IPv4Address(args.hotspot_bind)
@@ -776,7 +786,9 @@ def main():
     }
     if args.oak_preview is not None:
         from camera_preview import SharedJpegPreview
-        camera_previews["/api/camera/oak.jpg"] = SharedJpegPreview(args.oak_preview, "OAK-D Pro W")
+        camera_previews["/api/camera/oak.jpg"] = SharedJpegPreview(
+            args.oak_preview, "OAK-D Pro W", network_address=args.oak_ip,
+        )
     gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
     with PilotServer((args.bind, args.port), control, camera_previews, map_path=args.map_observations, gcs=gateway) as server:

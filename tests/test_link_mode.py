@@ -20,6 +20,22 @@ class LinkModeTest(unittest.TestCase):
                     main()
                 self.assertIn("--hotspot-https-only requires", errors.getvalue())
 
+    def test_oak_address_requires_preview_and_valid_unicast_ipv4(self):
+        cases = (
+            (["--oak-ip", "192.0.2.10"], {}, "--oak-ip requires --oak-preview"),
+            ([], {"ROBOAT_OAK_IPV4": "192.0.2.10"}, "--oak-ip requires --oak-preview"),
+            (["--oak-preview", "unused.jpg", "--oak-ip", "255.255.255.255"], {}, "Not a usable camera"),
+            (["--oak-preview", "unused.jpg", "--oak-ip", "camera"], {}, "Invalid IPv4 address"),
+        )
+        for options, environment, message in cases:
+            with self.subTest(options=options, environment=environment), patch.dict(
+                "os.environ", environment
+            ), patch.object(sys, "argv", ["server.py", "--simulate", *options]), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit):
+                    main()
+                self.assertIn(message, errors.getvalue())
+
     def test_https_wraps_the_client_before_dispatch(self):
         control = Control(100, simulated=True, pilot_password="test-Password")
         tls = MagicMock()

@@ -155,6 +155,7 @@ function render() {
     for (const camera of cameras) {
       card(container, camera.name, [
         ["Stream", camera.stream || "JPEG preview"], ["Capture rate", available(camera.capture_fps, " fps")],
+        ...(camera.network_address ? [["PoE address", camera.network_address]] : []),
         ["Preview rate", available(camera.preview_fps, " fps")], ["Last frame age", available(camera.age_seconds, " s")],
         ["Dropped frames", available(camera.dropped_frames, "", 0)],
         ["Capture errors", available(camera.read_failures + camera.open_failures + camera.encode_failures, "", 0)],

@@ -27,7 +27,7 @@ def main():
         password_file.write_text("preview", encoding="ascii")
         environment = os.environ.copy()
         for name in ("ROBOAT_PILOT_PASSWORD_FILE", "ROBOAT_HOTSPOT_BIND", "ROBOAT_HOTSPOT_TLS_PEM",
-                     "ROBOAT_LIVE_PORT", "ROBOAT_MAP_OBSERVATIONS"):
+                     "ROBOAT_LIVE_PORT", "ROBOAT_MAP_OBSERVATIONS", "ROBOAT_OAK_IPV4"):
             environment.pop(name, None)
         pilot = [
             sys.executable, "-u", "server.py", "--simulate", "--simulation-only",

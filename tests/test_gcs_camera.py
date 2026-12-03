@@ -142,11 +142,12 @@ class SharedJpegPreviewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "oak-preview.jpg"
             path.write_bytes(JPEG)
-            preview = SharedJpegPreview(path, "OAK-D Pro W")
+            preview = SharedJpegPreview(path, "OAK-D Pro W", network_address="192.0.2.10")
             self.assertEqual(preview.jpeg(), JPEG)
             status = preview.status()
             self.assertEqual(status["name"], "OAK-D Pro W")
             self.assertEqual(status["provider"], "shared-jpeg")
+            self.assertEqual(status["network_address"], "192.0.2.10")
             self.assertEqual(status["timestamp_source"], "file_mtime")
             self.assertTrue(status["valid"])
             self.assertEqual(status["sequence"], 1)

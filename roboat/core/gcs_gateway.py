@@ -22,7 +22,7 @@ CONTENT_TYPES = {"application/json", "application/x-ndjson", "text/csv"}
 TILE_ROUTE = re.compile(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png")
 MAX_EXPORT = 32 * 1024 * 1024
 DEFAULT_PORTS = {"http": 80, "https": 443}
-WS_MAGIC ="258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def lab_route(method, target):

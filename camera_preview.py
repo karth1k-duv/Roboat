@@ -175,9 +175,10 @@ class CameraPreview:
 class SharedJpegPreview:
     """Serve a JPEG atomically published by an external camera owner."""
 
-    def __init__(self, path, name):
+    def __init__(self, path, name, *, network_address=None):
         self._path = Path(path)
         self._name = name
+        self._network_address = network_address
         self._lock = threading.Lock()
         self._frame = None
         self._signature = None
@@ -240,4 +241,6 @@ class SharedJpegPreview:
         with self._lock:
             frame = self._frame
             snapshot = self._status.status(frame[1] if frame else None, timestamp_source="file_mtime")
+        if self._network_address is not None:
+            snapshot["network_address"] = self._network_address
         return snapshot

@@ -13,7 +13,7 @@ On the Jetson, use the isolated DepthAI environment. The file has no package imp
 
 From a repository checkout: `python -m roboat.sensors.oak_discovery [--json] [--timeout SECONDS]`.
 
-Copying `oak_discovery.py` to the Jetson is a deployment step for the separate Jetson workflow. This change does not do it.
+The helper is installed beside the preview provider on the Jetson.
 
 | Exit | Meaning |
 | --- | --- |
@@ -49,4 +49,4 @@ Discovery uses broadcasts, so a camera can be listed even when the host has no a
 ## Verification status
 
 - The offline tests in `tests/test_oak_discovery.py` cover deduplication, multiple devices, skipped entries, missing SDK, no devices, SDK errors, the timeout bound, exit codes, and a check that no device is opened.
-- The developers report that `getAllAvailableDevices` returned a hardware response on the Jetson. This tool has not run there yet, and no camera address or device ID has been recorded.
+- DepthAI enumeration found the Roboat OAK before its preview provider started. The provider opened that address and device ID and served verified frames. The standalone helper returned no available device while the provider was running, and the Ground Control OAK preview stayed online.
