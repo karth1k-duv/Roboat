@@ -64,6 +64,32 @@ class GateTest(unittest.TestCase):
         self.assertFalse(state["armed"])
         self.assertEqual(control.serial_target(), (None, (0, 0)))
 
+    def test_manual_drive_moves_the_simulated_boat(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        control.serial_feedback(None, False, (0, 0))
+        lease = control.arm()["lease"]
+        control.serial_feedback(lease, True, (0, 0))
+        start = control.status()["gate"]
+        self.assertEqual(start["phase"], "manual")
+        control.drive({"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 100})
+        for _ in range(10):
+            _, target = control.serial_target()
+            control.serial_feedback(lease, True, target)
+            control.free_drive.last_update -= 0.1  # Ten 0.1 s ticks without sleeping.
+        moved = control.status()["gate"]
+        self.assertGreater(moved["y"], start["y"] + 0.5)
+        self.assertEqual(moved["phase"], "manual")
+        self.assertTrue(control.status()["armed"])
+
+    def test_realtime_has_no_simulated_boat(self):
+        control = Control(100, simulated=False, pilot_password="test-Password")
+        control.serial_feedback(None, False, (0, 0))
+        lease = control.arm()["lease"]
+        control.serial_feedback(lease, True, (0, 0))
+        control.drive({"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 100})
+        control.serial_target()
+        self.assertIsNone(control.status()["gate"])
+
     def test_gate_waits_for_the_first_pilot_update(self):
         control = Control(100, simulated=True, pilot_password="test-Password")
         control.serial_feedback(None, False, (0, 0))

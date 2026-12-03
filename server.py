@@ -82,6 +82,8 @@ class Control:
         self.firmware_armed = False
         self.applied = (0, 0)
         self.gate = None
+        # Manual driving in Simulation moves this boat around the practice buoys.
+        self.free_drive = None
 
     def _disarm(self, reason="Stopped by the pilot."):
         self.lease = None
@@ -126,7 +128,7 @@ class Control:
             "simulated": self.simulated,
             "mode_transition": self.mode_request is not None,
             "actuator": self.actuator.status(),
-            "gate": self.gate.status() if self.gate is not None else None,
+            "gate": (self.gate or self.free_drive).status() if self.gate or self.free_drive else None,
         }
 
     def status(self):
@@ -147,6 +149,7 @@ class Control:
             elif requested != self.simulated:
                 self.serial_lost()
                 self.gate = None
+                self.free_drive = None
                 self.mode_request = requested
                 self.wake_link.set()
                 self.poll_link.set()
@@ -173,6 +176,8 @@ class Control:
             self.deadline = time.monotonic() + BROWSER_TIMEOUT
             self.sequence = 0
             self.gate = GateSimulation() if gate else None
+            if not gate and self.simulated and self.free_drive is None:
+                self.free_drive = GateSimulation.manual()
             return {**self._status(), "lease": self.lease}
 
     def drive(self, body):
@@ -272,6 +277,8 @@ class Control:
                     self.target = mix(
                         forward, turn, self.max_power, self.max_total_pwm, self.budget_amps,
                     )
+            elif self.gate is None and self.free_drive is not None and self.simulated:
+                self.free_drive.coast(time.monotonic(), self.applied)
             return self.lease, self.target
 
     def serial_feedback(self, lease, enabled, outputs):

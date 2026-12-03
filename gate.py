@@ -132,6 +132,21 @@ class GateSimulation:
         )
         return all(abs(angle) < radians(48) for angle in angles)
 
+    @classmethod
+    def manual(cls):
+        """A still-water practice course for manual driving, with no guidance."""
+        trial = cls(current=0.0)
+        trial.navigator.phase = "manual"
+        trial.navigator.message = "Simulated drive. Steer around the practice buoys."
+        return trial
+
+    def coast(self, now, applied):
+        """Advance the pose from reported PWM without commanding anything."""
+        dt = 0 if self.last_update is None else min(0.1, now - self.last_update)
+        self.last_update = now
+        self.pose = advance_pose(self.pose, applied, dt, self.current)
+        self.pair_visible = self._see_pair()
+
     def update(self, now, applied, *, pair_available=True, pose_available=True):
         dt = 0 if self.last_update is None else min(0.1, now - self.last_update)
         self.last_update = now
