@@ -1,0 +1,73 @@
+:root {
+  --background: #101820;
+  --surface: #182630;
+  --surface-raised: #213542;
+  --border: #2b4350;
+  --text: #e9f1f3;
+  --muted: #9cb0b9;
+  --accent: #72d9c4;
+  --stop: #c13b48;
+}
+
+.gcs-shell main { width: min(100% - 36px, 1600px); }
+.gcs-header { display:flex; justify-content:space-between; align-items:center; gap:20px; margin-bottom:12px; }
+.gcs-brand { display:flex; align-items:center; gap:12px; }
+.gcs-brand p,.gcs-kicker { color:var(--accent); font-size:.66rem; font-weight:750; letter-spacing:.15em; }
+.gcs-brand h1 { font-size:1.35rem; letter-spacing:-.02em; margin-top:2px; }
+.gcs-mark { display:grid; place-items:center; width:38px; height:38px; border:1px solid #3f716a; border-radius:11px; color:var(--accent); font-size:1.1rem; font-weight:800; background:#1c3738; }
+.gcs-header-right,.gcs-indicators { display:flex; align-items:center; gap:10px; }
+.gcs-recording { display:inline-flex; align-items:center; gap:7px; border:1px solid var(--border); border-radius:100px; padding:8px 11px; color:var(--muted); font-size:.76rem; letter-spacing:.06em; }
+.gcs-recording::before { content:""; width:7px; height:7px; background:#60727a; border-radius:50%; }
+.gcs-recording[data-recording="true"] { color:#ff9c9c; border-color:#74464b; }
+.gcs-recording[data-recording="true"]::before { background:#ff535f; box-shadow:0 0 10px #ff535f88; }
+.gcs-auth { display:flex; align-items:center; justify-content:space-between; gap:14px; margin-bottom:12px; padding:9px 12px; }
+.gcs-auth form { display:grid; grid-template-columns:auto minmax(160px,280px) auto; align-items:center; gap:8px; margin:0; }
+.gcs-auth form label { grid-column:auto; font-size:.82rem; }
+.gcs-auth .arm { padding:0 13px; }
+.gcs-auth-note { color:var(--muted); font-size:.74rem; }
+.gcs-tabs { display:flex; gap:4px; border-bottom:1px solid var(--border); margin:0 0 12px; }
+.gcs-tabs button { color:var(--muted); background:transparent; border:0; border-bottom:2px solid transparent; border-radius:7px 7px 0 0; padding:11px 17px; font-size:.88rem; }
+.gcs-tabs button:hover { background:#ffffff08; color:var(--text); }
+.gcs-tabs button[aria-selected="true"] { color:var(--accent); border-bottom-color:var(--accent); background:#72d9c40b; }
+.gcs-tabs button:focus-visible { outline-offset:-3px; }
+.gcs-shell #gcs-pilot[hidden],.gcs-shell #gcs-testing[hidden],.gcs-shell #gcs-sensors[hidden],.gcs-shell #gcs-logs[hidden],.gcs-shell #gcs-settings[hidden] { display:none; }
+.gcs-page-heading { display:flex; align-items:end; justify-content:space-between; margin:20px 0 14px; }
+.gcs-page-heading h2 { font-size:1.55rem; margin:4px 0; }
+.gcs-page-heading p:last-child { color:var(--muted); font-size:.88rem; }
+.gcs-module { min-height:220px; padding:18px; }
+.gcs-module > p { color:var(--muted); }
+.gcs-settings-panel h3 { margin:0 0 6px; font-size:1rem; }
+.gcs-settings-panel p { color:var(--muted); font-size:.85rem; }
+.gcs-settings-panel .binding-control { margin-top:12px; }
+#gcs-map { min-width:0; min-height:0; }
+#gcs-pilot-telemetry:empty { display:none; }
+.gcs-shell .dashboard { grid-template-columns:minmax(0,1fr) minmax(330px,390px); }
+.gcs-shell .workspace { grid-template-rows:auto minmax(0,1fr); }
+.gcs-shell .map-view { min-height:0; }
+.gcs-shell #gate-map { min-height:260px; }
+.gcs-shell .stop { min-height:44px; padding:0 16px; font-weight:800; }
+
+@media (min-width:800px) {
+  .gcs-shell main { grid-template-rows:auto auto auto minmax(0,1fr); gap:0; }
+  .gcs-shell #gcs-pilot { min-height:0; }
+  .gcs-shell .dashboard { height:100%; min-height:0; }
+}
+@media (max-width:799px) {
+  .gcs-shell main { width:calc(100% - 24px); height:auto; display:block; }
+  .gcs-header { align-items:flex-start; flex-wrap:wrap; }
+  .gcs-header-right { width:100%; justify-content:space-between; }
+  .gcs-auth { align-items:flex-start; flex-direction:column; }
+  .gcs-auth form { width:100%; grid-template-columns:minmax(0,1fr) auto; }
+  .gcs-auth form label { grid-column:1/-1; }
+  .gcs-auth-note { display:none; }
+  .gcs-tabs { overflow-x:auto; }
+  .gcs-tabs button { flex:1 0 auto; padding-inline:12px; }
+  .gcs-shell .dashboard { grid-template-columns:1fr; }
+  .gcs-shell #gate-map { height:clamp(250px,52svh,500px); }
+}
+@media (max-width:420px) {
+  .gcs-brand h1 { font-size:1.15rem; }
+  .gcs-indicators { gap:5px; }
+  .gcs-recording,.connection { padding:7px 8px; font-size:.7rem; }
+  .gcs-tabs button { padding-inline:9px; font-size:.82rem; }
+}

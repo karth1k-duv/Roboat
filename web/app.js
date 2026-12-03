@@ -75,6 +75,10 @@ function passwordText() {
   return ui.password.value.trim();
 }
 
+function isPilotTab() {
+  return typeof window.gcsIsPilotTab !== "function" || window.gcsIsPilotTab();
+}
+
 function directionsHeld() {
   return new Set([...heldKeys.values(), ...heldPointers.values()]);
 }
@@ -84,6 +88,7 @@ function updateStatus(data) {
   if (data?.simulated !== status?.simulated) liveMap = null;
   status = data;
   recordMotorSample(motorHistory, data);
+  document.dispatchEvent(new CustomEvent("gcs:pilot-status", { detail: data }));
 }
 
 function renderJoystick() {
@@ -136,6 +141,7 @@ function gamepadCanArm() {
 }
 
 function pollGamepad() {
+  if (!isPilotTab()) return;
   currentPad = findGamepad();
   if (currentPad) {
     const { actuator, stop } = bindings.xbox.buttons;
@@ -194,7 +200,7 @@ function pollGamepad() {
 
 function renderArmButtons() {
   const busy = Boolean(session || arming || status?.armed || status?.firmware_armed);
-  const canArm = status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
+  const canArm = isPilotTab() && status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
   ui.arm.disabled = !canArm;
   ui.gateStart.disabled = !canArm || !status?.simulated;
   ui.gamepad.disabled = Boolean(session || arming);
@@ -222,7 +228,7 @@ function renderArmButtons() {
 }
 
 async function pollLiveMap() {
-  if (status?.simulated || !status || ui.mapView.hidden || document.hidden || readingMap) return;
+  if (status?.simulated || !status || !isPilotTab() || ui.mapView.hidden || document.hidden || readingMap) return;
   readingMap = true;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 650);
@@ -262,7 +268,7 @@ function render() {
   renderActuator();
   ui.gate.hidden = !status?.simulated;
   drawMap();
-  ui.stop.disabled = !passwordText();
+  ui.stop.disabled = !(passwordText() || session || arming || actuatorSession || actuatorAction);
   ui.power.disabled = ui.budget.disabled = Boolean(session?.gate);
   if (status) ui.power.max = status.max_power;
   if (status && configuredBudget !== status.max_budget_amps) {
@@ -327,7 +333,7 @@ function clearActuator(message = "") {
 }
 
 async function actuatorRequest(action, position) {
-  if (document.hidden || !document.hasFocus() || actuatorAction) return;
+  if (!isPilotTab() || document.hidden || !document.hasFocus() || actuatorAction) return;
   if (action === "arm" ? ui.actuatorArm.disabled : !actuatorArmed) return;
   const password = actuatorSession?.password || passwordText();
   const controller = new AbortController();
@@ -411,7 +417,7 @@ async function pollStatus() {
 
 async function arm(event, gate = false) {
   event.preventDefault();
-  if ((gate ? ui.gateStart : ui.arm).disabled) return;
+  if (!isPilotTab() || (gate ? ui.gateStart : ui.arm).disabled) return;
   currentPad = findGamepad();
   if (!gamepadCanArm()) return;
   const { buttons } = bindings.xbox;
@@ -533,7 +539,7 @@ function stopPilot(message = "Controls stopped.") {
 }
 
 async function sendDrive(replace = false) {
-  if (!session || document.hidden) return;
+  if (!session || !isPilotTab() || document.hidden) return;
   if (driveController && !replace) return;
   driveController?.abort();
   const controller = new AbortController();
@@ -696,7 +702,6 @@ window.addEventListener("focusin", event => {
 });
 
 window.addEventListener("keydown", event => {
-  if (bindings.captureKey(event)) return;
   if (event.code === "Escape" || (event.code === "Space" &&
       (session || arming || actuatorSession || actuatorAction))) {
     if (event.repeat) return;
@@ -704,6 +709,8 @@ window.addEventListener("keydown", event => {
     stopPilot();
     return;
   }
+  if (!isPilotTab()) return;
+  if (bindings.captureKey(event)) return;
   if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
   if (isEditing(event.target)) return;
   const action = bindings.keyAction(event);
@@ -737,6 +744,11 @@ window.addEventListener("keydown", event => {
   inputChanged();
 });
 window.addEventListener("keyup", event => {
+  if (!isPilotTab()) {
+    clearKeyboardThrust();
+    heldKeys.clear();
+    return;
+  }
   if (thrustKeys.delete(event.code)) {
     event.preventDefault();
     updateKeyboardThrust();
@@ -796,6 +808,13 @@ setupDashboardTabs(id => {
     render();
     pollLiveMap();
   }
+});
+
+document.addEventListener("gcs:tab", event => {
+  if (event.detail?.tab !== "pilot" && (session || arming || actuatorSession || actuatorAction)) {
+    stopPilot("Controls stopped when leaving Pilot.");
+  }
+  render();
 });
 
 function drawMap() {

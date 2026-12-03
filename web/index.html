@@ -3,179 +3,87 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Roboat Pilot</title>
+    <meta name="theme-color" content="#101820">
+    <title>Roboat Ground Control</title>
     <link rel="stylesheet" href="/style.css">
+    <link rel="stylesheet" href="/gcs-shell.css">
     <script src="/app.js" type="module"></script>
+    <script src="/gcs-shell.js" type="module"></script>
+    <script src="/gcs-testing.js" type="module"></script>
+    <script src="/gcs-sensors.js" type="module"></script>
   </head>
-  <body>
+  <body class="gcs-shell">
     <main>
-      <header class="page-header">
-        <h1>Roboat Pilot</h1>
-        <div class="header-actions">
-          <span class="connection" id="connection" role="status" data-online="false">Connecting.</span>
-          <button class="stop" id="stop" type="button" disabled>STOP</button>
+      <header class="gcs-header">
+        <div class="gcs-brand"><span class="gcs-mark" aria-hidden="true">R</span><div><p>ROBOAT · GROUND CONTROL</p><h1>Pilot station</h1></div></div>
+        <div class="gcs-header-right">
+          <div class="gcs-indicators"><span class="connection" id="connection" role="status" data-online="false">Connecting.</span><span class="gcs-recording" id="gcs-recording" role="status" data-recording="false">REC OFF</span></div>
+          <button class="stop" id="stop" type="button" disabled aria-label="Emergency stop">E-STOP</button>
         </div>
       </header>
-      <div class="dashboard">
-        <div class="workspace">
-          <nav class="dashboard-tabs" role="tablist" aria-label="Dashboard views">
-            <button type="button" role="tab" id="tab-map" aria-selected="true" aria-controls="map-view">Map</button>
-            <button type="button" role="tab" id="tab-camera" aria-selected="false" aria-controls="camera-views" tabindex="-1">Cameras</button>
-            <button type="button" role="tab" id="tab-history" aria-selected="false" aria-controls="history-view" tabindex="-1">Telemetry</button>
-            <button type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="settings-view" tabindex="-1">Settings</button>
-          </nav>
-          <section class="panel map-view" id="map-view" role="tabpanel" aria-labelledby="tab-map">
-            <div class="section-header">
-              <h2>Boat-relative map</h2>
-              <div id="gate" hidden><button type="button" class="arm" id="run-gate" disabled>Run gate</button></div>
-            </div>
-            <canvas id="gate-map" role="img" aria-label="Boat-relative map. The bow points up."></canvas>
-            <p id="gate-status" role="status">Waiting for status from the boat.</p>
-            <ul class="map-items" id="map-items" aria-label="Mapped objects" hidden></ul>
-          </section>
-          <section class="panel camera-views" id="camera-views" role="tabpanel" aria-labelledby="tab-camera" hidden>
-            <h2>Bow cameras</h2>
-            <p id="camera-empty">No camera streams configured.</p>
-            <div class="camera-grid"></div>
-          </section>
-          <section class="panel history" id="history-view" role="tabpanel" aria-labelledby="tab-history" hidden>
-            <div class="section-header">
-              <h2 id="history-title">Motor output</h2>
-              <div class="legend" aria-label="Graph legend">
-                <span class="legend-left">Port · left</span>
-                <span class="legend-right">Starboard · right</span>
-              </div>
-            </div>
-            <div class="outputs" aria-label="Motor PWM outputs">
-              <div class="motor">
-                <span>Port · left</span>
-                <output id="left-output">—</output>
-                <small id="left-estimate">Est. — A</small>
-              </div>
-              <div class="motor">
-                <span>Starboard · right</span>
-                <output id="right-output">—</output>
-                <small id="right-estimate">Est. — A</small>
-              </div>
-            </div>
-            <div class="estimated-total">
-              <span>Estimated total</span>
-              <output id="estimated-total">— A</output>
-            </div>
-            <p class="graph-description">PWM duty over the last 60 seconds</p>
-            <div class="graph">
-              <canvas id="motor-history" role="img" aria-label="Motor output graph. PWM duty percentage for both motors over the last 60 seconds."></canvas>
-              <output id="graph-readout" class="graph-readout" hidden></output>
-            </div>
-            <p class="current-note"><strong>Unmeasured estimate</strong> · The budget uses a
-              30 A per-motor full-duty model. Actual current can exceed the estimate,
-              especially at startup or if a propeller stalls.</p>
-          </section>
-          <section class="panel control-bindings" id="settings-view" aria-labelledby="tab-settings" role="tabpanel" hidden>
-            <h2>Control bindings</h2>
-            <p id="binding-lock" hidden>Disarm to edit bindings.</p>
-            <fieldset id="binding-fields" aria-label="Control bindings">
-              <div class="binding-columns">
-                <section aria-labelledby="keyboard-title">
-                  <h3 id="keyboard-title">Keyboard</h3>
-                  <div id="keyboard-bindings"></div>
-                </section>
-                <section aria-labelledby="xbox-title">
-                  <h3 id="xbox-title">Xbox</h3>
-                  <div id="xbox-bindings"></div>
-                </section>
-              </div>
-              <button class="binding-control" id="reset-bindings" type="button">Restore defaults</button>
-            </fieldset>
-            <p id="binding-message" role="status"></p>
-          </section>
-        </div>
-        <aside class="controls" aria-label="Boat controls">
-          <section class="panel setup" aria-labelledby="pilot-title">
-            <h2 id="pilot-title">Pilot</h2>
-            <form id="pilot-form">
-              <label for="password">Pilot password</label>
-              <input id="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="128">
-              <button type="submit" class="arm" id="arm" disabled>Arm controls</button>
-            </form>
-            <div class="pilot-link-mode">
-              <label for="link-mode">Operating mode</label>
-              <select id="link-mode" disabled>
-                <option value="simulation">Simulation</option>
-                <option value="realtime">Real time</option>
-              </select>
-            </div>
-            <p class="notice" id="notice" role="status"></p>
-
-            <div class="power">
-              <div class="power-label">
-                <label for="power">Thrust command</label>
-                <output id="power-reading" for="power">15%</output>
-              </div>
-              <input type="range" id="power" min="0" max="100" value="15" step="1">
-              <p id="power-limit">100% command ceiling per motor</p>
-            </div>
-
-            <div class="power combined">
-              <div class="power-label">
-                <label for="budget-amps">Combined estimated budget</label>
-                <output id="budget-amps-reading" for="budget-amps">60 A</output>
-              </div>
-              <input type="range" id="budget-amps" min="0" max="60" value="60" step="0.5">
-            </div>
-          </section>
-          <section class="panel helm" aria-labelledby="helm-title">
-            <div class="section-header">
-              <h2 id="helm-title">Steering</h2>
-              <span class="mode" id="mode" role="status">Disarmed</span>
-            </div>
-            <div class="steering-controls">
-              <div class="joystick-area">
-                <button class="joystick" id="joystick" type="button" aria-label="Drag joystick to steer. Release to brake." disabled>
-                  <span class="joystick-axis horizontal" aria-hidden="true"></span>
-                  <span class="joystick-axis vertical" aria-hidden="true"></span>
-                  <span class="joystick-ring" aria-hidden="true"></span>
-                  <span class="joystick-knob" id="joystick-knob" aria-hidden="true"></span>
-                </button>
-              </div>
-              <div class="pad">
-                <button class="direction forward" type="button" data-direction="forward" aria-label="Forward" disabled>
-                  <span aria-hidden="true">↑</span>
-                </button>
-                <button class="direction left" type="button" data-direction="left" aria-label="Turn left" disabled>
-                  <span aria-hidden="true">←</span>
-                </button>
-                <button class="direction right" type="button" data-direction="right" aria-label="Turn right" disabled>
-                  <span aria-hidden="true">→</span>
-                </button>
-                <button class="direction reverse" type="button" data-direction="reverse" aria-label="Reverse" disabled>
-                  <span aria-hidden="true">↓</span>
-                </button>
-              </div>
-            </div>
-            <p class="key-guide">
-              <span><kbd>Space</kbd> or <kbd>Esc</kbd> stops</span>
-            </p>
-            <div class="gamepad-settings">
-              <label><input type="checkbox" id="gamepad"> Use Xbox controller</label>
-              <p id="gamepad-status" role="status" hidden></p>
-              <a id="gamepad-https" hidden>Open the HTTPS pilot page for Xbox</a>
-            </div>
-          </section>
-          <section class="panel actuator" id="actuator" aria-labelledby="actuator-title">
-            <div class="section-header">
-              <h2 id="actuator-title">Actuator</h2>
-              <output id="actuator-state" class="mode" aria-live="polite">Disarmed</output>
-            </div>
-            <div class="actuator-controls">
-              <button type="button" class="arm" id="actuator-arm" disabled>Arm actuator</button>
-              <button type="button" class="binding-control" data-actuator-position="A" disabled>Up</button>
-              <button type="button" class="binding-control" data-actuator-position="B" disabled>Down</button>
-            </div>
-            <p id="actuator-status" role="status">Waiting for actuator status.</p>
-          </section>
-        </aside>
+      <div class="gcs-auth panel">
+        <form id="pilot-form">
+          <label for="password">Pilot password</label>
+          <input id="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="128">
+          <button type="submit" class="arm" id="arm" disabled>Arm controls</button>
+        </form>
+        <p class="gcs-auth-note">Credentials are used for this session only.</p>
       </div>
+      <nav class="gcs-tabs" role="tablist" aria-label="Ground control sections">
+        <button type="button" role="tab" id="gcs-tab-pilot" aria-selected="true" aria-controls="gcs-pilot">Pilot</button>
+        <button type="button" role="tab" id="gcs-tab-testing" aria-selected="false" aria-controls="gcs-testing" tabindex="-1">Testing</button>
+        <button type="button" role="tab" id="gcs-tab-sensors" aria-selected="false" aria-controls="gcs-sensors" tabindex="-1">Sensors</button>
+        <button type="button" role="tab" id="gcs-tab-logs" aria-selected="false" aria-controls="gcs-logs" tabindex="-1">Logs</button>
+        <button type="button" role="tab" id="gcs-tab-settings" aria-selected="false" aria-controls="gcs-settings" tabindex="-1">Settings</button>
+      </nav>
+      <section id="gcs-pilot" role="tabpanel" aria-labelledby="gcs-tab-pilot">
+        <div class="dashboard">
+          <div class="workspace">
+            <nav class="dashboard-tabs" role="tablist" aria-label="Pilot views">
+              <button type="button" role="tab" id="tab-map" aria-selected="true" aria-controls="map-view">Map</button>
+              <button type="button" role="tab" id="tab-camera" aria-selected="false" aria-controls="camera-views" tabindex="-1">Cameras</button>
+              <button type="button" role="tab" id="tab-history" aria-selected="false" aria-controls="history-view" tabindex="-1">Telemetry</button>
+              <button type="button" role="tab" id="tab-settings" aria-selected="false" aria-controls="settings-view" tabindex="-1">Settings</button>
+            </nav>
+            <section class="panel map-view" id="map-view" role="tabpanel" aria-labelledby="tab-map">
+              <div class="section-header"><h2>Boat-relative map</h2><div id="gate" hidden><button type="button" class="arm" id="run-gate" disabled>Run gate</button></div></div>
+              <div id="gcs-map"><canvas id="gate-map" role="img" aria-label="Boat-relative map. The bow points up."></canvas></div>
+              <p id="gate-status" role="status">Waiting for status from the boat.</p><ul class="map-items" id="map-items" aria-label="Mapped objects" hidden></ul>
+            </section>
+            <section class="panel camera-views" id="camera-views" role="tabpanel" aria-labelledby="tab-camera" hidden><h2>Bow cameras</h2><p id="camera-empty">No camera streams configured.</p><div class="camera-grid"></div></section>
+            <section class="panel history" id="history-view" role="tabpanel" aria-labelledby="tab-history" hidden>
+              <div class="section-header"><h2 id="history-title">Motor output</h2><div class="legend" aria-label="Graph legend"><span class="legend-left">Port · left</span><span class="legend-right">Starboard · right</span></div></div>
+              <div class="outputs" aria-label="Motor PWM outputs"><div class="motor"><span>Port · left</span><output id="left-output">—</output><small id="left-estimate">Est. — A</small></div><div class="motor"><span>Starboard · right</span><output id="right-output">—</output><small id="right-estimate">Est. — A</small></div></div>
+              <div class="estimated-total"><span>Estimated total</span><output id="estimated-total">— A</output></div><p class="graph-description">PWM duty over the last 60 seconds</p>
+              <div class="graph"><canvas id="motor-history" role="img" aria-label="Motor output graph. PWM duty percentage for both motors over the last 60 seconds."></canvas><output id="graph-readout" class="graph-readout" hidden></output></div>
+              <p class="current-note"><strong>Unmeasured estimate</strong> · The budget uses a 30 A per-motor full-duty model. Actual current can exceed the estimate, especially at startup or if a propeller stalls.</p>
+              <div id="gcs-pilot-telemetry" aria-live="polite"></div>
+            </section>
+            <section class="panel control-bindings" id="settings-view" aria-labelledby="tab-settings" role="tabpanel" hidden>
+              <h2>Control bindings</h2><p id="binding-lock" hidden>Disarm to edit bindings.</p>
+              <fieldset id="binding-fields" aria-label="Control bindings"><div class="binding-columns"><section aria-labelledby="keyboard-title"><h3 id="keyboard-title">Keyboard</h3><div id="keyboard-bindings"></div></section><section aria-labelledby="xbox-title"><h3 id="xbox-title">Xbox</h3><div id="xbox-bindings"></div></section></div><button class="binding-control" id="reset-bindings" type="button">Restore defaults</button></fieldset><p id="binding-message" role="status"></p>
+            </section>
+          </div>
+          <aside class="controls" aria-label="Boat controls">
+            <section class="panel setup" aria-labelledby="pilot-title"><h2 id="pilot-title">Pilot</h2>
+              <div class="pilot-link-mode"><label for="link-mode">Operating mode</label><select id="link-mode" disabled><option value="simulation">Simulation</option><option value="realtime">Real time</option></select></div>
+              <p class="notice" id="notice" role="status"></p>
+              <div class="power"><div class="power-label"><label for="power">Thrust command</label><output id="power-reading" for="power">15%</output></div><input type="range" id="power" min="0" max="100" value="15" step="1"><p id="power-limit">100% command ceiling per motor</p></div>
+              <div class="power combined"><div class="power-label"><label for="budget-amps">Combined estimated budget</label><output id="budget-amps-reading" for="budget-amps">60 A</output></div><input type="range" id="budget-amps" min="0" max="60" value="60" step="0.5"></div>
+            </section>
+            <section class="panel helm" aria-labelledby="helm-title"><div class="section-header"><h2 id="helm-title">Steering</h2><span class="mode" id="mode" role="status">Disarmed</span></div>
+              <div class="steering-controls"><div class="joystick-area"><button class="joystick" id="joystick" type="button" aria-label="Drag joystick to steer. Release to brake." disabled><span class="joystick-axis horizontal" aria-hidden="true"></span><span class="joystick-axis vertical" aria-hidden="true"></span><span class="joystick-ring" aria-hidden="true"></span><span class="joystick-knob" id="joystick-knob" aria-hidden="true"></span></button></div>
+                <div class="pad"><button class="direction forward" type="button" data-direction="forward" aria-label="Forward" disabled><span aria-hidden="true">↑</span></button><button class="direction left" type="button" data-direction="left" aria-label="Turn left" disabled><span aria-hidden="true">←</span></button><button class="direction right" type="button" data-direction="right" aria-label="Turn right" disabled><span aria-hidden="true">→</span></button><button class="direction reverse" type="button" data-direction="reverse" aria-label="Reverse" disabled><span aria-hidden="true">↓</span></button></div></div>
+              <p class="key-guide"><span><kbd>Space</kbd> or <kbd>Esc</kbd> stops</span></p><div class="gamepad-settings"><label><input type="checkbox" id="gamepad"> Use Xbox controller</label><p id="gamepad-status" role="status" hidden></p><a id="gamepad-https" hidden>Open the HTTPS pilot page for Xbox</a></div>
+            </section>
+            <section class="panel actuator" id="actuator" aria-labelledby="actuator-title"><div class="section-header"><h2 id="actuator-title">Actuator</h2><output id="actuator-state" class="mode" aria-live="polite">Disarmed</output></div><div class="actuator-controls"><button type="button" class="arm" id="actuator-arm" disabled>Arm actuator</button><button type="button" class="binding-control" data-actuator-position="A" disabled>Up</button><button type="button" class="binding-control" data-actuator-position="B" disabled>Down</button></div><p id="actuator-status" role="status">Waiting for actuator status.</p></section>
+          </aside>
+        </div>
+      </section>
+      <section id="gcs-testing" role="tabpanel" aria-labelledby="gcs-tab-testing" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">SAFE WORKSPACE</p><h2>Testing</h2><p>Run and review propulsion trials without changing Pilot controls.</p></div></div><div class="panel gcs-module" data-gcs-testing><p>Loading testing tools…</p></div></section>
+      <section id="gcs-sensors" role="tabpanel" aria-labelledby="gcs-tab-sensors" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">ACQUISITION STATUS</p><h2>Sensors</h2><p>Live availability and recent sensor observations.</p></div></div><div class="panel gcs-module" data-gcs-sensors><p>Loading sensor status…</p></div></section>
+      <section id="gcs-logs" role="tabpanel" aria-labelledby="gcs-tab-logs" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">RECORDER</p><h2>Logs</h2><p>Recent activity and recording state.</p></div></div><div class="panel gcs-module"><div id="gcs-log-status" role="status">Waiting for recorder status.</div><div id="gcs-log-content"></div></div></section>
+      <section id="gcs-settings" role="tabpanel" aria-labelledby="gcs-tab-settings" hidden><div class="gcs-page-heading"><div><p class="gcs-kicker">STATION</p><h2>Settings</h2><p>Connection credentials and Pilot configuration.</p></div></div><div class="panel gcs-module gcs-settings-panel"><h3>Control bindings</h3><p>Keyboard and Xbox bindings are managed in the Pilot settings view.</p><button type="button" class="binding-control" id="gcs-open-bindings">Open Pilot control bindings</button><div id="gcs-settings-extra"></div></div></section>
     </main>
   </body>
 </html>
