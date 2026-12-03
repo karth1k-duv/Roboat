@@ -19,6 +19,17 @@ SUSTAINED_WINDOW_S = 3.0
 STOP_SPEED_MPS = 0.2
 STOP_HOLD_S = 1.0
 SERIES_LIMIT = 1200
+GCS_SERIES = {
+    "accuracy": ("gps", ("horizontal_accuracy_m",), 3.0),
+    "latency": ("network", ("latency_ms", "round_trip_ms"), 3.0),
+    "cpu": ("system", ("cpu_percent",), 5.0),
+    "gpu": ("system", ("gpu_percent",), 5.0),
+    "frame_rate": ("camera", ("capture_fps", "frame_rate_hz", "preview_fps"), 3.0),
+    "voltage": ("measurements", ("voltage_v",), 3.0),
+    "current": ("measurements", ("current_a",), 3.0),
+    "rpm": ("measurements", ("rpm",), 3.0),
+    "temperature": ("measurements", ("temperature_c",), 3.0),
+}
 
 
 def number(value):
@@ -187,6 +198,18 @@ def analyze(records):
     stopped_in, stop_distance = stop_result(rows, speed)
     counts = Counter(row.kind for row in rows)
     valid = Counter(row.kind for row in rows if row.valid)
+    series = {"speed": chart(speed, start), "yaw": chart(yaw, start)}
+    for name, (kind, fields, limit) in GCS_SERIES.items():
+        source = next((row.source for row in rows if row.kind == kind and row.valid
+                       and any(number(row.data.get(field)) is not None for field in fields)), None)
+        if source is None:
+            continue
+        samples = []
+        for row in rows:
+            if row.source == source and row.kind == kind:
+                value = next((value for field in fields if (value := number(row.data.get(field))) is not None), None)
+                samples.append(replace(row, data={name: value}))
+        series[name] = chart(segments(samples, kind, name, limit), start)
     return {
         "run_id": rows[0].run_id if rows else None,
         "revision": rows[0].revision if rows else None,
@@ -205,7 +228,7 @@ def analyze(records):
         },
         "electrical_and_rpm": power_report(rows),
         "quality": {kind: {"valid": valid[kind], "total": count} for kind, count in counts.items()},
-        "series": {"speed": chart(speed, start), "yaw": chart(yaw, start)},
+        "series": series,
         "method": {
             "speed": "Receiver ground speed. Sustained speed uses continuous 3 s windows.",
             "acceleration": "Estimated from changes in receiver ground speed.",

@@ -32,8 +32,10 @@ document.querySelector("#gcs-open-bindings").addEventListener("click", () => {
 document.addEventListener("gcs:recorder-status", event => {
   const state = event.detail;
   const active = Boolean(state && (state.recording || state.active || state.status === "recording"));
-  recording.dataset.recording = String(active);
-  recording.textContent = active ? "REC ON" : "REC OFF";
+  if (state) {
+    recording.dataset.recording = String(active);
+    recording.textContent = active ? "REC ON" : "REC OFF";
+  }
   logStatus.textContent = state ? (active ? "Recording is active." : "Recorder is idle.") : "Recorder status unavailable.";
   if (state) document.querySelector("#gcs-log-content").textContent = state.run_id ? `Run · ${state.run_id}` : "";
 });

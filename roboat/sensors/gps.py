@@ -46,12 +46,7 @@ def _unavailable(status, received):
     }
 
 
-def decode_rmc(sentence, received_seconds):
-    """Decode a checksummed RMC sentence, or return None for untrusted or unrelated input.
-
-    Use host receipt time to align observations with the Pilot's clock.
-    Preserve the receiver's UTC separately.
-    """
+def _nmea_fields(sentence):
     try:
         line = sentence.decode("ascii").strip() if isinstance(sentence, bytes) else sentence.strip()
         payload, check = line[1:].split("*")
@@ -65,7 +60,17 @@ def decode_rmc(sentence, received_seconds):
     except (UnicodeError, ValueError):
         return None
 
-    fields = payload.split(",")
+    return payload.split(",")
+
+
+def decode_rmc(sentence, received_seconds):
+    """Decode RMC using host receipt time and preserve receiver UTC separately."""
+    return _decode_rmc_fields(_nmea_fields(sentence), received_seconds)
+
+
+def _decode_rmc_fields(fields, received_seconds):
+    if not fields:
+        return None
     if not re.fullmatch(r"[A-Z]{2}RMC", fields[0]):
         return None
     if len(fields) < 10 or fields[2] not in {"A", "V"}:
@@ -95,6 +100,24 @@ def decode_rmc(sentence, received_seconds):
         "gnss_utc_seconds": epoch, "received_seconds": received_seconds,
         "time_source": "host_receive",
     }
+
+
+def _decode_quality(fields):
+    """Read reported GGA quality or GST position error from a checksummed sentence."""
+    message = fields[0][-3:]
+    try:
+        if message == "GGA":
+            fix, satellites, hdop = int(fields[6]), int(fields[7]), float(fields[8])
+            if fix > 0 and 0 <= satellites <= 99 and 0 <= hdop < 1000:
+                return {"fix_quality": fix, "satellites": satellites, "hdop": hdop}
+        elif message == "GST":
+            latitude_error, longitude_error = float(fields[6]), float(fields[7])
+            if 0 <= latitude_error < 1000 and 0 <= longitude_error < 1000:
+                return {"horizontal_accuracy_m": math.hypot(latitude_error, longitude_error),
+                        "accuracy_source": "nmea_gst_horizontal_rms"}
+    except (IndexError, ValueError):
+        pass
+    return {}
 
 
 def _is_actuator_serial(device):
@@ -138,6 +161,7 @@ def iter_gps(device, baud=38400, shutdown=None):
                 last_rmc = time.monotonic()
                 stale = False
                 partial = b""
+                quality = {}
                 while not done.is_set():
                     chunk = port.read_until(size=MAX_NMEA_BYTES)
                     if done.is_set():
@@ -155,10 +179,18 @@ def iter_gps(device, baud=38400, shutdown=None):
                     if len(partial) > MAX_NMEA_BYTES:
                         partial = b""
                     elif partial.endswith(b"\n"):
-                        sample = decode_rmc(partial, time.time())
+                        fields = _nmea_fields(partial)
+                        if fields and fields[0][-3:] in ("GGA", "GST"):
+                            quality[fields[0][-3:]] = now, _decode_quality(fields)
+                        else:
+                            sample = _decode_rmc_fields(fields, time.time())
                         partial = b""
                     if sample is not None:
                         last_rmc, stale = now, False
+                        if sample[1]:
+                            for stamp, values in quality.values():
+                                if now - stamp < 2:
+                                    sample[2].update(values)
                         yield sample
                     elif not stale and now - last_rmc >= STALE_SECONDS:
                         stale = True

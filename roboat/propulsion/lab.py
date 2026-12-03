@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from roboat.propulsion.acquisition import acquire_adapter, poll_motor, run_simulation
 from roboat.propulsion.recording import REPLAY_LIMIT, TrialConflict, TrialRecorder, records_csv
+from roboat.telemetry.gcs_sources import poll_auxiliary
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -198,6 +199,7 @@ def start_sources(recorder, args, shutdown):
     if args.simulate:
         worker(run_simulation)
         return
+    worker(poll_auxiliary, args.pilot_port, pilot=not args.no_pilot)
     if not args.no_pilot:
         worker(poll_motor, args.pilot_port)
     if args.gps_port:

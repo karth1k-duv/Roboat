@@ -1,0 +1,16 @@
+.gcs-data-list,.gcs-sensor-card dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:10px;margin:10px 0 0}
+.gcs-data-list>div,.gcs-sensor-card dl>div{min-width:0;overflow-wrap:anywhere}
+.gcs-data-list dt,.gcs-sensor-card dt{color:var(--muted);font-size:.76rem}
+.gcs-data-list dd,.gcs-sensor-card dd{margin:3px 0 0;font-size:.92rem}
+.gcs-sensor-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:14px}
+.gcs-sensor-card{padding:14px;border:1px solid var(--border);border-radius:8px}
+.gcs-sensor-card h3{margin:0;font-size:1rem}
+.gcs-sensor-state{margin:5px 0;color:var(--accent);font-size:.78rem}
+.gcs-preferences,.gcs-map-options{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;align-items:center}
+.gcs-preferences label{display:grid;gap:5px;font-size:.83rem}
+.gcs-map-options button{border:1px solid var(--border);padding:6px 10px;border-radius:5px;background:var(--surface);color:var(--text)}
+.gcs-map-options button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+[data-track]{display:block;width:100%;height:clamp(280px,45vh,520px);border-radius:6px}
+[data-map-message]{margin-top:7px;color:var(--muted);font-size:.8rem}
+#gcs-arming{font-size:.76rem;color:var(--muted);white-space:nowrap}
+#gcs-arming[data-armed=true]{color:#ffb396;font-weight:700}

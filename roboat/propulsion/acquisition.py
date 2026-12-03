@@ -122,7 +122,8 @@ def simulation_samples(test_type, configuration, tick):
         yaw = min(elapsed * 11.0, 17.0)
         speed *= 0.45
     return {
-        "gps": {"ground_speed_mps": speed, "fix": True, "provenance": "simulated"},
+        "gps": {"ground_speed_mps": speed, "fix": True, "provenance": "simulated",
+                "latitude_deg": min(elapsed, 180) * 0.000012, "longitude_deg": 0.0},
         "imu": {"yaw_rate_dps": yaw, "acceleration_mps2": [acceleration, 0.0, 0.0],
                 "frame": "body_forward_left_up", "provenance": "simulated"},
         "motor": {**dict(zip(OUTPUT_FIELDS, (left, right, left, right))),
@@ -142,6 +143,7 @@ def experiment_samples(category, test_type, tick):
     pwm = 0 if stopped or not tick else 60
     return {
         "gps": {"fix": True, "satellites": 12, "ground_speed_mps": abs(0.05 * wave),
+                "latitude_deg": wave * 0.00001, "longitude_deg": 0.0,
                 "horizontal_accuracy_m": 1.2 + 0.2 * wave, "provenance": "simulated"},
         "imu": {"yaw_rate_dps": 0.4 * wave, "acceleration_mps2": [0.02 * wave, 0.0, 9.81],
                 "frame": "body_forward_left_up", "provenance": "simulated"},

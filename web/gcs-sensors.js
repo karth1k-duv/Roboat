@@ -1,0 +1,307 @@
+import { gcsRequest } from "/gcs-client.js";
+
+const $ = selector => document.querySelector(selector);
+const cells = $("#gcs-pilot-telemetry");
+const sensors = $("[data-gcs-sensors]");
+const settings = $("#gcs-settings-extra");
+const map = $("#gcs-map");
+const originalMap = $("#gate-map");
+const unitKey = "roboat.gcs.speed-units";
+const cameraKey = "roboat.gcs.camera";
+const available = (value, suffix = "", places = 1) =>
+  Number.isFinite(value) ? value.toFixed(places) + suffix : "Unavailable";
+const list = (parent, entries) => {
+  parent.replaceChildren();
+  for (const [term, value] of entries) {
+    const pair = document.createElement("div");
+    const title = document.createElement("dt");
+    const detail = document.createElement("dd");
+    title.textContent = term;
+    detail.textContent = value;
+    pair.append(title, detail);
+    parent.append(pair);
+  }
+};
+
+let overview = {};
+let cameras = [];
+let status = {};
+let latency = null;
+let needsPassword = true;
+let looking = false;
+let activeTab = "pilot";
+let zoom = 17;
+const tiles = new Map();
+
+map.insertAdjacentHTML("afterbegin", '<div class="gcs-map-options"><button type="button" data-layer="local" aria-pressed="true">Local Sensor View</button><button type="button" data-layer="gps" aria-pressed="false">GPS map</button></div>');
+map.insertAdjacentHTML("beforeend", '<div data-geo hidden><div class="gcs-map-options"><label>Map zoom <input type="range" data-zoom min="12" max="22" value="17"></label></div><canvas data-track role="img" aria-label="GPS position history and horizontal uncertainty"></canvas><p data-map-message role="status"></p></div>');
+const geo = $("[data-geo]");
+const canvas = $("[data-track]");
+for (const button of map.querySelectorAll("[data-layer]")) {
+  button.addEventListener("click", () => {
+    const geographic = button.dataset.layer === "gps";
+    originalMap.hidden = geographic;
+    geo.hidden = !geographic;
+    for (const mode of map.querySelectorAll("[data-layer]")) mode.setAttribute("aria-pressed", String(mode === button));
+    if (geographic) draw();
+    else window.dispatchEvent(new Event("resize"));
+  });
+}
+$("[data-zoom]").addEventListener("input", event => {
+  zoom = Number(event.target.value);
+  draw();
+});
+new ResizeObserver(draw).observe(canvas);
+
+cells.innerHTML = '<h3>Navigation and system</h3><dl class="gcs-data-list" data-pilot-readings></dl>';
+sensors.innerHTML = '<div class="gcs-sensor-grid" data-sensor-cards></div>';
+settings.innerHTML = '<div class="gcs-preferences"><label>Speed units <select id="gcs-speed-unit"><option value="mph">mph</option><option value="metric">m/s</option></select></label><label>Preferred preview <select id="gcs-camera-preference"><option value="">All configured cameras</option></select></label></div><dl class="gcs-data-list" data-station-details></dl>';
+const cameraSelect = $("#gcs-camera-preference");
+const speedSelect = $("#gcs-speed-unit");
+
+function preference(key, value) {
+  try {
+    if (value !== undefined) localStorage.setItem(key, value);
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+speedSelect.value = preference(unitKey) === "metric" ? "metric" : "mph";
+speedSelect.addEventListener("change", () => { preference(unitKey, speedSelect.value); render(); });
+cameraSelect.addEventListener("change", () => { preference(cameraKey, cameraSelect.value); selectPreview(); });
+function selectPreview() {
+  const wanted = cameraSelect.value;
+  for (const card of document.querySelectorAll(".camera-grid figure")) {
+    card.hidden = Boolean(wanted && card.dataset.cameraUrl !== wanted);
+  }
+}
+new MutationObserver(() => { labelPreviews(); selectPreview(); })
+  .observe($(".camera-grid"), { childList: true });
+
+function labelPreviews() {
+  for (const figure of document.querySelectorAll(".camera-grid figure")) {
+    const record = cameras.find(camera => camera.url === figure.dataset.cameraUrl);
+    if (!record) continue;
+    const image = figure.querySelector("img");
+    const label = figure.querySelector("figcaption");
+    figure.dataset.cameraName = record.name;
+    if (image && record.online) image.alt = record.name;
+    if (label && !label.textContent.startsWith(record.name)) {
+      label.textContent = record.name + (record.online ? "" : " · No signal");
+    }
+  }
+}
+
+function card(parent, name, details, state) {
+  const article = document.createElement("article");
+  article.className = "gcs-sensor-card";
+  const heading = document.createElement("h3");
+  heading.textContent = name;
+  const badge = document.createElement("p");
+  badge.className = "gcs-sensor-state";
+  badge.textContent = state;
+  const data = document.createElement("dl");
+  list(data, details);
+  article.append(heading, badge, data);
+  parent.append(article);
+}
+
+const latest = kind => overview.lab?.latest?.[kind];
+const dataOf = record => record?.valid === true ? record.data || {} : {};
+const inventoryMap = {
+  gps: ["u-blox NEO-M9N", "GNSS via USB"],
+  imu: ["Inertial measurements", "ZED IMU adapter"],
+  motor: ["Arduino Uno", "Pilot controller feedback"],
+  measurements: ["Electrical and motor instruments", "Measured voltage, current, RPM and temperature"],
+};
+function render() {
+  const gps = dataOf(latest("gps")), imu = dataOf(latest("imu"));
+  const power = dataOf(latest("measurements")), system = dataOf(latest("system"));
+  const speed = speedSelect.value === "metric" ? available(gps.ground_speed_mps, " m/s", 2)
+    : available(Number.isFinite(gps.ground_speed_mps) ? gps.ground_speed_mps * 2.236936 : null, " mph", 2);
+  const simulated = overview.lab?.simulated === true;
+  const heading = available(gps.course_over_ground_deg, "°");
+  list($("[data-pilot-readings]"), [
+    ["Ground speed", speed], ["GPS fix", gps.fix ? (simulated ? "Simulated fix" : gps.fix_quality ? "Valid · quality " + gps.fix_quality : "Valid GNSS fix") : "Unavailable"],
+    ["Course over ground", heading], ["GPS accuracy", available(gps.horizontal_accuracy_m, " m")],
+    ["IMU yaw rate", available(imu.yaw_rate_dps, "°/s")], ["Battery voltage", available(power.voltage_v, " V", 2)],
+    ["CPU activity", available(system.cpu_percent, "%", 0)], ["GPU activity", available(system.gpu_percent, "%", 0)],
+    ["Browser round trip", available(latency, " ms", 0)], ["Data source", simulated ? "Simulation" : needsPassword ? "Enter Pilot password" : "Live observations"],
+  ]);
+  if (activeTab === "sensors") {
+    const container = $("[data-sensor-cards]");
+    container.replaceChildren();
+    for (const camera of cameras) {
+      card(container, camera.name, [
+        ["Stream", camera.stream || "JPEG preview"], ["Capture rate", available(camera.capture_fps, " fps")],
+        ["Preview rate", available(camera.preview_fps, " fps")], ["Last frame age", available(camera.age_seconds, " s")],
+        ["Dropped frames", available(camera.dropped_frames, "", 0)], ["Capture errors", available(camera.errors, "", 0)],
+        ["Calibration", "Unverified"],
+      ], camera.online ? "Available" : "Unavailable");
+    }
+    if (!cameras.some(camera => camera.name === "OAK-D Pro W")) card(container, "OAK-D Pro W", [["Stream", "PoE camera provider"], ["Configuration", "Shared preview not configured"]], "Unavailable");
+    if (!cameras.some(camera => camera.name.startsWith("ZED"))) card(container, "ZED 2i cameras", [["Stream", "Shared preview"], ["Configuration", "No ZED preview configured for this session"]], "Unavailable");
+    for (const [kind, [title, meaning]] of Object.entries(inventoryMap)) {
+      const record = latest(kind);
+      const data = dataOf(record);
+      const timestamp = record?.capture_seconds;
+      card(container, title, [
+        ["Stream", meaning], ["Source", record?.source || "Unavailable"], ["Sample rate", available(record?.rate_hz, " Hz")],
+        ["Timestamp", Number.isFinite(timestamp) ? new Date(timestamp * 1000).toLocaleTimeString() : "Unavailable"],
+        ["Data age", available(record?.age_seconds, " s")], ["Status", data.status || record?.data?.reason || "Unavailable"],
+        ["Error count", available(record?.error_count, "", 0)], ["Recording", overview.lab?.active?.sources?.includes(kind) ? "Selected" : "Idle or unselected"],
+      ], record?.valid ? (data.provenance === "simulated" ? "Simulated" : "Valid") : "Unavailable");
+    }
+    card(container, "FLIR thermal", [["Interface", "Pending validation"]], "Unavailable");
+    card(container, "Simrad radar", [["Interface", "Pending validation"]], "Unavailable");
+  }
+  if (activeTab === "settings") {
+    const motors = overview.lab?.motors?.map(item => item.id).join(", ");
+    list($("[data-station-details]"), [
+      ["Pilot endpoint", location.host], ["Operating mode", status.simulated ? "Simulation" : status.online ? "Real time" : "Unknown"],
+      ["Motor identities", motors || "Unavailable"], ["Offline map tiles", overview.offline_tiles ? "Configured" : "Unavailable"],
+      ["Experiment archive", "Jetson recorder · run ID and checksum manifest"],
+      ["Control binding scope", "Keyboard and Xbox settings are stored in this browser"],
+    ]);
+  }
+  if (!geo.hidden) draw();
+}
+
+function mercator(lat, lon, z) {
+  const radians = Math.max(-85.0511, Math.min(85.0511, lat)) * Math.PI / 180;
+  const n = 256 * 2 ** z;
+  return [(lon + 180) / 360 * n, (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * n];
+}
+
+function tile(z, x, y) {
+  const n = 2 ** z;
+  if (y < 0 || y >= n) return null;
+  const path = "/tiles/" + z + "/" + ((x % n + n) % n) + "/" + y + ".png";
+  if (!tiles.has(path)) {
+    if (tiles.size >= 32) tiles.delete(tiles.keys().next().value);
+    const img = new Image();
+    img.onload = draw;
+    img.src = path;
+    tiles.set(path, img);
+  }
+  return tiles.get(path);
+}
+
+function draw() {
+  if (geo.hidden || canvas.clientWidth < 100) return;
+  const width = canvas.clientWidth || 500;
+  const height = canvas.clientHeight || 300;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.scale(ratio, ratio);
+  ctx.fillStyle = "#152a34";
+  ctx.fillRect(0, 0, width, height);
+  const gps = dataOf(latest("gps"));
+  const track = overview.track || [];
+  const last = track.at(-1);
+  const note = $("[data-map-message]");
+  if (!last) {
+    note.textContent = needsPassword ? "Enter the Pilot password for the GPS map." : "Waiting for a position fix.";
+    return;
+  }
+  const [x, y] = mercator(last.lat, last.lon, zoom);
+  const left = x - width / 2, top = y - height / 2;
+  if (overview.offline_tiles) {
+    for (let tx = Math.floor(left / 256); tx <= Math.floor((left + width) / 256); tx++) {
+      for (let ty = Math.floor(top / 256); ty <= Math.floor((top + height) / 256); ty++) {
+        const img = tile(zoom, tx, ty);
+        if (img?.complete && img.naturalWidth) ctx.drawImage(img, tx * 256 - left, ty * 256 - top, 256, 256);
+      }
+    }
+  }
+  const canvasPoint = ({ lat, lon }) => {
+    const [px, py] = mercator(lat, lon, zoom);
+    const world = 256 * 2 ** zoom;
+    const dx = ((px - x + world * 1.5) % world) - world / 2;
+    return [width / 2 + dx, py - top];
+  };
+  ctx.beginPath();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#72d9c4";
+  track.forEach((point, index) => {
+    const [px, py] = canvasPoint(point);
+    index ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+  });
+  ctx.stroke();
+  if (Number.isFinite(gps.horizontal_accuracy_m) && gps.horizontal_accuracy_m >= 0) {
+    const metersPerPixel = 40075016.7 * Math.cos(last.lat * Math.PI / 180) / (256 * 2 ** zoom);
+    const radius = Math.min(height * 2, gps.horizontal_accuracy_m / Math.max(.001, metersPerPixel));
+    ctx.beginPath();
+    ctx.fillStyle = "#72d9c440";
+    ctx.arc(width / 2, height / 2, radius, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  ctx.beginPath();
+  ctx.fillStyle = gps.fix ? "#b5ffec" : "#91a8ae";
+  ctx.arc(width / 2, height / 2, 5, 0, 2 * Math.PI);
+  ctx.fill();
+  note.textContent = [
+    last.simulated ? "Simulated" : gps.fix ? "GPS fix" : "Last known position",
+    last.lat.toFixed(6) + ", " + last.lon.toFixed(6),
+    overview.offline_tiles ? "Offline tiles" : "Track only",
+    Number.isFinite(gps.horizontal_accuracy_m) ? available(gps.horizontal_accuracy_m, " m") + " accuracy" : "Accuracy unavailable",
+  ].join(" · ");
+}
+
+async function poll() {
+  if (looking || document.hidden) return;
+  looking = true;
+  try {
+    const key = $("#password").value;
+    const begin = performance.now();
+    await gcsRequest("/health");
+    latency = performance.now() - begin;
+    const results = await Promise.allSettled([
+      key ? gcsRequest("/overview") : Promise.reject(),
+      gcsRequest("/cameras"),
+    ]);
+    if ($("#password").value !== key) return;
+    needsPassword = !key || results[0].reason?.status === 401;
+    overview = results[0].value || {};
+    cameras = results[1].value?.cameras || [];
+    const options = cameras.map(camera => [camera.name, camera.url]);
+    const signature = JSON.stringify(options);
+    if (cameraSelect.dataset.signature !== signature) {
+      cameraSelect.dataset.signature = signature;
+      cameraSelect.replaceChildren(new Option("All configured cameras", ""), ...options.map(([name, url]) => new Option(name, url)));
+      const selected = preference(cameraKey);
+      if (options.some(([, url]) => url === selected)) cameraSelect.value = selected;
+    }
+    labelPreviews();
+    selectPreview();
+  } catch {
+    latency = null;
+    overview = {};
+    cameras = [];
+  } finally {
+    looking = false;
+    render();
+  }
+}
+
+document.addEventListener("gcs:tab", event => { activeTab = event.detail.tab; render(); void poll(); });
+document.addEventListener("gcs:pilot-status", event => {
+  status = event.detail;
+  const arming = $("#gcs-arming");
+  const actuatorArmed = status.actuator?.armed;
+  arming.textContent = status.armed || status.firmware_armed ? "Drive armed" : actuatorArmed ? "Actuator armed" : "Disarmed";
+  arming.dataset.armed = String(Boolean(status.armed || status.firmware_armed || actuatorArmed));
+});
+document.addEventListener("gcs:stream", event => {
+  const badge = $("#gcs-recording");
+  const { recording, recorder_online: online } = event.detail;
+  badge.textContent = !online ? "REC —" : recording ? "REC ON" : "REC OFF";
+  badge.dataset.recording = String(Boolean(recording));
+});
+$("#password").addEventListener("change", () => { overview = {}; void poll(); });
+setInterval(poll, 1500);
+void poll();

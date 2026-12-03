@@ -136,12 +136,13 @@ export function setupCameraPreviews(paths = []) {
   document.querySelector("#camera-empty").hidden = true;
   paths.forEach((path, index) => {
     const figure = document.createElement("figure");
+    figure.dataset.cameraUrl = path;
     const caption = document.createElement("figcaption");
     const image = document.createElement("img");
-    const label = `Bow camera ${index + 1}`;
-    image.alt = label;
+    const label = () => figure.dataset.cameraName || `Bow camera ${index + 1}`;
+    image.alt = label();
     image.hidden = true;
-    caption.textContent = `${label} · Waiting for frames`;
+    caption.textContent = `${label()} · Waiting for frames`;
     figure.append(image, caption);
     grid.append(figure);
 
@@ -149,20 +150,21 @@ export function setupCameraPreviews(paths = []) {
     let receivedAt = 0;
     function noSignal() {
       image.hidden = true;
-      caption.textContent = `${label} · No signal`;
+      caption.textContent = `${label()} · No signal`;
     }
     image.addEventListener("load", () => {
       requestedAt = 0;
       receivedAt = Date.now();
       image.hidden = false;
-      caption.textContent = label;
+      image.alt = label();
+      caption.textContent = label();
     });
     image.addEventListener("error", () => {
       requestedAt = 0;
       noSignal();
     });
     function refresh() {
-      if (panel.hidden || document.hidden) return;
+      if (panel.closest("[hidden]") || figure.hidden || document.hidden) return;
       const now = Date.now();
       if (receivedAt && now - receivedAt > 2000) noSignal();
       if (requestedAt && now - requestedAt < 1500) return;

@@ -17,6 +17,7 @@ from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import CameraPreview
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MOTOR_MODEL_AMPS, mix
+from roboat.core.gcs_gateway import GcsGateway, lab_route
 from roboat.core.map_snapshot import read_map_snapshot
 
 
@@ -30,6 +31,13 @@ PAGES = {
     "/mobile/": ("mobile.html", "text/html"),
     "/mobile.js": ("mobile.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
+    "/gcs-shell.css": ("gcs-shell.css", "text/css"),
+    "/gcs-testing.css": ("gcs-testing.css", "text/css"),
+    "/gcs-sensors.css": ("gcs-sensors.css", "text/css"),
+    "/gcs-shell.js": ("gcs-shell.js", "text/javascript"),
+    "/gcs-client.js": ("gcs-client.js", "text/javascript"),
+    "/gcs-testing.js": ("gcs-testing.js", "text/javascript"),
+    "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
 }
 BROWSER_TIMEOUT = 0.35
 SERIAL_PERIOD = 0.05
@@ -50,13 +58,14 @@ class Rejected(Exception):
 class Control:
     def __init__(
         self, max_power, simulated, max_total_pwm=None, budget_amps=MAX_BUDGET_AMPS,
-        *, pilot_password,
+        *, pilot_password, simulation_only=False,
     ):
         self.max_power = max_power
         self.max_total_pwm = 2 * max_power if max_total_pwm is None else max_total_pwm
         self.max_budget_amps = budget_amps
         self.budget_amps = budget_amps
         self.simulated = simulated
+        self.simulation_only = simulation_only
         self.actuator = ActuatorInterlock()
         self.pilot_password = pilot_password
         self.lock = threading.RLock()
@@ -127,6 +136,8 @@ class Control:
     def change_mode(self, mode):
         if mode not in ("simulation", "realtime"):
             raise Rejected(400, "Choose Simulation or Real time.")
+        if self.simulation_only and mode == "realtime":
+            raise Rejected(409, "This preview is Simulation only.")
         requested = mode == "simulation"
         with self.lock:
             if self.mode_request is not None:
@@ -441,7 +452,7 @@ class PilotHandler(BaseHTTPRequestHandler):
             data = json.dumps(data).encode("utf-8")
         try:
             self.send_response(status)
-            self.send_header("Content-Type", content_type if content_type == "image/jpeg"
+            self.send_header("Content-Type", content_type if content_type.startswith("image/")
                              else f"{content_type}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -457,6 +468,9 @@ class PilotHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path.startswith(("/api/gcs/", "/tiles/")):
+            self.gcs_get()
+            return
         preview = self.server.camera_previews.get(self.path.partition("?")[0])
         if self.path == "/api/status":
             status = self.server.control.status()
@@ -481,6 +495,9 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "Page not found."})
 
     def do_POST(self):
+        if self.path.startswith("/api/gcs/"):
+            self.gcs_lab("POST")
+            return
         control = self.server.control
         actuator_routes = {
             "/api/actuator/arm": "arm",
@@ -522,14 +539,72 @@ class PilotHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError, OSError) as error:
             raise Rejected(400, "Invalid command body.") from error
 
+    def gcs_authorized(self):
+        password = self.headers.get("X-Pilot-Password", "")
+        if password.isascii() and secrets.compare_digest(password, self.server.control.pilot_password):
+            return True
+        self.reply(401, {"error": "Enter the Pilot password to access recordings and GPS."})
+        return False
+
+    def gcs_get(self):
+        gateway = getattr(self.server, "gcs", None)
+        if gateway is None:
+            self.reply(503, {"error": "Ground Control services are unavailable."})
+        elif self.path == "/api/gcs/health":
+            self.reply(200, gateway.health())
+        elif self.path == "/api/gcs/stream":
+            gateway.stream(self)
+        elif self.path == "/api/gcs/cameras":
+            self.reply(200, {"cameras": [
+                {"url": url, **preview.status()} for url, preview in self.server.camera_previews.items()
+            ]})
+        elif self.path == "/api/gcs/overview":
+            if self.gcs_authorized():
+                self.reply(200, gateway.overview())
+        elif self.path.startswith("/tiles/"):
+            data = gateway.tile(self.path)
+            if data is None:
+                self.reply(404, {"error": "Offline tile is unavailable."})
+            else:
+                self.reply(200, data, "image/png")
+        else:
+            self.gcs_lab("GET")
+
+    def gcs_lab(self, method):
+        gateway = getattr(self.server, "gcs", None)
+        route = lab_route(method, self.path)
+        if route is None:
+            self.reply(404, {"error": "Unknown experiment route."})
+            return
+        if gateway is None:
+            self.reply(503, {"error": "Experiment recorder is unavailable."})
+            return
+        if not self.gcs_authorized():
+            return
+        data = None
+        if method == "POST":
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 4096 or self.headers.get_content_type() != "application/json":
+                    raise ValueError
+                data = self.rfile.read(size)
+                if len(data) != size:
+                    raise ValueError
+            except (OSError, ValueError):
+                self.reply(400, {"error": "Send a JSON request of at most 4096 bytes."})
+                return
+        code, payload, content_type = gateway.request(method, route, data)
+        self.reply(code, payload, content_type)
+
 
 class PilotServer(ThreadingHTTPServer):
-    def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None):
+    def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None):
         self.control = control
         self.camera_previews = camera_previews
         self.tls = tls
         self.https_port = https_port
         self.map_path = map_path
+        self.gcs = gcs
         super().__init__(address, PilotHandler)
 
     def process_request_thread(self, request, client_address):
@@ -578,6 +653,10 @@ def main():
     parser.add_argument("--hotspot-bind", default=os.environ.get("ROBOAT_HOTSPOT_BIND"),
                         metavar="IP", help="also listen on this specific private hotspot address")
     parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--gcs-lab-port", type=int, default=8084, help="independent loopback experiment recorder port")
+    parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
+    parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
+    parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
                         help="PEM containing the HTTPS certificate and private key")
     parser.add_argument("--hotspot-https-port", type=int, default=8443)
@@ -607,6 +686,10 @@ def main():
         parser.error("--budget-amps must be between 0 and 60")
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
+    if not 1 <= args.gcs_lab_port <= 65535 or args.gcs_lab_port == args.port:
+        parser.error("choose a separate valid loopback recorder port")
+    if args.simulation_only and (not args.simulate or args.live_port or args.camera or args.oak_preview):
+        parser.error("--simulation-only needs --simulate and cannot configure hardware sources")
     if args.hotspot_bind:
         try:
             hotspot = IPv4Address(args.hotspot_bind)
@@ -664,14 +747,19 @@ def main():
 
     control = Control(
         args.max_power, args.simulate, args.max_total_pwm, args.budget_amps,
-        pilot_password=pilot_password,
+        pilot_password=pilot_password, simulation_only=args.simulation_only,
     )
     done = threading.Event()
     camera_previews = {
-        f"/api/camera/{index}.jpg": CameraPreview(cv2, device, done)
+        f"/api/camera/{index}.jpg": CameraPreview(cv2, device, done, name=f"ZED {index}")
         for index, device in enumerate(args.camera, start=1)
     }
-    with PilotServer((args.bind, args.port), control, camera_previews, map_path=args.map_observations) as server:
+    if args.oak_preview is not None:
+        from camera_preview import SharedJpegPreview
+        camera_previews["/api/camera/oak.jpg"] = SharedJpegPreview(args.oak_preview, "OAK-D Pro W")
+    gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles)
+    threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
+    with PilotServer((args.bind, args.port), control, camera_previews, map_path=args.map_observations, gcs=gateway) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
         if (args.hotspot_bind and not args.hotspot_https_only
@@ -679,14 +767,15 @@ def main():
             threading.Thread(
                 target=serve_hotspot,
                 args=((args.hotspot_bind, args.port), control, camera_previews, done),
-                kwargs={"https_port": args.hotspot_https_port if tls else None, "map_path": args.map_observations},
+                kwargs={"https_port": args.hotspot_https_port if tls else None, "map_path": args.map_observations,
+                        "gcs": gateway},
                 daemon=True,
             ).start()
         if tls is not None:
             threading.Thread(
                 target=serve_hotspot,
                 args=((args.hotspot_bind, args.hotspot_https_port), control, camera_previews, done),
-                kwargs={"tls": tls, "map_path": args.map_observations},
+                kwargs={"tls": tls, "map_path": args.map_observations, "gcs": gateway},
                 daemon=True,
             ).start()
         worker = threading.Thread(
