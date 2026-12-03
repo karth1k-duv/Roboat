@@ -13,6 +13,7 @@ import time
 READ_TIMEOUT_SECONDS = 0.25
 MAX_NMEA_BYTES = 256
 STALE_SECONDS = 3.0
+QUALITY_MAX_AGE_SECONDS = 2.0
 KNOTS_TO_MPS = 1852 / 3600
 _REAL_FIX_MODES = {"", "A", "D", "F", "P", "R"}
 _NON_GNSS_MODES = {"E", "M", "N", "S"}
@@ -103,13 +104,27 @@ def _decode_rmc_fields(fields, received_seconds):
 
 
 def _decode_quality(fields):
-    """Read reported GGA quality or GST position error from a checksummed sentence."""
+    """Read reported GGA quality or GST position error from a checksummed sentence.
+
+    GGA keeps fix quality 0 and the receiver's used-satellite count so a no-fix
+    sample can explain itself. Each value is kept only when the receiver reported it.
+    """
     message = fields[0][-3:]
     try:
         if message == "GGA":
-            fix, satellites, hdop = int(fields[6]), int(fields[7]), float(fields[8])
-            if fix > 0 and 0 <= satellites <= 99 and 0 <= hdop < 1000:
-                return {"fix_quality": fix, "satellites": satellites, "hdop": hdop}
+            fix = int(fields[6])
+            if not 0 <= fix <= 8:
+                return {}
+            values = {"fix_quality": fix}
+            if fields[7]:
+                satellites = int(fields[7])
+                if 0 <= satellites <= 99:
+                    values["satellites"] = satellites
+            if fields[8]:
+                hdop = float(fields[8])
+                if 0 <= hdop < 1000:
+                    values["hdop"] = hdop
+            return values
         elif message == "GST":
             latitude_error, longitude_error = float(fields[6]), float(fields[7])
             if 0 <= latitude_error < 1000 and 0 <= longitude_error < 1000:
@@ -118,6 +133,52 @@ def _decode_quality(fields):
     except (IndexError, ValueError):
         pass
     return {}
+
+
+def _decode_gsv(fields):
+    """Return (talker, signal_id, satellites_in_view) from a checksummed GSV sentence."""
+    try:
+        total, number, in_view = int(fields[1]), int(fields[2]), int(fields[3])
+    except (IndexError, ValueError):
+        return None
+    if not 1 <= number <= total <= 9 or not 0 <= in_view <= 99:
+        return None
+    # NMEA 4.10 appends a signal ID after the satellite blocks. The same satellite
+    # appears once per signal, so counts are never summed across signal IDs.
+    signal = fields[-1] if (len(fields) - 4) % 4 == 1 else ""
+    return fields[0][:2], signal, in_view
+
+
+def _satellites_in_view(views, now):
+    """Count satellites in view per constellation without double counting talkers."""
+    talkers = {}
+    for (talker, _), (stamp, count) in views.items():
+        if now - stamp < QUALITY_MAX_AGE_SECONDS:
+            talkers[talker] = max(count, talkers.get(talker, 0))
+    if not talkers:
+        return {}
+    # A combined GN report repeats satellites already listed by constellation talkers.
+    constellations = {talker: count for talker, count in talkers.items() if talker != "GN"}
+    chosen = constellations or talkers
+    return {"satellites_in_view": sum(chosen.values()),
+            "satellites_in_view_by_talker": dict(sorted(chosen.items()))}
+
+
+def _enrich(sample, quality, views, now):
+    """Attach fresh receiver-reported quality without adding position or accuracy."""
+    _, valid, data = sample
+    fresh = {kind: values for kind, (stamp, values) in quality.items()
+             if now - stamp < QUALITY_MAX_AGE_SECONDS}
+    gga = fresh.get("GGA", {})
+    if valid:
+        if gga.get("fix_quality", 0) > 0 and "satellites" in gga and "hdop" in gga:
+            data.update(gga)
+        data.update(fresh.get("GST", {}))
+    elif data["status"] == "no_fix":
+        data.update({key: gga[key] for key in ("fix_quality", "satellites") if key in gga})
+    else:
+        return
+    data.update(_satellites_in_view(views, now))
 
 
 def _is_actuator_serial(device):
@@ -162,6 +223,7 @@ def iter_gps(device, baud=38400, shutdown=None):
                 stale = False
                 partial = b""
                 quality = {}
+                views = {}
                 while not done.is_set():
                     chunk = port.read_until(size=MAX_NMEA_BYTES)
                     if done.is_set():
@@ -180,17 +242,19 @@ def iter_gps(device, baud=38400, shutdown=None):
                         partial = b""
                     elif partial.endswith(b"\n"):
                         fields = _nmea_fields(partial)
-                        if fields and fields[0][-3:] in ("GGA", "GST"):
-                            quality[fields[0][-3:]] = now, _decode_quality(fields)
+                        message = fields[0][-3:] if fields else ""
+                        if message in ("GGA", "GST"):
+                            quality[message] = now, _decode_quality(fields)
+                        elif message == "GSV":
+                            view = _decode_gsv(fields)
+                            if view:
+                                views[view[:2]] = now, view[2]
                         else:
                             sample = _decode_rmc_fields(fields, time.time())
                         partial = b""
                     if sample is not None:
                         last_rmc, stale = now, False
-                        if sample[1]:
-                            for stamp, values in quality.values():
-                                if now - stamp < 2:
-                                    sample[2].update(values)
+                        _enrich(sample, quality, views, now)
                         yield sample
                     elif not stale and now - last_rmc >= STALE_SECONDS:
                         stale = True
@@ -198,6 +262,27 @@ def iter_gps(device, baud=38400, shutdown=None):
         except (serial.SerialException, OSError):
             yield _unavailable("serial_unavailable", time.time())
             done.wait(1)
+
+
+def _empty_diagnostics():
+    return {"last_rmc_status": None, "fix_quality": None, "satellites_used": None,
+            "max_satellites_used": None, "hdop": None, "satellites_in_view": None,
+            "satellites_in_view_by_talker": None}
+
+
+def _update_diagnostics(summary, data):
+    """Copy only non-location receiver health from the latest RMC-derived sample."""
+    if data["status"] not in ("fix", "no_fix"):
+        return
+    used = data.get("satellites")
+    summary.update({
+        "last_rmc_status": data["status"], "fix_quality": data.get("fix_quality"),
+        "satellites_used": used, "hdop": data.get("hdop"),
+        "satellites_in_view": data.get("satellites_in_view"),
+        "satellites_in_view_by_talker": data.get("satellites_in_view_by_talker"),
+    })
+    if used is not None:
+        summary["max_satellites_used"] = max(used, summary["max_satellites_used"] or 0)
 
 
 def main():
@@ -214,16 +299,18 @@ def main():
     timer.start()
     counts = {}
     last_speed = None
+    diagnostics = _empty_diagnostics()
     try:
         for _, valid, data in iter_gps(args.device, args.baud, done):
             status = data["status"]
             counts[status] = counts.get(status, 0) + 1
             last_speed = data["ground_speed_mps"] if valid else None
+            _update_diagnostics(diagnostics, data)
     finally:
         timer.cancel()
-    print(json.dumps({"samples": counts, "last_ground_speed_mps": last_speed}))
+    print(json.dumps({"samples": counts, "last_ground_speed_mps": last_speed,
+                      "diagnostics": diagnostics}))
     return 0 if counts.get("fix") else 1
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
