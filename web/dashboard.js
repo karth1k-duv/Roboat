@@ -25,6 +25,31 @@ function mapObjects(status, liveMap) {
   }));
 }
 
+// Squares fixed to the simulated water, so they slide and turn as the boat moves.
+function drawWaterCheckerboard(context, pose, origin, scale, cell, reach) {
+  const sin = Math.sin(pose.heading);
+  const cos = Math.cos(pose.heading);
+  const screen = (x, y) => {
+    const dx = x - pose.x;
+    const dy = y - pose.y;
+    return [origin.x + (dx * cos - dy * sin) * scale, origin.y - (dx * sin + dy * cos) * scale];
+  };
+  const first = value => Math.floor((value - reach) / cell);
+  const last = value => Math.ceil((value + reach) / cell);
+  for (let i = first(pose.x); i <= last(pose.x); i++) {
+    for (let j = first(pose.y); j <= last(pose.y); j++) {
+      context.fillStyle = (i + j) % 2 ? "#132b37" : "#24485a";
+      const corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]]
+        .map(([a, b]) => screen(a * cell, b * cell));
+      context.beginPath();
+      context.moveTo(...corners[0]);
+      for (const corner of corners.slice(1)) context.lineTo(...corner);
+      context.closePath();
+      context.fill();
+    }
+  }
+}
+
 function drawGate(canvas, mapItems, status, liveMap) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
@@ -47,17 +72,22 @@ function drawGate(canvas, mapItems, status, liveMap) {
   if (scale <= 0) return;
   const origin = { x: width / 2, y: 32 + (height - 64) * ahead / (ahead + astern) };
   const cell = Math.max(1, Math.ceil(28 / scale));
-  context.strokeStyle = "#263e4d";
-  context.beginPath();
-  for (let x = origin.x % (cell * scale); x < width; x += cell * scale) {
-    context.moveTo(x, 0);
-    context.lineTo(x, height);
+  const pose = status?.simulated ? status.gate : null;
+  if (pose) {
+    drawWaterCheckerboard(context, pose, origin, scale, cell, Math.hypot(width, height) / scale);
+  } else {
+    context.strokeStyle = "#263e4d";
+    context.beginPath();
+    for (let x = origin.x % (cell * scale); x < width; x += cell * scale) {
+      context.moveTo(x, 0);
+      context.lineTo(x, height);
+    }
+    for (let y = origin.y % (cell * scale); y < height; y += cell * scale) {
+      context.moveTo(0, y);
+      context.lineTo(width, y);
+    }
+    context.stroke();
   }
-  for (let y = origin.y % (cell * scale); y < height; y += cell * scale) {
-    context.moveTo(0, y);
-    context.lineTo(width, y);
-  }
-  context.stroke();
   context.font = "12px system-ui, sans-serif";
   context.fillStyle = "#a6beca";
   context.textAlign = "left";
