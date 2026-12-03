@@ -30,6 +30,8 @@ const ui = {
   powerLimit: document.querySelector("#power-limit"),
   budget: document.querySelector("#budget-amps"),
   budgetReading: document.querySelector("#budget-amps-reading"),
+  trim: document.querySelector("#trim"),
+  trimReading: document.querySelector("#trim-reading"),
   leftEstimate: document.querySelector("#left-estimate"),
   rightEstimate: document.querySelector("#right-estimate"),
   totalEstimate: document.querySelector("#estimated-total"),
@@ -283,6 +285,8 @@ function render() {
   setText(ui.powerReading, ui.power.value + "%");
   setText(ui.powerLimit, ui.power.max + "% command ceiling per motor");
   setText(ui.budgetReading, ui.budget.value + " A");
+  const trim = ui.trim.valueAsNumber;
+  setText(ui.trimReading, trim > 0 ? `Right −${trim}%` : trim < 0 ? `Left −${-trim}%` : "Even");
   renderTelemetry(ui, status);
   const webSteering = armed && !session.pad && !session.gate;
   ui.joystick.disabled = !webSteering;
@@ -572,6 +576,7 @@ async function sendDrive(replace = false) {
     turn,
     power: ui.power.valueAsNumber,
     budget_amps: ui.budget.valueAsNumber,
+    trim: ui.trim.valueAsNumber,
   };
   try {
     const data = await request("drive", { password: session.password, body, signal: controller.signal });
@@ -633,6 +638,13 @@ ui.gamepad.addEventListener("change", pollGamepad);
 ui.password.addEventListener("input", render);
 ui.power.addEventListener("input", inputChanged);
 ui.budget.addEventListener("input", inputChanged);
+// Motor balance is a per-boat hardware correction, so it persists in this browser.
+const TRIM_KEY = "roboat.motor-trim.v1";
+ui.trim.value = localStorage.getItem(TRIM_KEY) ?? "0";
+ui.trim.addEventListener("input", () => {
+  localStorage.setItem(TRIM_KEY, ui.trim.value);
+  inputChanged();
+});
 ui.stop.addEventListener("click", () => stopPilot());
 ui.linkMode.addEventListener("change", changeLinkMode);
 ui.actuatorArm.addEventListener("click", () => actuatorRequest("arm"));

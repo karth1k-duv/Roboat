@@ -16,7 +16,7 @@ import time
 from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import CameraPreview
 from gate import GateSimulation
-from roboat.core.drive_math import MAX_BUDGET_AMPS, MOTOR_MODEL_AMPS, mix
+from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS
@@ -185,6 +185,7 @@ class Control:
         forward, turn, power = (body.get(key) for key in ("forward", "turn", "power"))
         total_pwm = body.get("total_pwm", self.max_total_pwm)
         budget_amps = body.get("budget_amps", self.max_budget_amps)
+        trim = body.get("trim", 0)
         if (
             type(sequence) is not int
             or not 1 <= sequence <= 2**53 - 1
@@ -199,6 +200,8 @@ class Control:
             or not 0 <= total_pwm <= 200
             or type(budget_amps) not in (int, float)
             or not 0 <= budget_amps <= MAX_BUDGET_AMPS
+            or type(trim) is not int
+            or not -MAX_TRIM <= trim <= MAX_TRIM
         ):
             raise Rejected(400, "Invalid drive command.")
         with self.lock:
@@ -218,7 +221,7 @@ class Control:
             self.budget_amps = min(budget_amps, self.max_budget_amps)
             self.target = mix(
                 forward, turn, min(power, self.max_power),
-                min(total_pwm, self.max_total_pwm), self.budget_amps,
+                min(total_pwm, self.max_total_pwm), self.budget_amps, trim,
             )
             self.deadline = time.monotonic() + BROWSER_TIMEOUT
             return self._status()

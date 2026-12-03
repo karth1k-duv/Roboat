@@ -64,6 +64,22 @@ class GateTest(unittest.TestCase):
         self.assertFalse(state["armed"])
         self.assertEqual(control.serial_target(), (None, (0, 0)))
 
+    def test_motor_balance_lowers_only_the_chosen_side(self):
+        self.assertEqual(mix(1, 0, 100), (255, 255))
+        self.assertEqual(mix(1, 0, 100, trim=10), (255, 229))
+        self.assertEqual(mix(1, 0, 100, trim=-20), (204, 255))
+        self.assertEqual(mix(-1, 0, 100, trim=10), (-255, -229))
+
+    def test_drive_rejects_out_of_range_balance(self):
+        control = Control(100, simulated=True, pilot_password="test-Password")
+        control.serial_feedback(None, False, (0, 0))
+        lease = control.arm()["lease"]
+        for trim in (31, -31, 1.5, "5"):
+            with self.subTest(trim=trim), self.assertRaises(Rejected):
+                control.drive({"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 100, "trim": trim})
+        state = control.drive({"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 50, "trim": 20})
+        self.assertLess(state["requested_right_pwm"], state["requested_left_pwm"])
+
     def test_manual_drive_moves_the_simulated_boat(self):
         control = Control(100, simulated=True, pilot_password="test-Password")
         control.serial_feedback(None, False, (0, 0))
