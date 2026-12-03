@@ -6,8 +6,9 @@ import socket
 import tempfile
 from threading import Event, Thread
 import unittest
+from unittest.mock import patch
 
-from roboat.core.gcs_gateway import GcsGateway, lab_route, websocket_accept
+from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_hosts, websocket_accept
 from roboat.propulsion.lab import make_server
 from roboat.propulsion.recording import TrialRecorder
 from roboat.telemetry.gcs_sources import SystemHealth
@@ -35,40 +36,137 @@ class GatewayTest(unittest.TestCase):
         worker.start()
         self.scope.callback(server.shutdown)
 
-    def call(self, method, path, body=None, *, authorized=True):
+    def call(self, method, path, body=None, *, authorized=True, headers=None, raw=None):
         conn = HTTPConnection("127.0.0.1", self.pilot.server_port, timeout=2)
         try:
-            headers = {"X-Pilot-Password": "test-key"} if authorized else {}
-            if body is not None:
-                headers["Content-Type"] = "application/json"
-            conn.request(method, path, None if body is None else json.dumps(body), headers)
+            sent = {"X-Pilot-Password": "test-key"} if authorized else {}
+            if body is not None or raw is not None:
+                sent["Content-Type"] = "application/json"
+            sent.update(headers or {})
+            conn.request(method, path, raw if raw is not None else None if body is None else json.dumps(body), sent)
             response = conn.getresponse()
             payload = response.read()
+            self.assertNotIn(b"test-key", payload)
             return response.status, json.loads(payload) if response.headers.get_content_type() == "application/json" else payload
         finally:
             conn.close()
 
-    def test_experiment_routes_are_authenticated_and_separate_from_pilot_stop(self):
+    @property
+    def origin(self):
+        return f"http://127.0.0.1:{self.pilot.server_port}"
+
+    def browser(self, method, path, body=None, *, origin=None, headers=None):
+        """Send what a same-origin Ground Control page sends: no Pilot password."""
+        sent = {"Origin": origin or self.origin} if method == "POST" else {}
+        sent.update(headers or {})
+        return self.call(method, path, body, authorized=False, headers=sent)
+
+    def test_experiment_routes_are_open_to_the_page_and_separate_from_pilot_stop(self):
         base = "/api/gcs/lab"
-        self.assertEqual(self.call("GET", base + "/runs", authorized=False)[0], 401)
-        self.assertEqual(self.call("GET", "/api/gcs/overview", authorized=False)[0], 401)
-        self.assertEqual(self.call("POST", base + "/drive", {})[0], 404)
-        self.assertEqual(self.call("POST", base + "/start", {}, authorized=False)[0], 401)
-        ready, lab = self.call("GET", base + "/status")
+        self.assertEqual(self.browser("GET", base + "/runs")[0], 200)
+        self.assertEqual(self.browser("GET", "/api/gcs/overview")[0], 200)
+        self.assertEqual(self.browser("POST", base + "/drive", {})[0], 404)
+        ready, lab = self.browser("GET", base + "/status")
         self.assertEqual(ready, 200)
         self.assertEqual(len(lab["categories"]), 9)
-        _, active = self.call("POST", base + "/start", {"category": "gps", "test_type": "static_drift"})
+        _, active = self.browser("POST", base + "/start", {"category": "gps", "test_type": "static_drift"})
         run_id = active["active"]["run_id"]
-        self.assertEqual(self.call("POST", base + "/marker", {"label": "Begin"})[0], 200)
+        self.assertEqual(self.browser("POST", base + "/marker", {"label": "Begin"})[0], 200)
+        self.assertEqual(self.browser("POST", base + "/note", {"text": "Indoor bench"})[0], 200)
         self.assertEqual(self.call("POST", "/api/arm")[0], 200)
         self.assertEqual(self.call("POST", "/api/stop")[0], 200)
-        self.assertTrue(self.call("GET", base + "/status")[1]["active"])
+        self.assertTrue(self.browser("GET", base + "/status")[1]["active"])
         self.assertFalse(self.call("GET", "/api/status")[1]["armed"])
-        self.call("POST", base + "/stop", {})
-        _, replay = self.call("GET", f"{base}/runs/{run_id}/replay.json?offset=1&limit=1")
+        self.assertEqual(self.browser("POST", base + "/stop", {})[0], 200)
+        _, replay = self.browser("GET", f"{base}/runs/{run_id}/replay.json?offset=1&limit=1")
         self.assertEqual(replay["records"][0]["data"]["label"], "Begin")
-        self.assertEqual(self.call("GET", f"{base}/runs/{run_id}/records.csv")[0], 200)
+        for export in ("records.csv", "records.jsonl", "report.json"):
+            self.assertEqual(self.browser("GET", f"{base}/runs/{run_id}/{export}")[0], 200, export)
         self.assertEqual(self.call("POST", "/api/mode", {"mode": "realtime"})[0], 409)
+
+    def test_loopback_listener_accepts_localhost_host_and_origin(self):
+        local = f"localhost:{self.pilot.server_port}"
+        self.assertEqual(self.browser("GET", "/api/gcs/overview", headers={"Host": local})[0], 200)
+        status, _ = self.browser("POST", "/api/gcs/lab/stop", {}, origin=f"http://{local}", headers={"Host": local})
+        self.assertEqual(status, 200)
+
+    def test_open_routes_reject_hosts_that_do_not_name_this_listener(self):
+        port = self.pilot.server_port
+        routes = ("/api/gcs/overview", "/api/gcs/lab/status", "/api/gcs/lab/runs",
+                  "/api/gcs/lab/runs/known/records.csv")
+        for host in (f"roboat.example:{port}", "attacker.test", f"127.0.0.1:{port + 1}",
+                     f"10.42.43.1:{port}", f"localhost.attacker.test:{port}", "", "127.0.0.1"):
+            for route in routes:
+                with self.subTest(host=host, route=route):
+                    self.assertEqual(self.browser("GET", route, headers={"Host": host})[0], 403)
+        # A forwarded Host is never trusted in place of the connection's listener.
+        forwarded = {"Host": f"attacker.test:{port}", "X-Forwarded-Host": f"127.0.0.1:{port}"}
+        self.assertEqual(self.browser("GET", "/api/gcs/overview", headers=forwarded)[0], 403)
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+            client.sendall((f"GET /api/gcs/overview HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                            f"Host: attacker.test\r\nConnection: close\r\n\r\n").encode("ascii"))
+            self.assertIn(b" 403 ", client.makefile("rb").readline())
+
+    def test_recorder_writes_require_a_same_origin_browser_request(self):
+        port = self.pilot.server_port
+        start = {"category": "gps", "test_type": "static_drift"}
+        rejected = [
+            {"origin": "http://attacker.test"},
+            {"origin": "null"},
+            {"origin": f"https://127.0.0.1:{port}"},
+            {"origin": f"http://localhost:{port}"},
+            {"origin": f"http://127.0.0.1:{port + 1}"},
+            {"headers": {"Sec-Fetch-Site": "cross-site"}},
+            {"headers": {"Sec-Fetch-Site": "same-site"}},
+            {"headers": {"Host": f"attacker.test:{port}", "Origin": f"http://attacker.test:{port}"}},
+        ]
+        for route in ("/start", "/stop", "/marker", "/note"):
+            # Without Origin, the request did not come from a browser page.
+            self.assertEqual(self.call("POST", "/api/gcs/lab" + route, start, authorized=False)[0], 403)
+            # The Pilot password does not replace the browser origin check.
+            self.assertEqual(self.call("POST", "/api/gcs/lab" + route, start)[0], 403)
+            for case in rejected:
+                with self.subTest(route=route, **case):
+                    self.assertEqual(self.browser("POST", "/api/gcs/lab" + route, start, **case)[0], 403)
+        self.assertIsNone(self.browser("GET", "/api/gcs/lab/status")[1]["active"])
+        same_origin = {"Sec-Fetch-Site": "same-origin"}
+        self.assertEqual(self.browser("POST", "/api/gcs/lab/start", start, headers=same_origin)[0], 200)
+        self.assertEqual(self.browser("POST", "/api/gcs/lab/stop", {})[0], 200)
+
+    def test_recorder_writes_keep_the_json_size_limit(self):
+        origin = {"Origin": self.origin}
+        large = json.dumps({"label": "x" * 4100})
+        self.assertEqual(self.call("POST", "/api/gcs/lab/marker", authorized=False, headers=origin, raw=large)[0], 400)
+        plain = {**origin, "Content-Type": "text/plain"}
+        self.assertEqual(self.call("POST", "/api/gcs/lab/marker", authorized=False, headers=plain, raw="{}")[0], 400)
+
+    def test_every_live_pilot_command_requires_the_pilot_password(self):
+        routes = ("/api/arm", "/api/drive", "/api/stop", "/api/gate", "/api/mode",
+                  "/api/actuator/arm", "/api/actuator/heartbeat", "/api/actuator/position")
+        methods = ("arm", "drive", "stop", "change_mode", "actuator_request")
+        before = self.call("GET", "/api/status")[1]
+        with ExitStack() as patches:
+            mocks = [patches.enter_context(patch.object(self.control, name)) for name in methods]
+            for route in routes:
+                for headers in ({}, {"Origin": self.origin}, {"X-Pilot-Password": "TEST-KEY"},
+                                {"X-Pilot-Password": ""}, {"X-Boat-Code": "test-key"}):
+                    with self.subTest(route=route, headers=headers):
+                        # The password check runs before any body is read, so no body is sent.
+                        status, reply = self.call("POST", route, authorized=False, headers=headers)
+                        self.assertEqual(status, 401)
+                        self.assertEqual(reply, {"error": "Check the pilot password."})
+            for mock in mocks:
+                mock.assert_not_called()
+        after = self.call("GET", "/api/status")[1]
+        for key in ("armed", "firmware_armed", "left", "right", "simulated", "actuator"):
+            self.assertEqual(after[key], before[key], key)
+
+    def test_listener_hosts_name_only_the_connected_address(self):
+        self.assertEqual(listener_hosts(("10.42.43.1", 8443), "https"), {"10.42.43.1:8443"})
+        self.assertEqual(listener_hosts(("10.42.43.1", 443), "https"), {"10.42.43.1:443", "10.42.43.1"})
+        self.assertEqual(listener_hosts(("127.0.0.1", 8090), "http"), {"127.0.0.1:8090", "localhost:8090"})
+        self.assertEqual(listener_hosts(("127.0.0.1", 80), "http"),
+                         {"127.0.0.1:80", "localhost:80", "127.0.0.1", "localhost"})
 
     def test_proxy_path_does_not_allow_other_commands_or_query_parameters(self):
         self.assertIsNone(lab_route("POST", "/api/gcs/lab/../../stop"))

@@ -1,12 +1,11 @@
-const password = () => document.querySelector("#password")?.value.trim() || "";
-
+// Ground Control data and recorder controls are open on the Roboat network. Only Pilot
+// commands in app.js send the Pilot password; this client never reads or sends it.
 export async function gcsRequest(path, { method = "GET", body, raw = false, signal } = {}) {
   const headers = {};
-  const key = password();
-  if (key) headers["X-Pilot-Password"] = key;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch("/api/gcs" + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store",
+    credentials: "same-origin", mode: "same-origin",
     signal: signal || AbortSignal.timeout(path.startsWith("/lab/runs/") ? 13000 : 4000),
   });
   if (!response.ok) {

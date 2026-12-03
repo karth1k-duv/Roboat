@@ -27,7 +27,6 @@ let overview = {};
 let cameras = [];
 let status = {};
 let latency = null;
-let needsPassword = true;
 let looking = false;
 let activeTab = "pilot";
 let zoom = 17;
@@ -109,6 +108,26 @@ function card(parent, name, details, state) {
 
 const latest = kind => overview.lab?.latest?.[kind];
 const dataOf = record => record?.valid === true ? record.data || {} : {};
+const count = value => Number.isInteger(value) && value >= 0 ? String(value) : "Unavailable";
+const disconnected = new Set(["serial_unavailable", "pyserial_missing", "controller_serial_rejected"]);
+// Explain the GNSS receiver state without ever treating an invalid or stale record as a fix.
+// The recorder adds reason "Stale observation" past the source limit; the receiver reports
+// status "stale" when RMC sentences stop arriving.
+function gnssState(record) {
+  if (!overview.lab) return { label: "Recorder offline", badge: "Unavailable", current: false };
+  if (!record) return { label: "Never connected", badge: "Never connected", current: false };
+  const data = record.data || {};
+  if (record.valid === true) {
+    const simulated = overview.lab.simulated === true || data.provenance === "simulated";
+    return { label: simulated ? "Simulated fix" : data.fix_quality ? "Valid fix · quality " + data.fix_quality : "Valid GNSS fix",
+      badge: simulated ? "Simulated" : "Valid", current: true };
+  }
+  if (data.reason === "Stale observation" || data.status === "stale") return { label: "Stale · no recent receiver data", badge: "Stale", current: false };
+  if (data.status === "no_fix") return { label: "Receiver connected · no fix", badge: "No fix", current: true };
+  if (disconnected.has(data.status)) return { label: "Receiver disconnected", badge: "Disconnected", current: false };
+  if (data.status === "malformed_rmc") return { label: "Receiver connected · unreadable position report", badge: "No fix", current: true };
+  return { label: "Unavailable", badge: "Unavailable", current: false };
+}
 const inventoryMap = {
   gps: ["u-blox NEO-M9N", "GNSS via USB"],
   imu: ["Inertial measurements", "ZED IMU adapter"],
@@ -121,13 +140,14 @@ function render() {
   const speed = speedSelect.value === "metric" ? available(gps.ground_speed_mps, " m/s", 2)
     : available(Number.isFinite(gps.ground_speed_mps) ? gps.ground_speed_mps * 2.236936 : null, " mph", 2);
   const simulated = overview.lab?.simulated === true;
+  const gnss = gnssState(latest("gps"));
   const heading = available(gps.course_over_ground_deg, "°");
   list($("[data-pilot-readings]"), [
-    ["Ground speed", speed], ["GPS fix", gps.fix ? (simulated ? "Simulated fix" : gps.fix_quality ? "Valid · quality " + gps.fix_quality : "Valid GNSS fix") : "Unavailable"],
+    ["Ground speed", speed], ["GPS fix", gnss.label],
     ["Course over ground", heading], ["GPS accuracy", available(gps.horizontal_accuracy_m, " m")],
     ["IMU yaw rate", available(imu.yaw_rate_dps, "°/s")], ["Battery voltage", available(power.voltage_v, " V", 2)],
     ["CPU activity", available(system.cpu_percent, "%", 0)], ["GPU activity", available(system.gpu_percent, "%", 0)],
-    ["Browser round trip", available(latency, " ms", 0)], ["Data source", simulated ? "Simulation" : needsPassword ? "Enter Pilot password" : "Live observations"],
+    ["Browser round trip", available(latency, " ms", 0)], ["Data source", simulated ? "Simulation" : overview.lab ? "Live observations" : "Recorder offline"],
   ]);
   if (activeTab === "sensors") {
     const container = $("[data-sensor-cards]");
@@ -147,12 +167,21 @@ function render() {
       const record = latest(kind);
       const data = dataOf(record);
       const timestamp = record?.capture_seconds;
-      card(container, title, [
+      const details = [
         ["Stream", meaning], ["Source", record?.source || "Unavailable"], ["Sample rate", available(record?.rate_hz, " Hz")],
         ["Timestamp", Number.isFinite(timestamp) ? new Date(timestamp * 1000).toLocaleTimeString() : "Unavailable"],
         ["Data age", available(record?.age_seconds, " s")], ["Status", data.status || record?.data?.reason || "Unavailable"],
         ["Error count", available(record?.error_count, "", 0)], ["Recording", overview.lab?.active?.sources?.includes(kind) ? "Selected" : "Idle or unselected"],
-      ], record?.valid ? (data.provenance === "simulated" ? "Simulated" : "Valid") : "Unavailable");
+      ];
+      let state = record?.valid ? (data.provenance === "simulated" ? "Simulated" : "Valid") : "Unavailable";
+      if (kind === "gps") {
+        // Receiver diagnostics stay visible indoors; position and speed only come from valid fixes.
+        const gnss = gnssState(record), raw = gnss.current ? record.data || {} : {};
+        details.splice(5, 1, ["Receiver status", gnss.label],
+          ["Satellites used", count(raw.satellites)], ["Satellites in view", count(raw.satellites_in_view)]);
+        state = gnss.badge;
+      }
+      card(container, title, details, state);
     }
     card(container, "FLIR thermal", [["Interface", "Pending validation"]], "Unavailable");
     card(container, "Simrad radar", [["Interface", "Pending validation"]], "Unavailable");
@@ -206,7 +235,10 @@ function draw() {
   const last = track.at(-1);
   const note = $("[data-map-message]");
   if (!last) {
-    note.textContent = needsPassword ? "Enter the Pilot password for the GPS map." : "Waiting for a position fix.";
+    const gnss = gnssState(latest("gps"));
+    note.textContent = !overview.lab ? "GPS map unavailable · recorder offline."
+      : gnss.badge === "No fix" ? gnss.label + " · waiting for a position fix."
+      : gnss.current ? "Waiting for a position fix." : "GPS " + gnss.label.toLowerCase() + ".";
     return;
   }
   const [x, y] = mercator(last.lat, last.lon, zoom);
@@ -257,16 +289,13 @@ async function poll() {
   if (looking || document.hidden) return;
   looking = true;
   try {
-    const key = $("#password").value;
     const begin = performance.now();
     await gcsRequest("/health");
     latency = performance.now() - begin;
     const results = await Promise.allSettled([
-      key ? gcsRequest("/overview") : Promise.reject(),
+      gcsRequest("/overview"),
       gcsRequest("/cameras"),
     ]);
-    if ($("#password").value !== key) return;
-    needsPassword = !key || results[0].reason?.status === 401;
     overview = results[0].value || {};
     cameras = results[1].value?.cameras || [];
     const options = cameras.map(camera => [camera.name, camera.url]);
@@ -303,6 +332,5 @@ document.addEventListener("gcs:stream", event => {
   badge.textContent = !online ? "REC —" : recording ? "REC ON" : "REC OFF";
   badge.dataset.recording = String(Boolean(recording));
 });
-$("#password").addEventListener("change", () => { overview = {}; void poll(); });
 setInterval(poll, 1500);
 void poll();

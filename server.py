@@ -17,7 +17,7 @@ from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import CameraPreview
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MOTOR_MODEL_AMPS, mix
-from roboat.core.gcs_gateway import GcsGateway, lab_route
+from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS
 
@@ -540,12 +540,27 @@ class PilotHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError, OSError) as error:
             raise Rejected(400, "Invalid command body.") from error
 
-    def gcs_authorized(self):
-        password = self.headers.get("X-Pilot-Password", "")
-        if password.isascii() and secrets.compare_digest(password, self.server.control.pilot_password):
-            return True
-        self.reply(401, {"error": "Enter the Pilot password to access recordings and GPS."})
-        return False
+    def gcs_scheme(self):
+        return "https" if self.server.tls is not None else "http"
+
+    def gcs_host(self):
+        """Return the Host for public GCS data only when it names this listener directly."""
+        # Pilot commands keep their password. Ground Control data is readable on the Roboat
+        # network, so a direct listener Host blocks DNS-rebinding pages from reading it.
+        host = listener_host(self.headers, self.connection.getsockname(), self.gcs_scheme())
+        if host is None:
+            self.reply(403, {"error": "Open Ground Control at the Roboat address."})
+        return host
+
+    def gcs_browser_write(self):
+        """Allow recorder writes only from a same-origin browser page on this listener."""
+        host = self.gcs_host()
+        if host is None:
+            return False
+        if not same_origin_browser(self.headers, host, self.gcs_scheme()):
+            self.reply(403, {"error": "Use the Ground Control page to change recordings."})
+            return False
+        return True
 
     def gcs_get(self):
         gateway = getattr(self.server, "gcs", None)
@@ -561,7 +576,7 @@ class PilotHandler(BaseHTTPRequestHandler):
                 for url, preview in self.server.camera_previews.items()
             ]})
         elif self.path == "/api/gcs/overview":
-            if self.gcs_authorized():
+            if self.gcs_host() is not None:
                 self.reply(200, gateway.overview())
         elif self.path.startswith("/tiles/"):
             data = gateway.tile(self.path)
@@ -581,10 +596,11 @@ class PilotHandler(BaseHTTPRequestHandler):
         if gateway is None:
             self.reply(503, {"error": "Experiment recorder is unavailable."})
             return
-        if not self.gcs_authorized():
-            return
         data = None
         if method == "POST":
+            # Read the bounded body before checking the origin so a rejected browser still
+            # receives the reply instead of a reset connection. Nothing is forwarded until
+            # the checks below pass.
             try:
                 size = int(self.headers.get("Content-Length", "0"))
                 if not 0 < size <= 4096 or self.headers.get_content_type() != "application/json":
@@ -595,6 +611,8 @@ class PilotHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self.reply(400, {"error": "Send a JSON request of at most 4096 bytes."})
                 return
+        if not (self.gcs_browser_write() if method == "POST" else self.gcs_host() is not None):
+            return
         code, payload, content_type = gateway.request(method, route, data)
         self.reply(code, payload, content_type)
 

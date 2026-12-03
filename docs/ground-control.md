@@ -10,11 +10,11 @@ From the repository root:
 python -m roboat.simulation.gcs_preview
 ```
 
-Open [Ground Control](http://127.0.0.1:8090/) and enter the preview password `preview` for Testing, Logs, and GPS position. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
+Open [Ground Control](http://127.0.0.1:8090/). Testing, Sensors, Logs, Settings, camera feeds, and GPS need no password. Enter the preview password `preview` only for Pilot controls. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
 
 1. In **Pilot**, use the existing Map, Cameras, Telemetry, and control bindings. The top navigation keeps Pilot status, recording state, and **E-STOP** visible. Leaving Pilot ends its local drive or actuator session.
 2. In **Testing**, choose a category, experiment, and sources. Start recording, add event markers, then stop recording. Recording commands go to the recorder. Motor and actuator commands stay in Pilot.
-3. In **Sensors**, inspect active and missing sources. JPEG frame status comes from the shared camera provider. **Settings** also controls display units and preferred camera in this browser.
+3. In **Sensors**, inspect active and missing sources. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes. JPEG frame status comes from the shared camera provider. **Settings** also controls display units and preferred camera in this browser.
 4. In **Logs**, filter recordings, review reports, replay raw observations, compare runs, or export CSV, JSON, and JSONL.
 
 ## Data paths
@@ -29,7 +29,16 @@ Open [Ground Control](http://127.0.0.1:8090/) and enter the preview password `pr
 | Network and computing | The recorder samples measured Pilot loopback HTTP latency and available CPU, memory, and disk capacity. The website measures its own browser round trip. Wi-Fi range, packet loss, GPU load, and thermal values need independent measurement sources. |
 | Electrical and radar | Unavailable until corresponding adapters and sensors are validated. Estimated current stays labeled separately from measured current. |
 
-The same-origin REST service forwards only explicitly listed experiment routes. Protected GPS, recordings, and recorder mutations use the existing Pilot password. A small, bounded WebSocket streams public Pilot and recording status. Camera previews use separate JPEG requests, and the safety path does not depend on the WebSocket.
+The same-origin REST service forwards only explicitly listed experiment routes.
+
+## Access on the Roboat network
+
+Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data without a password, including GPS position, recordings, and exports. They can also start and stop recordings and add markers and notes. These recorder commands do not drive motors or actuators.
+
+- Arm, drive, gate practice, mode changes, STOP, and actuator commands still require the installed Pilot password. Ground Control browser requests never send it.
+- Open data routes answer only when the `Host` header names the listener address and port that received the connection. A loopback listener also accepts `localhost`. This blocks DNS-rebinding pages. Forwarded host headers are ignored, and there is no CORS support.
+- Recorder commands also require a same-origin browser `Origin`, and `Sec-Fetch-Site: same-origin` when the browser sends it. JSON request bodies are limited to 4096 bytes.
+- The listeners, TLS settings, and services are unchanged. A small, bounded WebSocket streams public Pilot and recording status. Camera previews use separate JPEG requests, and the safety path does not depend on the WebSocket.
 
 The GPS map works with a local PNG tile directory, `z/x/y.png`. Pass `--offline-tiles PATH` to the preview or Pilot. The map displays the recorded track without a basemap when tiles are absent. Its uncertainty overlay requires a valid receiver estimate. The **Local Sensor View** keeps the existing boat-relative gate and perception observations. Camera coverage, depth, thermal and real radar layers still depend on validated inputs.
 

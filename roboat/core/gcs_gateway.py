@@ -4,6 +4,7 @@ import base64
 from collections import deque
 import hashlib
 from http.client import HTTPConnection, HTTPException
+from ipaddress import IPv4Address
 import json
 import re
 import select
@@ -20,7 +21,8 @@ REPLAY_QUERY = re.compile(r"(?:offset=[0-9]{1,6}(?:&limit=[0-9]{1,3})?|limit=[0-
 CONTENT_TYPES = {"application/json", "application/x-ndjson", "text/csv"}
 TILE_ROUTE = re.compile(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png")
 MAX_EXPORT = 32 * 1024 * 1024
-WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+DEFAULT_PORTS = {"http": 80, "https": 443}
+WS_MAGIC ="258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def lab_route(method, target):
@@ -36,6 +38,39 @@ def lab_route(method, target):
     if method == "GET" and (route in LAB_COLLECTIONS or LAB_EXPORT.fullmatch(route)):
         return route + ("?" + path.query if path.query else "")
     return None
+
+
+def listener_hosts(local, scheme):
+    """Return Host values that name this listener directly, never a forwarded or DNS name."""
+    address, port = local[0], local[1]
+    names = [address]
+    try:
+        if IPv4Address(address).is_loopback:
+            names.append("localhost")
+    except ValueError:
+        pass
+    hosts = {f"{name}:{port}" for name in names}
+    if port == DEFAULT_PORTS[scheme]:
+        hosts.update(names)
+    return hosts
+
+
+def listener_host(headers, local, scheme):
+    """Return the single Host header if it names the connected listener; otherwise None."""
+    values = headers.get_all("Host") or []
+    if len(values) != 1:
+        return None
+    host = values[0].strip().lower()
+    return host if host in listener_hosts(local, scheme) else None
+
+
+def same_origin_browser(headers, host, scheme):
+    """Require the Origin a same-origin browser fetch sends with a POST."""
+    origins = headers.get_all("Origin") or []
+    sites = headers.get_all("Sec-Fetch-Site") or []
+    # Sec-Fetch-Site is only sent to trustworthy origins, so plain hotspot HTTP may omit it.
+    return (origins == [f"{scheme}://{host}"]
+            and (not sites or [site.strip().lower() for site in sites] == ["same-origin"]))
 
 
 def websocket_accept(key):
