@@ -26,6 +26,25 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - 10 background services and timers disabled.
   - The apt cache was cleaned.
 
+## Makerspace bring-up (2026-12-04 afternoon)
+
+- **ZED SDK 5.6.0** (`ZED_SDK_Tegra_L4T39.2_v5.6.0.zstd.run`, the official Stereolabs build for L4T 39.2) is installed in `/usr/local/zed`, with `pyzed` 5.6.0 for the system Python. It was installed with `silent skip_od_module skip_tools`, and the installer is kept in `~/roboat-gcs/downloads/`. Pilot still reads both ZEDs through V4L2, so the SDK lists them as NOT AVAILABLE while Pilot runs. Moving the ZEDs to the SDK, including the ZED IMU and depth, is G5. The Argus/ZED-X daemon warnings only concern GMSL cameras and can be ignored.
+- **Release `6bba2ad`** turns on the OAK IMU: the OAK preview gets `--imu-output`, and the recorder gets `--oak-imu`.
+- **Sensor states:**
+  - Live: ZED 1 and 2, OAK RGB, OAK depth, OAK IMU, network, system.
+  - GPS: receiver connected, no fix indoors.
+  - Uno motor and safety feedback: only in Real time. Pilot stayed in Simulation.
+- **Measured MJPEG over https://roboat.local, 5 s each:**
+  - ZED 1: 64 frames (about 13 fps).
+  - ZED 2: 65 frames.
+  - OAK RGB: 64 frames.
+  - OAK depth: 22 frames (about 4.4 fps). Depth stats: median 3.20 m, 87 % valid pixels.
+- **Both ZEDs enumerate at USB 2.0 (480M)**, which caps their resolution and rate. Use USB 3 cables on the Jetson's USB 3 ports.
+- **New ZED positions** were saved in Settings as version 2 on the Jetson (`/var/lib/roboat-gcs/sensor-mounts.json`; v1 kept):
+  - `zed_left`: (0.8509, 0.2032, 0.0762) m with roll 100°.
+  - `zed_right`: (0.8509, −0.1778, 0.0762) m.
+  - The repo default still holds v1 until the owner confirms the 100° roll.
+
 ## In progress
 
 - Nothing is running. Everything is on `main`. The only other remote branch is `claude`, the collaborator branch from [AGENTS.md](AGENTS.md).
