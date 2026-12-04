@@ -24,7 +24,11 @@ class DeployUnitsTest(unittest.TestCase):
         self.assertIn(f"nat_service={easy_name_unit}\n", EASY_NAME_INSTALLER)
         self.assertIn('"$deploy/systemd/$nat_service" "$unit"', EASY_NAME_INSTALLER)
         self.assertNotIn(easy_name_unit, listed)
-        self.assertEqual(files, listed | {easy_name_unit})
+        ssh_guard_unit = "roboat-ssh-guard.service"
+        ssh_installer = (DEPLOY / "network/install-ssh-guard.sh").read_text(encoding="utf-8")
+        self.assertIn(f'"$deploy/systemd/{ssh_guard_unit}"', ssh_installer)
+        self.assertNotIn(ssh_guard_unit, listed)
+        self.assertEqual(files, listed | {easy_name_unit, ssh_guard_unit})
 
     def test_managed_drop_ins_only_use_known_variables(self):
         hardware = set(re.findall(r"^(ROBOAT_\w+)=", (SYSTEMD / "roboat-hardware.env").read_text(encoding="utf-8"), re.M))
