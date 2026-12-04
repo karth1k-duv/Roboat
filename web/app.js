@@ -84,6 +84,10 @@ function isPilotTab() {
   return typeof window.gcsIsPilotTab !== "function" || window.gcsIsPilotTab();
 }
 
+function canUsePilot() {
+  return isPilotTab() && !document.hidden && document.hasFocus();
+}
+
 function isCompactMonitor() {
   return document.documentElement.dataset.compactMonitor === "true";
 }
@@ -102,7 +106,7 @@ function updateStatus(data) {
 
 function renderJoystick() {
   const displayedPad = session?.pad ? padCommand
-    : !session && !arming && currentPad ? gamepadInput(currentPad) : null;
+    : !session && !arming && currentPad && canUsePilot() ? gamepadInput(currentPad) : null;
   const radius = displayedPad ? joystickRadius(ui.joystick.offsetWidth) : 0;
   const x = displayedPad ? displayedPad.turn * radius : joystick.x;
   const y = displayedPad ? -displayedPad.forward * radius : joystick.y;
@@ -150,7 +154,7 @@ function gamepadCanArm() {
 }
 
 function pollGamepad() {
-  if (!isPilotTab()) return;
+  const active = canUsePilot();
   currentPad = findGamepad();
   if (currentPad) {
     const { actuator, stop } = bindings.xbox.buttons;
@@ -160,7 +164,7 @@ function pollGamepad() {
       stopPilot("Stopped from the gamepad.");
       return;
     }
-    if (samePad && pressed && !actuatorPad.pressed) toggleActuator();
+    if (active && samePad && pressed && !actuatorPad.pressed) toggleActuator();
     actuatorPad = { index: currentPad.index, button: actuator, pressed };
   } else {
     if (actuatorPad && (actuatorSession || actuatorAction)) {
@@ -180,6 +184,12 @@ function pollGamepad() {
       stopPilot("Stopped from the gamepad.");
       return;
     }
+    const up = currentPad.buttons[buttons.thrustUp].pressed;
+    const down = currentPad.buttons[buttons.thrustDown].pressed;
+    const pressed = Number(up && !session.pad.up) - Number(down && !session.pad.down);
+    session.pad.up = up;
+    session.pad.down = down;
+    if (!active) return;
     const enable = currentPad.buttons[buttons.enable].pressed;
     if (session.gate && enable) {
       stopPilot("Gate run stopped. Release " + xboxButtons[buttons.enable] + " and arm manual controls.");
@@ -191,11 +201,6 @@ function pollGamepad() {
     } else {
       padCommand = null;
     }
-    const up = currentPad.buttons[buttons.thrustUp].pressed;
-    const down = currentPad.buttons[buttons.thrustDown].pressed;
-    const pressed = Number(up && !session.pad.up) - Number(down && !session.pad.down);
-    session.pad.up = up;
-    session.pad.down = down;
     const held = Number(up) - Number(down);
     const direction = !session.gate && status?.firmware_armed && held
       && (pressed === held || session.pad.thrust.direction === held) ? held : 0;
@@ -209,7 +214,7 @@ function pollGamepad() {
 
 function renderArmButtons() {
   const busy = Boolean(session || arming || status?.armed || status?.firmware_armed);
-  const canArm = !isCompactMonitor() && isPilotTab() && status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
+  const canArm = !isCompactMonitor() && canUsePilot() && status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
   ui.arm.disabled = !canArm;
   ui.gateStart.disabled = !canArm || !status?.simulated;
   ui.gamepad.disabled = Boolean(session || arming);
@@ -270,7 +275,7 @@ function render() {
   else if (pending) mode = "Arming…";
   else if (occupied) mode = "Controls in use";
   setText(ui.mode, mode);
-  setText(ui.notice, notice);
+  setText(ui.notice, notice || (status?.armed && status.link_paused ? "Link paused · motors stopped" : ""));
 
   ui.password.disabled = pending || armed || modeChanging() || Boolean(actuatorSession || actuatorAction);
   renderArmButtons();
@@ -293,7 +298,7 @@ function render() {
     setText(reading, trim > 0 ? `Right −${trim}%` : trim < 0 ? `Left −${-trim}%` : "Even");
   }
   renderTelemetry(ui, status);
-  const webSteering = armed && !session.pad && !session.gate;
+  const webSteering = armed && canUsePilot() && !session.pad && !session.gate;
   ui.joystick.disabled = !webSteering;
   renderJoystick();
 
@@ -346,7 +351,7 @@ function clearActuator(message = "") {
 }
 
 async function actuatorRequest(action, position) {
-  if (!isPilotTab() || document.hidden || !document.hasFocus() || actuatorAction) return;
+  if (!canUsePilot() || actuatorAction) return;
   if (action === "arm" ? ui.actuatorArm.disabled : !actuatorArmed) return;
   const password = actuatorSession?.password || passwordText();
   const controller = new AbortController();
@@ -416,15 +421,17 @@ async function toggleActuator() {
   actuatorRequest("position", status?.actuator?.position === "B" ? "A" : "B");
 }
 
-async function pollStatus() {
-  if (session || arming || switchingMode || readingStatus || document.hidden) return;
+async function pollStatus(checkArmed = false) {
+  if ((session && !checkArmed) || arming || switchingMode || readingStatus || document.hidden) return;
+  const active = session;
+  const previous = status;
   readingStatus = true;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 650);
   try {
     const data = await request("status", { signal: controller.signal });
     setupCameraPreviews(data.camera_previews);
-    if (!session && !arming && !switchingMode) updateStatus(data);
+    if (session === active && status === previous && !arming && !switchingMode) updateStatus(data);
   } catch {
     if (!session && !arming && !switchingMode) updateStatus(null);
   } finally {
@@ -436,7 +443,7 @@ async function pollStatus() {
 
 async function arm(event, gate = false) {
   event.preventDefault();
-  if (!isPilotTab() || (gate ? ui.gateStart : ui.arm).disabled) return;
+  if (!canUsePilot() || (gate ? ui.gateStart : ui.arm).disabled) return;
   currentPad = findGamepad();
   if (!gamepadCanArm()) return;
   const { buttons } = bindings.xbox;
@@ -458,8 +465,8 @@ async function arm(event, gate = false) {
   try {
     const data = await request(gate ? "gate" : "arm", { password, signal: controller.signal });
     if (armController !== controller) return;
-    if (document.hidden || !document.hasFocus()) {
-      stopPilot("Controls stopped when the page lost focus.");
+    if (gate && !canUsePilot()) {
+      stopPilot(isPilotTab() ? "Controls stopped when the page lost focus." : "Controls stopped when leaving Pilot.");
       return;
     }
     session = { password, lease: data.lease, sequence: 0, pad, gate };
@@ -558,21 +565,26 @@ function stopPilot(message = "Controls stopped.") {
 }
 
 async function sendDrive(replace = false) {
-  if (!session || !isPilotTab() || document.hidden) return;
+  if (!session) return;
   if (driveController && !replace) return;
   driveController?.abort();
   const controller = new AbortController();
   driveController = controller;
   const timer = setTimeout(() => controller.abort(), 250);
-  const held = directionsHeld();
-  let forward = Number(held.has("forward")) - Number(held.has("reverse"));
-  let turn = Number(held.has("right")) - Number(held.has("left"));
-  if (session.pad || session.gate) {
-    forward = session.gate ? 0 : (padCommand?.forward ?? 0);
-    turn = session.gate ? 0 : (padCommand?.turn ?? 0);
-  } else if (joystick.pointer !== null) {
-    forward = joystick.forward;
-    turn = joystick.turn;
+  let forward = 0;
+  let turn = 0;
+  if (canUsePilot() && !session.gate) {
+    if (session.pad) {
+      forward = padCommand?.forward ?? 0;
+      turn = padCommand?.turn ?? 0;
+    } else if (joystick.pointer !== null) {
+      forward = joystick.forward;
+      turn = joystick.turn;
+    } else {
+      const held = directionsHeld();
+      forward = Number(held.has("forward")) - Number(held.has("reverse"));
+      turn = Number(held.has("right")) - Number(held.has("left"));
+    }
   }
   const body = {
     lease: session.lease,
@@ -593,9 +605,12 @@ async function sendDrive(replace = false) {
       else render();
     }
   } catch (error) {
-    if (driveController === controller) {
+    if (driveController !== controller) return;
+    if (session.gate || (error.status >= 400 && error.status < 500)) {
       const message = error.name === "Error" ? error.message : "Control link lost. Arm again to drive.";
       stopPilot(message);
+    } else {
+      pollStatus(true);
     }
   } finally {
     clearTimeout(timer);
@@ -625,7 +640,7 @@ function repeatThrust(repeat, direction) {
 }
 
 function updateKeyboardThrust() {
-  if (!thrustKeys.size || session?.gate || modeChanging() || document.hidden || !document.hasFocus()) {
+  if (!thrustKeys.size || session?.gate || modeChanging() || !canUsePilot()) {
     keyboardThrust.direction = 0;
     return;
   }
@@ -689,7 +704,7 @@ function moveJoystick(event) {
 }
 
 ui.joystick.addEventListener("pointerdown", event => {
-  if (ui.joystick.disabled || event.button !== 0 || joystick.pointer !== null) return;
+  if (!canUsePilot() || ui.joystick.disabled || event.button !== 0 || joystick.pointer !== null) return;
   event.preventDefault();
   clearInputs();
   joystick.pointer = event.pointerId;
@@ -698,7 +713,7 @@ ui.joystick.addEventListener("pointerdown", event => {
   inputChanged();
 });
 ui.joystick.addEventListener("pointermove", event => {
-  if (joystick.pointer === event.pointerId) moveJoystick(event);
+  if (canUsePilot() && joystick.pointer === event.pointerId) moveJoystick(event);
 });
 for (const eventName of ["pointerup", "pointercancel", "lostpointercapture"]) {
   ui.joystick.addEventListener(eventName, event => {
@@ -711,7 +726,7 @@ ui.joystick.addEventListener("contextmenu", event => event.preventDefault());
 
 for (const button of ui.directions) {
   button.addEventListener("pointerdown", event => {
-    if (button.disabled || event.button !== 0) return;
+    if (!canUsePilot() || button.disabled || event.button !== 0) return;
     event.preventDefault();
     resetJoystick();
     button.setPointerCapture(event.pointerId);
@@ -744,7 +759,7 @@ window.addEventListener("keydown", event => {
     stopPilot();
     return;
   }
-  if (!isPilotTab()) return;
+  if (!canUsePilot()) return;
   if (bindings.captureKey(event)) return;
   if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
   if (isEditing(event.target)) return;
@@ -779,7 +794,7 @@ window.addEventListener("keydown", event => {
   inputChanged();
 });
 window.addEventListener("keyup", event => {
-  if (!isPilotTab()) {
+  if (!canUsePilot()) {
     clearKeyboardThrust();
     heldKeys.clear();
     return;
@@ -794,15 +809,21 @@ window.addEventListener("keyup", event => {
   }
 });
 
-function leaveControls() {
+function leaveControls(message = "Controls stopped when the page lost focus.") {
   clearKeyboardThrust();
-  if (session || arming || actuatorSession || actuatorAction) {
-    stopPilot("Controls stopped when the page lost focus.");
-  }
+  clearInputs();
+  if (session?.pad) session.pad.thrust.direction = 0;
+  if (session?.gate) stopPilot(message);
+  else inputChanged();
 }
 
-window.addEventListener("blur", leaveControls);
-window.addEventListener("pagehide", leaveControls);
+window.addEventListener("blur", () => leaveControls());
+// Closing or navigating away ends the session; only tab and focus changes keep it.
+window.addEventListener("pagehide", () => {
+  if (session || arming || actuatorSession || actuatorAction) stopPilot("Controls stopped when leaving the page.");
+  else leaveControls();
+});
+window.addEventListener("focus", render);
 window.addEventListener("gamepaddisconnected", event => {
   if (session?.pad?.index === event.gamepad.index) stopPilot("Gamepad disconnected. Arm again to drive.");
   else if (actuatorPad?.index === event.gamepad.index && actuatorSession) {
@@ -846,10 +867,8 @@ setupDashboardTabs(id => {
 });
 
 document.addEventListener("gcs:tab", event => {
-  if (event.detail?.tab !== "pilot" && (session || arming || actuatorSession || actuatorAction)) {
-    stopPilot("Controls stopped when leaving Pilot.");
-  }
-  render();
+  if (event.detail?.tab !== "pilot") leaveControls("Controls stopped when leaving Pilot.");
+  else render();
 });
 
 document.addEventListener("gcs:layout", event => {
