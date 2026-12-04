@@ -88,7 +88,7 @@ STOP, ARM, DRIVE = range(3)
 ACTUATOR_REST_POSITION = "B"
 REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?( U1)?\r?\n")
 U92_REPLY = re.compile(rb"OKU ([0-9]{1,6}) (-?[0-9]{1,3}) (-?[0-9]{1,3})\r?\n")
-MOTOR_SETS = ("all", "minn_kota", "u92")
+MOTOR_SETS = ("all", "minn_kota", "u92", "split")
 ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
 GOTO_PERIOD = 0.1
 GOTO_HEARTBEAT_TIMEOUT = 1.0
@@ -372,6 +372,11 @@ class Control:
         total_pwm, budget_amps, trim, u92_trim, motors = self.drive_limits
         self.budget_amps = min(budget_amps, self.max_budget_amps)
         limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
+        if motors == "split":
+            # U92s drive forward and back only; the Minn Kotas only turn (opposite thrust).
+            self.target = mix(0, turn, *limits, trim)
+            self.u92_target = mix(forward, 0, *limits, u92_trim)
+            return
         self.target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
         self.u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
 

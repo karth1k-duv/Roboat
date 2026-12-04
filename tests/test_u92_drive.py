@@ -29,6 +29,17 @@ class MotorSelectionTest(unittest.TestCase):
         self.assertEqual((state["requested_left_pwm"], state["requested_right_pwm"]), (0, 0))
         self.assertGreater(state["requested_u92_right_pwm"], 0)
 
+    def test_split_uses_u92_for_forward_and_minn_kotas_for_turning(self):
+        control, lease = armed_control()
+        state = drive(control, lease, 1, motors="split")
+        self.assertEqual((state["requested_left_pwm"], state["requested_right_pwm"]), (0, 0))
+        self.assertGreater(state["requested_u92_left_pwm"], 0)
+        self.assertEqual(state["requested_u92_left_pwm"], state["requested_u92_right_pwm"])
+        state = control.drive({"lease": lease, "seq": 2, "forward": 0, "turn": 1, "power": 50, "motors": "split"})
+        self.assertEqual((state["requested_u92_left_pwm"], state["requested_u92_right_pwm"]), (0, 0))
+        self.assertGreater(state["requested_left_pwm"], 0)
+        self.assertEqual(state["requested_left_pwm"], -state["requested_right_pwm"])
+
     def test_balances_are_independent(self):
         control, lease = armed_control()
         state = drive(control, lease, 1, trim=20, u92_trim=-20)

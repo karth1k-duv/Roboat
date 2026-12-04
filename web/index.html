@@ -78,7 +78,7 @@
               <p class="notice" id="notice" role="status"></p>
               <div class="power"><div class="power-label"><label for="power">Thrust command</label><output id="power-reading" for="power">15%</output></div><input type="range" id="power" min="0" max="100" value="15" step="1"><p id="power-limit">100% command ceiling per motor</p></div>
               <div class="power combined"><div class="power-label"><label for="budget-amps">Combined estimated budget</label><output id="budget-amps-reading" for="budget-amps">60 A</output></div><input type="range" id="budget-amps" min="0" max="60" value="60" step="0.5"></div>
-              <div class="pilot-link-mode"><label for="motor-set">Motors</label><select id="motor-set"><option value="all">All four</option><option value="minn_kota">Minn Kotas only</option><option value="u92">U92s only</option></select></div>
+              <div class="pilot-link-mode"><label for="motor-set">Motors</label><select id="motor-set"><option value="all">All four</option><option value="minn_kota">Minn Kotas only</option><option value="u92">U92s only</option><option value="split">U92 drive, Minn Kota steer</option></select></div>
               <div class="power combined"><div class="power-label"><label for="trim">Minn Kota balance</label><output id="trim-reading" for="trim">Even</output></div><input type="range" id="trim" min="-30" max="30" value="0" step="1"></div>
               <div class="power combined"><div class="power-label"><label for="u92-trim">U92 balance</label><output id="u92-trim-reading" for="u92-trim">Even</output></div><input type="range" id="u92-trim" min="-30" max="30" value="0" step="1"><p>Slide toward the faster motor's side to lower it.</p></div>
             </section>
