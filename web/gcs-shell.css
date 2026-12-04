@@ -1,5 +1,4 @@
-/* Roboat Ground Control shell. Loaded after style.css on index.html only;
-   the mobile monitor (mobile.html) keeps style.css alone. */
+/* Roboat Ground Control shell. Loaded after style.css on index.html. */
 :root {
   --background: #0b141b;
   --surface: #111d26;

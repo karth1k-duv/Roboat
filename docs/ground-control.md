@@ -34,17 +34,21 @@ The same-origin REST service forwards only explicitly listed experiment routes.
 
 ## Access on the Roboat network
 
-Join the Roboat Wi-Fi and open `https://10.42.43.1:8443/` on a phone or laptop. No terminal command is needed for everyday use.
+Join the Roboat Wi-Fi and open `https://roboat.local/` on a phone or laptop after the Jetson easy-name setup. The direct-IP fallback is `https://10.42.43.1:8443/`. Trust the new `/etc/roboat/tls/roboat-pilot-ca.crt` on each device after setup. [Windows CA trust steps](../README.md#set-up-the-easy-name-and-trust-the-ca)
 
 - **Phone Monitor.** A touch screen up to 900 px wide, or up to 500 px tall in landscape, opens the Monitor layout. It shows the map, cameras, telemetry, history, Testing, Sensors, Logs, and Settings. It hides the Pilot password, operating mode, arm and gate controls, E-STOP, and control bindings. A Pilot session that is active when the screen becomes a Monitor is stopped.
 - **Laptop Pilot.** A mouse or trackpad screen keeps the full Pilot view. The live Pilot starts in Simulation with propulsion and the launcher disarmed.
 
+Old `/mobile` and `/mobile/` bookmarks lead to the Pilot tab of the same website, which opens in Monitor layout on supported touch screens.
+
 Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data without a password, including GPS position, recordings, and exports. They can also start and stop recordings and add markers and notes. These recorder commands do not drive motors or actuators.
 
 - Arm, drive, gate practice, mode changes, STOP, actuator commands, Automation commands, sensor position saves, and satellite prefetch require the installed Pilot password. Enter it on the Pilot tab before switching to Settings, Automation, or the GPS map tools.
-- Open data routes answer only when the `Host` header names the listener address and port that received the connection. A loopback listener also accepts `localhost`. This blocks DNS-rebinding pages. Forwarded host headers are ignored, and there is no CORS support.
-- Recorder commands also require a same-origin browser `Origin`, and `Sec-Fetch-Site: same-origin` when the browser sends it. JSON request bodies are limited to 4096 bytes.
-- A small, bounded WebSocket streams public Pilot and recording status. Camera previews prefer MJPEG and fall back to single JPEG requests while retrying the stream. ZED and OAK RGB previews target 15 fps by default. Pilot's `--camera-preview-fps` caps the ZED and shared RGB preview rate, and the OAK publisher's `--fps` sets its RGB publishing rate. The OAK depth publisher defaults to 5 fps.
+- Routes with a Host check accept the listener IP with its port and accept the bare IP on the scheme's default port. Loopback also accepts `localhost` under the same port rules. This blocks DNS-rebinding pages. Use repeatable `--host-alias NAME` or comma-separated `ROBOAT_HOST_ALIASES` to add lowercase DNS names. Each alias is accepted bare, with the listener port, or with the scheme's default port. With an alias configured, an HTTPS listener also accepts its bare IP for port forwarding. Forwarded host headers are ignored, and there is no CORS support.
+- Recorder commands and the telemetry WebSocket require a browser `Origin` matching the scheme and accepted `Host`. They also require `Sec-Fetch-Site: same-origin` when the browser sends it. JSON request bodies are limited to 4096 bytes.
+- A small, bounded WebSocket streams public Pilot and recording status, and the safety path does not depend on it. Camera previews prefer MJPEG and fall back to single JPEG requests while retrying the stream. ZED and OAK RGB previews target 15 fps by default. Pilot's `--camera-preview-fps` caps the ZED and shared RGB preview rate, and the OAK publisher's `--fps` sets its RGB publishing rate. The OAK depth publisher defaults to 5 fps.
+
+The Jetson port-443 unit redirects hotspot traffic to the existing HTTPS listener on 8443. To roll back, remove the redirect unit and alias drop-in, restore the hostname, `/etc/hosts` and TLS directory, and restart Avahi and Pilot. [Jetson setup and rollback](jetson-wifi.md#ground-control-easy-name)
 
 The GPS map defaults to **Satellite**. The Pilot server fetches and caches Esri World Imagery, with source credit displayed on the map. Use `--tile-cache DIR` to change the cache location (default `~/roboat-gcs/tiles/sat`), `--tile-url TEMPLATE` to change the imagery endpoint, or `--no-satellite` to disable the satellite layer. Offline, the server serves cached satellite tiles and the track continues over a plain background wherever tiles are missing. Choose **Plain** for the track alone or **Local tiles** when Pilot has a `z/x/y.png` directory configured with `--offline-tiles PATH`.
 

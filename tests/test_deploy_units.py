@@ -1,4 +1,4 @@
-"""Consistency checks for the Jetson unit files that deploy/install-gcs.sh installs."""
+"""Consistency checks for the Jetson unit files and their installers."""
 
 from pathlib import Path
 import re
@@ -7,14 +7,19 @@ import unittest
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
 SYSTEMD = DEPLOY / "systemd"
 INSTALLER = (DEPLOY / "install-gcs.sh").read_text(encoding="utf-8")
+EASY_NAME_INSTALLER = (DEPLOY / "network/install-easy-name.sh").read_text(encoding="utf-8")
 
 
 class DeployUnitsTest(unittest.TestCase):
-    def test_installer_installs_every_unit_file(self):
+    def test_every_unit_file_has_an_installer(self):
         files = {path.relative_to(SYSTEMD).as_posix() for path in SYSTEMD.rglob("*")
                  if path.is_file() and path.suffix in (".service", ".conf")}
         listed = set(re.findall(r"[\w.-]+\.(?:service|conf)(?:\.d/[\w.-]+\.conf)?", INSTALLER.split("for path in", 1)[1].split("; do", 1)[0]))
-        self.assertEqual(files, listed)
+        easy_name_unit = "roboat-https-443.service"
+        self.assertIn(f"nat_service={easy_name_unit}\n", EASY_NAME_INSTALLER)
+        self.assertIn('"$deploy/systemd/$nat_service" "$unit"', EASY_NAME_INSTALLER)
+        self.assertNotIn(easy_name_unit, listed)
+        self.assertEqual(files, listed | {easy_name_unit})
 
     def test_managed_drop_ins_only_use_known_variables(self):
         hardware = set(re.findall(r"^(ROBOAT_\w+)=", (SYSTEMD / "roboat-hardware.env").read_text(encoding="utf-8"), re.M))

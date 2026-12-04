@@ -19,7 +19,7 @@ from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, preview_rate
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
-from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
+from roboat.core.gcs_gateway import GcsGateway, host_alias, lab_route, listener_host, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
 from roboat.core.mounts import DEFAULT_ACTIVE_PATH, REPO_DEFAULT, MountConflict, MountStore
 from roboat.simulation.virtual_vessel import AutomationRunner
@@ -38,9 +38,6 @@ PAGES = {
     "/app.js": ("app.js", "text/javascript"),
     "/bindings.js": ("bindings.js", "text/javascript"),
     "/dashboard.js": ("dashboard.js", "text/javascript"),
-    "/mobile": ("mobile.html", "text/html"),
-    "/mobile/": ("mobile.html", "text/html"),
-    "/mobile.js": ("mobile.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
     "/gcs-shell.css": ("gcs-shell.css", "text/css"),
     "/gcs-testing.css": ("gcs-testing.css", "text/css"),
@@ -596,6 +593,11 @@ class PilotHandler(BaseHTTPRequestHandler):
                 self.reply(503, {"error": "No recent camera frame."})
             else:
                 self.reply(200, frame, "image/jpeg")
+        elif path in ("/mobile", "/mobile/"):
+            self.send_response(302)
+            self.send_header("Location", "/#pilot")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif self.path in PAGES:
             filename, kind = PAGES[self.path]
             self.reply(200, (WEB / filename).read_bytes(), kind)
@@ -777,10 +779,9 @@ class PilotHandler(BaseHTTPRequestHandler):
         return "https" if self.server.tls is not None else "http"
 
     def gcs_host(self):
-        """Return the Host for public GCS data only when it names this listener directly."""
-        # Pilot commands keep their password. Ground Control data is readable on the Roboat
-        # network, so a direct listener Host blocks DNS-rebinding pages from reading it.
-        host = listener_host(self.headers, self.connection.getsockname(), self.gcs_scheme())
+        """Require the listener address or a configured alias for public GCS data."""
+        host = listener_host(self.headers, self.connection.getsockname(), self.gcs_scheme(),
+                             self.server.host_aliases)
         if host is None:
             self.reply(403, {"error": "Open Ground Control at the Roboat address."})
         return host
@@ -830,7 +831,9 @@ class PilotHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/gcs/health":
             self.reply(200, gateway.health())
         elif self.path == "/api/gcs/stream":
-            gateway.stream(self)
+            host = self.gcs_host()
+            if host is not None:
+                gateway.stream(self, host)
         elif self.path == "/api/gcs/overview":
             if self.gcs_host() is not None:
                 self.reply(200, gateway.overview())
@@ -954,12 +957,13 @@ class PilotServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
-                 oak_depth_path=None, mounts=None, automation=None):
+                 oak_depth_path=None, mounts=None, automation=None, host_aliases=()):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
         self.camera_stream_stop = threading.Event()
         self.tls = tls
+        self.host_aliases = tuple(host_aliases)
         self.https_port = https_port
         self.map_path = map_path
         self.gcs = gcs
@@ -1069,6 +1073,8 @@ def main():
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
                         help="PEM containing the HTTPS certificate and private key")
     parser.add_argument("--hotspot-https-port", type=int, default=8443)
+    parser.add_argument("--host-alias", action="append", default=[], metavar="NAME",
+                        help="allowed DNS name for Ground Control (repeatable, also ROBOAT_HOST_ALIASES)")
     parser.add_argument("--tailnet-bind", default=os.environ.get("ROBOAT_TAILNET_BIND"), metavar="IP",
                         help="also serve the HTTPS pilot on this Jetson Tailscale address, same password checks")
     parser.add_argument("--hotspot-https-only", action="store_true",
@@ -1089,7 +1095,11 @@ def main():
         help="combined estimated current budget, 0 to 60 A; 60 permits full PWM on both motors",
     )
     args = parser.parse_args()
+    aliases = os.environ.get("ROBOAT_HOST_ALIASES", "").strip()
+    if aliases:
+        args.host_alias.extend(name.strip() for name in aliases.split(","))
     try:
+        host_aliases = tuple(host_alias(name) for name in args.host_alias)
         tile_url_host(args.tile_url)
     except ValueError as error:
         parser.error(str(error))
@@ -1209,7 +1219,7 @@ def main():
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
     mounts = MountStore(args.mounts, REPO_DEFAULT)
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
-               "automation": automation}
+               "automation": automation, "host_aliases": host_aliases}
     with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
