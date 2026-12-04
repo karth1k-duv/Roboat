@@ -1,0 +1,17 @@
+[Unit]
+Description=Roboat OAK-D PoE JPEG preview provider
+After=network.target
+
+[Service]
+Type=simple
+User=aimmvip
+WorkingDirectory=/home/aimmvip/roboat-gcs/hardware
+ExecStart=/home/aimmvip/roboat-gcs/hardware/oak-venv/bin/python -B /home/aimmvip/roboat-gcs/hardware/oak_preview.py --ip 10.42.43.82 --device-id 14442C102108FED600 --output /home/aimmvip/roboat-gcs/hardware/oak-preview.jpg
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,23 +1,30 @@
 @echo off
 setlocal
+rem Deploy the committed Roboat checkout to the Jetson as a Ground Control release.
+rem Double-click it, or run .\deploy\jetson.cmd. It needs the Roboat Wi-Fi and SSH access.
 set "JETSON=aimmvip@10.42.43.1"
-set "UPLOAD=roboat-pilot-%RANDOM%-%RANDOM%.tgz"
+set "REPO=%~dp0.."
+git -C "%REPO%" diff --quiet HEAD
+if errorlevel 1 (
+  echo Commit your changes first. Only committed code is deployed. 1>&2
+  goto failed
+)
+for /f %%i in ('git -C "%REPO%" rev-parse HEAD') do set "REV=%%i"
+set "UPLOAD=roboat-%REV%.tgz"
 set "ARCHIVE=%TEMP%\%UPLOAD%"
-if exist "%ARCHIVE%" exit /b 1
-
-tar -czf "%ARCHIVE%" -C "%~dp0.." server.py actuator.py gate.py camera_preview.py web roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py roboat/core/gcs_gateway.py roboat/telemetry/gcs_sources.py deploy/install-jetson.sh deploy/make-pilot-tls.sh
+git -C "%REPO%" archive --format=tar.gz -o "%ARCHIVE%" %REV%
 if errorlevel 1 goto failed
 scp -o StrictHostKeyChecking=yes "%ARCHIVE%" "%JETSON%:%UPLOAD%"
 if errorlevel 1 goto failed
-ssh -t -o StrictHostKeyChecking=yes "%JETSON%" "stage=$(mktemp -d) && tar -xzf ~/%UPLOAD% -C $stage && bash $stage/deploy/install-jetson.sh $stage && rm -f -- ~/%UPLOAD%"
+ssh -t -o StrictHostKeyChecking=yes "%JETSON%" "stage=$(mktemp -d) && tar -xzf ~/%UPLOAD% -C $stage deploy/install-gcs.sh && bash $stage/deploy/install-gcs.sh ~/%UPLOAD% %REV%; status=$?; rm -rf -- $stage ~/%UPLOAD%; exit $status"
 if errorlevel 1 goto failed
-scp -o StrictHostKeyChecking=yes "%JETSON%:/etc/roboat/tls/roboat-pilot-ca.crt" "%TEMP%\roboat-pilot-ca.crt"
-if errorlevel 1 goto failed
-echo Roboat public certificate: "%TEMP%\roboat-pilot-ca.crt"
 del "%ARCHIVE%"
+echo Deployed %REV%. Open https://10.42.43.1:8443/
+pause
 exit /b 0
 
 :failed
-if exist "%ARCHIVE%" del "%ARCHIVE%"
-echo Jetson deployment did not complete. Check the error above. 1>&2
+if defined ARCHIVE if exist "%ARCHIVE%" del "%ARCHIVE%"
+echo Jetson deployment did not complete. Check the message above. 1>&2
+pause
 exit /b 1

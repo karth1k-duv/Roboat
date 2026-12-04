@@ -1,0 +1,18 @@
+[Unit]
+Description=Roboat passive propulsion experiment recorder
+After=network.target
+
+[Service]
+Type=simple
+User=aimmvip
+SupplementaryGroups=dialout
+WorkingDirectory=/home/aimmvip/roboat-propulsion/releases/803b54df61e2.G9bKhZya
+ExecStart=/usr/bin/python3 -B -m roboat.propulsion.lab --runs /home/aimmvip/roboat-propulsion/runs --gps-port /dev/serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00 --revision 803b54df61e212492f970381b4f18cbf7a73df61
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

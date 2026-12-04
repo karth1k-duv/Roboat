@@ -1,0 +1,23 @@
+[Unit]
+Description=Roboat live pilot
+After=network.target roboat-sim.service
+Conflicts=roboat-sim.service
+
+[Service]
+Type=simple
+User=aimmvip
+SupplementaryGroups=dialout video
+WorkingDirectory=/home/aimmvip/Roboat
+ExecStart=/usr/bin/python3 -B /home/aimmvip/Roboat/server.py --serial /dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_0353637333235181E111-if00 --bind 127.0.0.1 --port 8080 --camera /dev/v4l/by-path/platform-3610000.usb-usb-0:2.1:1.0-video-index0 --camera /dev/v4l/by-path/platform-3610000.usb-usb-0:4.2.1:1.0-video-index0
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+DevicePolicy=closed
+DeviceAllow=char-ttyACM rw
+DeviceAllow=char-video4linux rw
+
+[Install]
+WantedBy=multi-user.target
