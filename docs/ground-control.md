@@ -49,6 +49,12 @@ The GPS map defaults to **Satellite**. The Pilot server fetches and caches Esri 
 
 Before going on the water, connect the Jetson to IU Guest Wi-Fi, enter the pilot password on the **Pilot** tab, and select **Save map for offline**. This saves zoom levels 14–19 within about 1.5 km of the fix when following the boat, or around the current map centre (about 3,000–4,000 tiles near Purdue Indianapolis). Drag to pan, use the slider, wheel, or pinch to zoom, and select **Follow boat** to recenter on the boat. Indoors or during fix loss, the map reports the receiver state and shows the last known position or starts at Purdue Indianapolis. The uncertainty overlay requires a valid receiver estimate. **Local Sensor View** shows the boat-relative gate and perception observations.
 
+## Automation
+
+Use **Automation** to place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. Automation runs in shadow mode and never sends commands to motors or actuators. A run continues if you switch tabs.
+
+`GET /api/gcs/automation/state` is open on the Ground Control listener and reports `mode: "virtual"` and `motor_output: false`. `POST /api/gcs/automation/{plan,start,pause,stop}` requires the existing Pilot password in `X-Pilot-Password`. In the local preview, use `preview`.
+
 ## Verify before a future Jetson rollout
 
 ```powershell

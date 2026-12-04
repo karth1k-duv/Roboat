@@ -22,6 +22,7 @@ from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, 
 from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
 from roboat.core.mounts import DEFAULT_ACTIVE_PATH, REPO_DEFAULT, MountConflict, MountStore
+from roboat.simulation.virtual_vessel import AutomationRunner
 from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS
 
@@ -44,11 +45,13 @@ PAGES = {
     "/gcs-shell.css": ("gcs-shell.css", "text/css"),
     "/gcs-testing.css": ("gcs-testing.css", "text/css"),
     "/gcs-sensors.css": ("gcs-sensors.css", "text/css"),
+    "/gcs-automation.css": ("gcs-automation.css", "text/css"),
     "/gcs-mounts.css": ("gcs-mounts.css", "text/css"),
     "/gcs-shell.js": ("gcs-shell.js", "text/javascript"),
     "/gcs-client.js": ("gcs-client.js", "text/javascript"),
     "/gcs-testing.js": ("gcs-testing.js", "text/javascript"),
     "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
+    "/gcs-automation.js": ("gcs-automation.js", "text/javascript"),
     "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
 }
 BROWSER_TIMEOUT = 0.35
@@ -552,6 +555,15 @@ class PilotHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path.startswith("/api/gcs/automation/"):
+            if self.path != "/api/gcs/automation/state":
+                self.reply(404, {"error": "Unknown automation route."})
+            elif self.gcs_host() is not None:
+                if self.server.automation is None:
+                    self.reply(503, {"error": "Automation is unavailable."})
+                else:
+                    self.reply(200, self.server.automation.state())
+            return
         if self.path.startswith(("/api/gcs/", "/tiles/")):
             self.gcs_get()
             return
@@ -634,6 +646,9 @@ class PilotHandler(BaseHTTPRequestHandler):
                 return
 
     def do_POST(self):
+        if self.path.startswith("/api/gcs/automation/"):
+            self.automation_post(self.path.removeprefix("/api/gcs/automation/"))
+            return
         if self.path == PREFETCH_ROUTE:
             self.gcs_prefetch(write=True)
             return
@@ -711,10 +726,31 @@ class PilotHandler(BaseHTTPRequestHandler):
         else:
             self.reply(200, result)
 
-    def read_body(self):
+    def automation_post(self, action):
+        if action not in ("plan", "start", "pause", "stop"):
+            self.reply(404, {"error": "Unknown automation route."})
+            return
+        password = self.headers.get("X-Pilot-Password", "")
+        if not password.isascii() or not secrets.compare_digest(password, self.server.control.pilot_password):
+            self.reply(401, {"error": "Check the pilot password."})
+            return
+        runner = self.server.automation
+        if runner is None:
+            self.reply(503, {"error": "Automation is unavailable."})
+            return
+        try:
+            result = runner.plan(self.read_body(max_bytes=8192)) if action == "plan" else getattr(runner, action)()
+        except Rejected as error:
+            self.reply(error.status, {"error": error.message})
+        except ValueError as error:
+            self.reply(400, {"error": str(error)})
+        else:
+            self.reply(200, result)
+
+    def read_body(self, max_bytes=512):
         try:
             size = int(self.headers.get("Content-Length", "0"))
-            if not 0 < size <= 512 or self.headers.get_content_type() != "application/json":
+            if not 0 < size <= max_bytes or self.headers.get_content_type() != "application/json":
                 raise ValueError
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
@@ -905,7 +941,7 @@ class PilotServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
-                 oak_depth_path=None, mounts=None):
+                 oak_depth_path=None, mounts=None, automation=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
@@ -915,6 +951,7 @@ class PilotServer(ThreadingHTTPServer):
         self.map_path = map_path
         self.gcs = gcs
         self.mounts = mounts
+        self.automation = AutomationRunner() if automation is None else automation
         super().__init__(address, PilotHandler)
 
     def camera_status(self):
@@ -1149,9 +1186,17 @@ def main():
         )
     satellite = None if args.no_satellite else TileCache(args.tile_cache, args.tile_url)
     gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles, satellite=satellite)
+
+    def automation_anchor():
+        # Anchor at the last real GPS fix; a simulated Pilot track is not a fix.
+        fixes = [point for point in gateway.overview()["track"] if not point.get("simulated")]
+        return (fixes[-1]["lat"], fixes[-1]["lon"]) if fixes else None
+
+    automation = AutomationRunner(anchor_provider=automation_anchor)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
     mounts = MountStore(args.mounts, REPO_DEFAULT)
-    options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts}
+    options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
+               "automation": automation}
     with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
@@ -1182,6 +1227,7 @@ def main():
         except KeyboardInterrupt:
             pass
         finally:
+            automation.close()
             control.stop()
             done.set()
             if satellite is not None:
