@@ -26,7 +26,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - 10 background services and timers disabled.
   - The apt cache was cleaned.
 
-## Makerspace bring-up (2026-12-04 afternoon)
+## Makerspace bring-up (2026-12-04 afternoon, first pass)
 
 - **ZED SDK 5.6.0** (`ZED_SDK_Tegra_L4T39.2_v5.6.0.zstd.run`, the official Stereolabs build for L4T 39.2) is installed in `/usr/local/zed`, with `pyzed` 5.6.0 for the system Python. It was installed with `silent skip_od_module skip_tools`, and the installer is kept in `~/roboat-gcs/downloads/`. Pilot still reads both ZEDs through V4L2, so the SDK lists them as NOT AVAILABLE while Pilot runs. Moving the ZEDs to the SDK, including the ZED IMU and depth, is G5. The Argus/ZED-X daemon warnings only concern GMSL cameras and can be ignored.
 - **Release `6bba2ad`** turns on the OAK IMU: the OAK preview gets `--imu-output`, and the recorder gets `--oak-imu`.
@@ -47,26 +47,44 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## In progress
 
-- **Go to point, working tree based on `4b2a774`.** Automation defaults to Virtual. Go to point uses an armed Pilot lease, a separate operator heartbeat, and the normal drive mixer. The Simulation test sends commands through `run_link` and `SimulatedLink` toward a target 30 m east. The Real-time trial is pending. With propulsion power isolated, verify steering and gyro sign, outdoor fix age and accuracy, both stop paths, and neutral on heartbeat loss. For an approved first water run, keep the props and route clear, tether in open water with room to turn, set 10% and a nearby target, and assign a spotter to the physical kill switch before confirming. [Ground Control guide](docs/ground-control.md#go-to-point) · [Guidance and safety tests](tests/test_goto.py)
+Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the later OAK unit flags were applied directly from `main`.
 
-- **ZED 2i HID IMUs, pending integration, deployment, and on-boat verification.** The publisher reads each camera's HID interface while Pilot uses V4L2 for video. It maps ports `2.1` and `4.1.1` to the two Sensors cards and publishes 50 ms windows. OAK remains the lab's `imu` source. Offline run `zed-hid-imu-windows-20261204` passed 323 tests with both Python discovery commands. Synthetic tests covered report validity and scales, HID requests, USB discovery, 400 Hz input, keepalive, reconnect, Ground Control freshness, and installer wiring. Installer shell syntax and the live and stale JavaScript readouts passed. Desktop and phone rendering remain pending after headless Edge timed out. On the boat, verify simultaneous V4L2 video and approximately 400 Hz for both IMUs, approximately 9.8 m/s² at rest, and recovery after unplugging each camera. [Ground Control guide](docs/ground-control.md#zed-2i-imus-in-sensors) · [HID tests](tests/test_zed_hid_imu.py) · [Ground Control tests](tests/test_gcs_gateway.py) · [Deployment tests](tests/test_deploy_units.py)
-
-- **Uno monitor, pending deployment (`bfe4c3d`).** Simulation keeps the configured Uno port open for STOP and neutral U92 exchanges while the controls stay virtual. Sensors, Testing, and the recorder can show the physical controller feedback with the `uno-monitor` source.
-- **Sensor rates and Servo labels, pending merge and deployment (`10055d1`).** Motor and safety share a 20 Hz poll and publish changes with a 0.5 s heartbeat in both Pilot modes. Ground Control uses Servo in operator text.
-
-- **Balanced camera profiles, GPS and OAK IMU, working tree only.** The default ZED ladder starts at HD720 60 fps on USB 3 and VGA 30 fps on USB 2. OAK RGB requests 1280×800 at 60 fps with device MJPEG, and 640×400 depth requests 60 fps with 30 and 15 fps fallbacks. Previews are capped at 30 fps. The OAK IMU requests calibrated reports where available and tries 500/400, 250/200, and 200/200 Hz. The GPS unit requests 10 Hz over native USB. On-boat measurements remain pending for both ZEDs on the shared USB buses, OAK RGB and depth under simultaneous load, OAK rotation, stationary IMU magnitude and achieved rates, and GPS update acceptance and cadence. [Ground Control guide](docs/ground-control.md) · [Propulsion Lab guide](docs/propulsion-testing.md)
+- **Deployed and checked on the boat (2026-12-04 evening):**
+  - **Uno monitor mode:** in Simulation, Pilot keeps the Uno port open and sends only STOP and neutral U92 frames. `/api/status` `uno` reads connected, monitor, disarmed, 0/0.
+  - **Servo labels:** "Actuator" is now "Servo" in the operator UI. API keys still use `actuator`.
+  - **ZED 2i IMUs:** read over HID without the SDK (`roboat-zed-imu.service`). Measured 412 and 392 Hz, and |a| 9.79 and 9.85 m/s² at rest.
+  - **ZED video:** the profile ladder lands at VGA 1344×376 @ 15 fps on the shared USB 2 bus.
+  - **GPS:** set to 10 Hz with UBX-CFG-RATE in RAM. It's indoors with no fix, so the delivered rate is unverified.
+  - **SSH:** key-only, and port 22 is allowed only on `end0`, `tailscale0` and `lo` (`roboat-ssh-guard.service`). The first install hit a boot-order cycle with `ssh.socket`; it was fixed in `main` and re-applied.
+- **Settings → Cameras and sampling** (`sensor-settings.json` in the Pilot state dir):
+  - The ZEDs apply changes live in Pilot. The OAK preview, ZED IMU and recorder services follow the file.
+  - Everything defaults to "max". "max" means the CLI defaults in each unit, then each sensor's own fallback ladder.
+  - Not yet exercised from the browser on the boat.
+- **Go to point (Automation tab):**
+  - It's a Pilot drive source, so it uses the armed operator lease, a separate 1 s operator heartbeat, the normal mixer and its limits, STOP and manual override.
+  - Run gates: GPS age < 1 s and accuracy < 5 m, a 200 m range, an optional geofence, a 5 min cap, and a Real-time confirmation that the props are clear and someone is at the kill switch.
+  - Proven in tests only (a sim boat reaching a point 30 m away). Not yet clicked through on the boat, and nobody has armed it.
+  - Before the first water run: isolate propulsion power and check steering and gyro sign, then use 10 % thrust, a nearby target and a spotter on the kill switch. [Ground Control guide](docs/ground-control.md#go-to-point)
+- **OAK-D Pro W:** it runs from USB power on the Jackery until a PoE supply arrives.
+  - At 1280×800 @ 60 fps (and also at 30) it crashed ("ping was missed", "Device crashed") and then dropped off the network until power-cycled.
+  - The unit now starts at 640×400 @ 15 fps, depth 5 fps, IMU 100 Hz: the setup that ran steadily earlier that day. It still needs a power cycle and a recheck.
+  - Its IMU reads |a| ≈ 7.96 m/s² at rest, against 9.8 on both ZEDs. That looks like the sensor or its calibration; it's unexplained.
 
 ## Blocked (needs the boat or sensors)
 
-- ZED, OAK and GPS are not attached at the dorm. Camera routes return 404/503 there, which is expected. Still unchecked: MJPEG frame rate and latency on the real cameras, OAK depth images and statistics, and an outdoor GPS fix with a prefetched satellite map.
-- The checks from the 2026-12-03 water test are still open: steering direction, motor selector, U92 neutral and signal loss, balance values, servo travel. See [docs/hardware.md](docs/hardware.md).
-- The Jetson clock is not synchronized: `timedatectl` reports no sync, and the clock was about 7.5 h behind. NTP needs an uplink with internet access. Fix it before fusing sensors or comparing logs.
+- **OAK** needs a proper PoE supply. Then raise its rates in Settings and find the steady ceiling.
+- **ZED video** is capped by USB 2 until USB 3 cables arrive. The ladder steps up on its own.
+- **No GPS fix indoors.** Outdoor checks: fix accuracy, the 10 Hz delivered rate, the satellite tile cache, and Go to point.
+- **Water-test checks** from 2026-12-03 are still open: steering direction, motor selector, U92 neutral and signal loss, balance values, servo travel. The boat is being rewired; see [docs/hardware.md](docs/hardware.md) for the pinout.
+- **The Jetson clock isn't synchronized** (no internet uplink for NTP).
+- **Wiring to fix:** separate 5 V UBEC for the servo, and 10 kΩ pull-downs on the MD30C PWM inputs. See [docs/future-sensors.md](docs/future-sensors.md).
 
 ## Next
 
-1. On every phone and laptop, trust the **new** CA from `/etc/roboat/tls/roboat-pilot-ca.crt`. The old CA no longer matches. On Windows, use the README steps. Windows `curl` needs `--ssl-no-revoke` with this private CA.
-2. Do the bench check with sensors attached: camera fps and latency in Sensors and Testing, OAK depth, a mount save in Settings, then an Automation run. Automation stays virtual.
-3. G5 (ZED SDK as the single owner of each camera) and G6 (extrinsic checks against measured buoys), from the task manifest.
+1. Buoy detection shown on the map. This waits for the owner's go-ahead because of the agent budget.
+2. On the boat: try Settings → Cameras and sampling, and Go to point in Simulation.
+3. On every phone and laptop, trust the **new** CA from `/etc/roboat/tls/roboat-pilot-ca.crt`.
+4. G5 (ZED SDK depth, which needs USB 3) and G6 (extrinsic checks against measured buoys).
 
 ## Decisions
 
