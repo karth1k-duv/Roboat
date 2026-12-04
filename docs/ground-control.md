@@ -1,6 +1,6 @@
 # Roboat Ground Control
 
-Ground Control brings Pilot, Testing, Sensors, Logs, and Settings into the same website. Pilot remains the control process. A separate loopback recorder handles experiment data, so sensor or archive work cannot hold the Uno command lock.
+Ground Control brings Pilot, Testing, Sensors, Automation, Logs, and Settings into the same website. Pilot remains the control process. A separate loopback recorder handles experiment data, so sensor or archive work cannot hold the Uno command lock.
 
 ## Run the local preview
 
@@ -10,20 +10,21 @@ From the repository root:
 python -m roboat.simulation.gcs_preview
 ```
 
-Open [Ground Control](http://127.0.0.1:8090/). Testing, Sensors, Logs, Settings, camera feeds, and GPS need no password. Enter the preview password `preview` only for Pilot controls. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
+Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automation, Logs, Settings, camera feeds, and GPS needs no password. Use the preview password `preview` for Pilot controls, Automation commands, saving sensor positions, and saving satellite tiles. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
 
 1. In **Pilot**, use the existing Map, Cameras, Telemetry, and control bindings. The top navigation keeps Pilot status, recording state, and **E-STOP** visible. Leaving Pilot keeps the drive session armed but sends neutral, so the motors stop; it ends the servo session. If drive packets stop for 0.35 s the server holds every motor at zero ("Link paused · motors stopped") and thrust resumes only after a neutral packet; after 60 s without packets it disarms. Closing the page, STOP, Esc, Xbox B, a mode change, the Monitor layout and gate runs still disarm at once.
-2. In **Testing**, choose a category, experiment, and sources. Start recording, add event markers, then stop recording. Recording commands go to the recorder. Motor and actuator commands stay in Pilot.
-3. In **Sensors**, inspect active and missing sources. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes. JPEG frame status comes from the shared camera provider. **Settings** also controls display units and preferred camera in this browser.
+2. In **Testing**, choose a category, experiment, and sources. Select **Camera** for live previews while testing. Start recording, add event markers, then stop recording. Recording commands go to the recorder. Motor and actuator commands stay in Pilot.
+3. In **Sensors**, inspect active and missing sources. Camera cards show live previews, timestamps with their time source, and frame age. The OAK depth preview adds distance statistics and the fraction of pixels with valid depth when configured. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes.
 4. In **Logs**, filter recordings, review reports, replay raw observations, compare runs, or export CSV, JSON, and JSONL.
+5. In **Settings**, choose display units and a preferred Pilot preview. Edit and save versioned JSON geometry under **Sensor positions**. See [sensor mounting geometry](localization.md#sensor-mounting-geometry).
 
 ## Data paths
 
 | Source | Data path |
 | --- | --- |
 | Arduino Uno | Pilot already owns the serial link. The recorder reads requested and applied PWM through Pilot status. |
-| ZED cameras | Pilot opens each configured preview once. JPEG routes and camera health are shared with Testing and Sensors. Intentional preview throttling is distinct from dropped capture frames. |
-| OAK-D Pro W | The optional `server.py --oak-preview FILE` reads a recent bounded JPEG. The `roboat.sensors.oak_preview` provider owns the camera and publishes the file by atomic replacement. |
+| ZED cameras | Pilot opens each configured preview once. Testing and Sensors share the RGB feeds and camera health. The host timestamps frames on receive. Intentional preview throttling is distinct from dropped capture frames. ZED depth requires the ZED SDK. |
+| OAK-D Pro W | The `roboat.sensors.oak_preview` provider owns the camera. Pilot reads its JPEG via `--oak-preview FILE` and reports the host file write time. With stereo depth enabled, Pilot also serves the depth JPEG and host-receive timestamp from `--oak-depth-dir DIR`. |
 | USB GNSS | The recorder keeps receiver ground speed, position, UTC, and host receipt time. GGA can add fix quality, satellites, and HDOP. GST can provide an estimate in meters when the receiver emits it. |
 | IMU | The recorder interface accepts sensor-frame measurements. Live orientation, camera sharing, and installation alignment still need validation. |
 | Network and computing | The recorder samples measured Pilot loopback HTTP latency and available CPU, memory, and disk capacity. The website measures its own browser round trip. Wi-Fi range, packet loss, GPU load, and thermal values need independent measurement sources. |
@@ -40,10 +41,10 @@ Join the Roboat Wi-Fi and open `https://10.42.43.1:8443/` on a phone or laptop. 
 
 Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data without a password, including GPS position, recordings, and exports. They can also start and stop recordings and add markers and notes. These recorder commands do not drive motors or actuators.
 
-- Arm, drive, gate practice, mode changes, STOP, and actuator commands still require the installed Pilot password. Ground Control browser requests never send it.
+- Arm, drive, gate practice, mode changes, STOP, actuator commands, Automation commands, sensor position saves, and satellite prefetch require the installed Pilot password. Enter it on the Pilot tab before switching to Settings, Automation, or the GPS map tools.
 - Open data routes answer only when the `Host` header names the listener address and port that received the connection. A loopback listener also accepts `localhost`. This blocks DNS-rebinding pages. Forwarded host headers are ignored, and there is no CORS support.
 - Recorder commands also require a same-origin browser `Origin`, and `Sec-Fetch-Site: same-origin` when the browser sends it. JSON request bodies are limited to 4096 bytes.
-- The listeners, TLS settings, and services are unchanged. A small, bounded WebSocket streams public Pilot and recording status. Camera previews use separate JPEG requests, and the safety path does not depend on the WebSocket.
+- A small, bounded WebSocket streams public Pilot and recording status. Camera previews prefer MJPEG and fall back to single JPEG requests while retrying the stream. ZED and OAK RGB previews target 15 fps by default. Pilot's `--camera-preview-fps` caps the ZED and shared RGB preview rate, and the OAK publisher's `--fps` sets its RGB publishing rate. The OAK depth publisher defaults to 5 fps.
 
 The GPS map defaults to **Satellite**. The Pilot server fetches and caches Esri World Imagery, with source credit displayed on the map. Use `--tile-cache DIR` to change the cache location (default `~/roboat-gcs/tiles/sat`), `--tile-url TEMPLATE` to change the imagery endpoint, or `--no-satellite` to disable the satellite layer. Offline, the server serves cached satellite tiles and the track continues over a plain background wherever tiles are missing. Choose **Plain** for the track alone or **Local tiles** when Pilot has a `z/x/y.png` directory configured with `--offline-tiles PATH`.
 
@@ -51,7 +52,7 @@ Before going on the water, connect the Jetson to IU Guest Wi-Fi, enter the pilot
 
 ## Automation
 
-Use **Automation** to place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. Automation runs in shadow mode and never sends commands to motors or actuators. A run continues if you switch tabs.
+Use **Automation** to place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. The map centers on the last real GPS fix before planning when one is available. The draft keeps its starting location as new fixes arrive. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. A run continues if you switch tabs.
 
 `GET /api/gcs/automation/state` is open on the Ground Control listener and reports `mode: "virtual"` and `motor_output: false`. `POST /api/gcs/automation/{plan,start,pause,stop}` requires the existing Pilot password in `X-Pilot-Password`. In the local preview, use `preview`.
 
@@ -71,8 +72,11 @@ For the OAK provider, identify the camera on the PoE network first. The Jetson h
 
 ```bash
 ~/roboat-gcs/hardware/oak-venv/bin/python ~/roboat-gcs/hardware/oak_preview.py \
-  --ip <verified-camera-ip> --device-id <verified-device-id> --output <shared-jpeg>
+  --ip <verified-camera-ip> --device-id <verified-device-id> --output <shared-jpeg> \
+  --depth-output-dir <shared-depth-dir>
 ```
+
+Set Pilot's `--oak-depth-dir` to the same directory to show depth in Sensors and Testing.
 
 The actual camera address, PoE link and valid live frames still need a bench check. The two ZED previews work through V4L2. This Jetson reports L4T 39.2.2. Stereolabs lists ZED SDK 5.6 for the L4T 39.2 branch. SDK depth and IMU need the matching installer, USB link checks, and a single camera owner. [Stereolabs supported platforms](https://docs.stereolabs.com/docs/development/zed-sdk/supported-platforms)
 
