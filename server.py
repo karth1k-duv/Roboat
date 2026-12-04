@@ -22,6 +22,7 @@ from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, 
 from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
 from roboat.core.mounts import DEFAULT_ACTIVE_PATH, REPO_DEFAULT, MountConflict, MountStore
+from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS
 
 
@@ -633,6 +634,9 @@ class PilotHandler(BaseHTTPRequestHandler):
                 return
 
     def do_POST(self):
+        if self.path == PREFETCH_ROUTE:
+            self.gcs_prefetch(write=True)
+            return
         if self.path.startswith("/api/gcs/"):
             self.gcs_lab("POST")
             return
@@ -757,7 +761,18 @@ class PilotHandler(BaseHTTPRequestHandler):
                 self.reply(200, result)
             return
         gateway = getattr(self.server, "gcs", None)
-        if gateway is None:
+        if self.path.startswith(SATELLITE_ROUTE) or self.path == SATELLITE_ROUTE.rstrip("/"):
+            if self.gcs_host() is not None:
+                key = parse_tile_path(self.path)
+                cache = gateway.satellite if gateway else None
+                tile = cache.get(*key) if cache is not None and key else None
+                if tile is None:
+                    self.reply(404, {"error": "Satellite tile is unavailable."})
+                else:
+                    self.reply(200, *tile)
+        elif self.path == PREFETCH_ROUTE:
+            self.gcs_prefetch()
+        elif gateway is None:
             self.reply(503, {"error": "Ground Control services are unavailable."})
         elif self.path == "/api/gcs/health":
             self.reply(200, gateway.health())
@@ -776,6 +791,47 @@ class PilotHandler(BaseHTTPRequestHandler):
                 self.reply(200, data, "image/png")
         else:
             self.gcs_lab("GET")
+
+    def gcs_prefetch(self, *, write=False):
+        if self.gcs_host() is None:
+            return
+        if write:
+            password = self.headers.get("X-Pilot-Password", "")
+            control = self.server.control
+            if not password or not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
+                self.reply(401, {"error": "Check the pilot password."})
+                return
+        gateway = self.server.gcs
+        cache = gateway.satellite if gateway else None
+        if cache is None:
+            self.reply(404, {"error": "Satellite tiles are disabled."})
+            return
+        if not write:
+            self.reply(200, cache.prefetch_status())
+            return
+        try:
+            if self.headers.get("Transfer-Encoding") is not None:
+                raise ValueError
+            body = self.read_body() if int(self.headers.get("Content-Length", "0")) != 0 else {}
+        except (Rejected, ValueError):
+            self.reply(400, {"error": "Send a JSON object of at most 512 bytes."})
+            return
+        if "lat" not in body and "lon" not in body:
+            position = gateway.latest_tile_position()
+            if position is None:
+                self.reply(409, {"error": "No GPS fix. Pan the map and save the map centre instead."})
+                return
+        else:
+            position = body.get("lat"), body.get("lon")
+        try:
+            result = cache.start_prefetch(*position)
+        except ValueError as error:
+            self.reply(400, {"error": str(error)})
+        else:
+            if result.get("busy"):
+                self.reply(409, {**result, "error": "A map download is already running."})
+            else:
+                self.reply(202, result)
 
     def gcs_lab(self, method):
         gateway = getattr(self.server, "gcs", None)
@@ -951,6 +1007,10 @@ def main():
     parser.add_argument("--mounts", type=Path, default=os.environ.get("ROBOAT_MOUNTS", DEFAULT_ACTIVE_PATH),
                         help="active sensor mounting configuration JSON file")
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
+    parser.add_argument("--tile-cache", type=Path, default=Path.home() / "roboat-gcs" / "tiles" / "sat",
+                        help="satellite tile cache directory")
+    parser.add_argument("--tile-url", default=DEFAULT_URL, help="HTTP(S) tile URL with {z}, {x}, and {y}")
+    parser.add_argument("--no-satellite", action="store_true", help="disable satellite tile downloads")
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
     parser.add_argument("--oak-depth-dir", type=Path, help="directory containing the OAK depth JPEG and JSON")
@@ -979,6 +1039,10 @@ def main():
         help="combined estimated current budget, 0 to 60 A; 60 permits full PWM on both motors",
     )
     args = parser.parse_args()
+    try:
+        tile_url_host(args.tile_url)
+    except ValueError as error:
+        parser.error(str(error))
     if not 1 <= args.max_power <= 100:
         parser.error("--max-power must be between 1 and 100")
     if args.max_total_pwm is not None and not 0 <= args.max_total_pwm <= 200:
@@ -1083,7 +1147,8 @@ def main():
         camera_previews[OAK_DEPTH_JPEG] = SharedJpegPreview(
             args.oak_depth_dir / "oak-depth.jpg", "OAK-D Pro W depth",
         )
-    gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles)
+    satellite = None if args.no_satellite else TileCache(args.tile_cache, args.tile_url)
+    gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles, satellite=satellite)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
     mounts = MountStore(args.mounts, REPO_DEFAULT)
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts}
@@ -1119,6 +1184,8 @@ def main():
         finally:
             control.stop()
             done.set()
+            if satellite is not None:
+                satellite.stop()
             control.wake_link.set()
             control.poll_link.set()
             worker.join(timeout=1)
