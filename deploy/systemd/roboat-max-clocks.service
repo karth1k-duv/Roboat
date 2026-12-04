@@ -1,0 +1,11 @@
+[Unit]
+Description=Roboat: lock Jetson clocks at the current power mode maximum
+After=nvpmodel.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/jetson_clocks
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

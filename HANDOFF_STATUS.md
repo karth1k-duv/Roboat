@@ -17,11 +17,20 @@ All changes were made with the owner's OK in the project thread. Each Pilot rele
 | `roboat-live` (Pilot on `https://10.42.43.1:8443/`) | release `ea0491e` | `97-gcs-release-ea0491e.conf` (same ExecStart as `93-zed2-hub-port.conf`, with the second ZED on hub port `4.1.1`) |
 | `roboat-propulsion-lab` (recorder) | release `c530491` | `91-gcs-release-c530491.conf` |
 | `roboat-oak-preview` | `~/roboat-gcs/hardware/oak_preview.py --rotate-180` | `roboat-oak-preview.service.d/50-rotate-180.conf` |
-| `roboat-monitor` (old 8082 LAN Monitor) | still active | Superseded by the Ground Control Monitor layout. Retire it (MERGE_PLAN T7). |
+| `roboat-max-clocks` | `jetson_clocks` once at boot | [deploy/systemd/roboat-max-clocks.service](deploy/systemd/roboat-max-clocks.service) |
 
 Checked after the last restart: the page, health and all three cameras (two ZEDs and the OAK) returned 200, arming without the password returned 401, and status showed Simulation, disarmed and PWM 0/0.
 
 To roll back Pilot, delete the highest `9x-gcs-release-*.conf`, run `sudo systemctl daemon-reload`, and restart `roboat-live`. The previous release directory is still in place.
+
+## Jetson system tuning (2026-12-04, at the owner's request)
+
+- **Removed:** the old 8082 LAN Monitor. Its unit is backed up in `~/roboat-gcs/backups/monitor-removed-20261203151307/`, and its code is deleted from `main`.
+- **Desktop off:** the default target is now `multi-user.target`, and `gdm` is stopped. No display was connected. Restore with `sudo systemctl set-default graphical.target`.
+- **Disabled services:** `gnome-remote-desktop`, `iperf3` (an open test server), `kerneloops`, `ModemManager` (it probes `/dev/ttyACM*` and can interfere with the Uno), `bluetooth`, `switcheroo-control`. Re-enable any of them with `sudo systemctl enable --now <name>`. The before-state is in `~/roboat-gcs/backups/slim-20261203151352/`.
+- **Kept:** NetworkManager, wpa_supplicant, tailscaled, ssh, docker/containerd (ROS container), the nvidia services, and avahi.
+- **Clocks:** `roboat-max-clocks` locks CPU, GPU and memory clocks at the power mode's maximum on every boot. The power mode is still **MODE_30W**, with 8 cores at 1.73 GHz and the GPU at 612 MHz. **MAXN** (12 cores, the highest NVIDIA-supported setting) needs a reboot to switch. The NVIDIA tools don't support clocking above MAXN. Undo with `sudo systemctl disable --now roboat-max-clocks` and `sudo jetson_clocks --restore ~/roboat-gcs/backups/slim-20261203151352/l4t_dfs.conf`.
+- **Persistent journal:** `/var/log/journal` now exists, so logs survive a reboot. `last -x` shows five boots on 2026-12-03 with no clean shutdowns. That points to power loss or crashes, and the cause is still unknown. After the next unexpected restart, check `journalctl -b -1 -e`.
 
 ## Uno firmware (flashed 2026-12-03, with the owner's OK)
 
@@ -66,7 +75,7 @@ To roll back Pilot, delete the highest `9x-gcs-release-*.conf`, run `sudo system
 | T2 capture Jetson units into `deploy/` and one installer | Open. `deploy/jetson.cmd` still installs the older `roboat-sim` flow. Releases are deployed by hand as described above. |
 | T3 Tailscale listener, T4 Wi-Fi uplink script, T5 network panel | Open. |
 | T6 retire the standalone propulsion page | Open. |
-| T7 retire the 8082 LAN Monitor | Open. The service is still active on the Jetson. |
+| T7 retire the 8082 LAN Monitor | Done 2026-12-04. |
 | T8 U92 control | Done, with a simpler design than §7: no separate U92 arm and no `u92-signal.json` gate. The owner asked for the U92s running now. |
 | T9 live localization | Open, needs hardware. |
 | T10 Uno compile in CI | Open. |
