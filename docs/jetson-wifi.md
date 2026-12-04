@@ -9,7 +9,7 @@ NetworkManager profile `IU-Guest-Uplink` (UUID `dabc6038-71dd-4763-830b-ced4c8bf
 | Setting | Value | Why |
 | --- | --- | --- |
 | `802-11-wireless.ssid` | `IU Guest` | Open network, no security section and no stored credentials |
-| `connection.autoconnect` | `no` | Bring it up on purpose. It does not return after a reboot. |
+| `connection.autoconnect` | `yes` (since 2026-12-04) | Connects whenever IU Guest is in range and stays idle otherwise. Set by [`deploy/network/install-wifi-uplink.sh`](../deploy/network/install-wifi-uplink.sh); `--off` turns it back to `no`. |
 | `ipv4.method` | `auto` | DHCP |
 | `ipv4.route-table` | `200` | The DHCP default route and subnet route go to table 200, not `main` |
 | `ipv4.routing-rules` | `priority 32770 iif lo table 200` | Only traffic the Jetson originates uses table 200, after `main` (32766) and `default` (32767) |
@@ -31,7 +31,7 @@ During the first activation, a transient `systemd-run` timer (`iu-guest-deadman`
 
 - Bring it up: `sudo nmcli con up IU-Guest-Uplink`
 - Take it down or revert: `sudo nmcli con down IU-Guest-Uplink` and, to remove it, `sudo nmcli con delete IU-Guest-Uplink`. Neither command affects `Roboat-EAP`.
-- Bring it up at boot (not enabled): `sudo nmcli con mod IU-Guest-Uplink connection.autoconnect yes`
+- Autoconnect is on (2026-12-04). After it was enabled, the main table was unchanged, table 200 had the DHCP default route, the Ubuntu connectivity check returned 204, and Tailscale came back online as `roboat-jetson` (100.107.197.0).
 
 ## Evidence (2026-12-02, 23:36–23:38 UTC, laptop on the Roboat network, wired SSH)
 
