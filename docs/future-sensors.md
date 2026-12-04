@@ -57,14 +57,9 @@ What we can't measure: battery voltage, battery current or energy, the current e
 - **Part:** a small magnet on each prop hub and a potted, waterproof Hall sensor next to it on the lower unit, giving one pulse per turn.
 - **Note:** the shafts are underwater, so this is the hardest item to build reliably. As far as we know, the U92 ESCs don't report RPM. Motor current plus GPS speed covers most of what RPM would tell us, so build this last.
 
-### Also worth adding: Jetson supply voltage
-
-- **Part:** a TI INA228 power monitor board with a suitable shunt on the Jetson's supply rail.
-- **Why:** the Jetson has restarted on its own several times with no software error. A logged supply voltage shows whether those were brownouts.
-
 ## 3. One sensor board, separate from the motor Uno
 
-Everything in priorities 2–4, the INA228 and any RPM pulses should go on **one small dedicated board** connected to the Jetson by USB. An ESP32-S3 or an Arduino Nano Every both work.
+Everything in priorities 2–4 and any RPM pulses should go on **one small dedicated board** connected to the Jetson by USB. An ESP32-S3 or an Arduino Nano Every both work.
 
 Keep this board separate from the Uno that drives the motors. That keeps the motor firmware small and safety-focused, and adding sensors never means reflashing it.
 
@@ -73,7 +68,6 @@ Suggested connections on the sensor board:
 | Signal | Interface |
 |---|---|
 | ADS1115 (4 × ACS758 outputs) | I²C |
-| INA228 (Jetson supply) | I²C, same bus, different address |
 | DS18B20 chain | 1 digital pin, 4.7 kΩ pull-up |
 | Leak probes | Digital inputs |
 | E-stop status (through an optocoupler) | Digital input |
@@ -90,7 +84,7 @@ The software already has slots for these readings. The recorder stores `voltage_
 {"asset_id": "MK2", "current_a": 17.9, "temperature_c": 40.8}
 {"asset_id": "U92-1", "current_a": 6.1, "temperature_c": 35.0}
 {"asset_id": "U92-2", "current_a": 6.3, "temperature_c": 34.7}
-{"asset_id": "electronics", "voltage_v": 19.4, "current_a": 2.1, "temperature_c": 38.5}
+{"asset_id": "electronics", "temperature_c": 38.5}
 {"asset_id": "hull", "leak": false, "estop_pressed": false}
 ```
 
