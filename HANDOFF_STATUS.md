@@ -67,7 +67,8 @@ Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the
   - Before the first water run: isolate propulsion power and check steering and gyro sign, then use 10 % thrust, a nearby target and a spotter on the kill switch. [Ground Control guide](docs/ground-control.md#go-to-point)
 - **OAK-D Pro W:** it runs from USB power on the Jackery until a PoE supply arrives.
   - At 1280×800 @ 60 fps (and also at 30) it crashed ("ping was missed", "Device crashed") and then dropped off the network until power-cycled.
-  - The unit now starts at 640×400 @ 15 fps, depth 5 fps, IMU 100 Hz: the setup that ran steadily earlier that day. It still needs a power cycle and a recheck.
+  - The unit now starts at 640×400 @ 15 fps, depth 5 fps, IMU 100 Hz.
+  - After a power cycle at 22:30 UTC it still crashed within a minute at those settings. The `6bba2ad` code that ran earlier crashed too, 3 times in 70 s, so this is the power supply, not the software. The OAK needs a real PoE supply.
   - Its IMU reads |a| ≈ 7.96 m/s² at rest, against 9.8 on both ZEDs. That looks like the sensor or its calibration; it's unexplained.
 
 ## Blocked (needs the boat or sensors)
