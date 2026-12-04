@@ -1,6 +1,7 @@
 """Low-bandwidth camera preview providers for the Pilot server."""
 
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import math
 import os
@@ -16,10 +17,29 @@ _STALE_AFTER_SECONDS = 2.0
 _RATE_WINDOW_SECONDS = 10.0
 DEFAULT_PREVIEW_FPS = 30.0
 MAX_PREVIEW_FPS = 30.0
-DEFAULT_CAPTURE_FPS = 30.0
-FALLBACK_CAPTURE_FPS = 15.0
 _CAPTURE_CHECK_SECONDS = 2.0
 _MIN_CAPTURE_RATE_FRACTION = 0.90
+ZED_PROFILES = ("auto", "hd720", "vga")
+
+
+class ZedMode(NamedTuple):
+    family: str
+    width: int
+    height: int
+    fps: float
+
+    def label(self):
+        return f"{self.family.upper()} {self.width}x{self.height}@{self.fps:g}"
+
+
+_ZED_MODES = (
+    ZedMode("hd720", 2560, 720, 60),
+    ZedMode("hd720", 2560, 720, 30),
+    ZedMode("vga", 1344, 376, 100),
+    ZedMode("vga", 1344, 376, 60),
+    ZedMode("vga", 1344, 376, 30),
+    ZedMode("vga", 1344, 376, 15),
+)
 
 
 def frame_rate(value):
@@ -31,6 +51,44 @@ def frame_rate(value):
 
 def preview_rate(value):
     return min(frame_rate(value), MAX_PREVIEW_FPS)
+
+
+def usb_link_speed(video_device, sysfs=Path("/sys/class/video4linux")):
+    """Read the nearest USB device speed, in Mbps, for a resolved /dev/videoN."""
+    try:
+        device = (sysfs / video_device.name / "device").resolve(strict=True)
+    except OSError:
+        return None
+    for parent in (device, *device.parents):
+        try:
+            speed = float((parent / "speed").read_text(encoding="ascii").strip())
+        except (OSError, ValueError):
+            continue
+        if math.isfinite(speed) and speed > 0:
+            return speed
+    return None
+
+
+def zed_modes(profile, capture_fps, speed):
+    modes = [mode for mode in _ZED_MODES if profile in ("auto", mode.family)]
+    # Stereolabs limits USB 2 operation to VGA at 30 fps.
+    if speed is not None and speed <= 480:
+        modes = [mode for mode in modes if mode.family == "vga" and mode.fps <= 30]
+    if capture_fps is None:
+        return modes
+    allowed = [mode for mode in modes if mode.fps <= capture_fps]
+    if modes and not allowed and profile == "hd720" and capture_fps >= 15:
+        allowed.append(modes[-1]._replace(fps=15))
+    return allowed
+
+
+def _left_eye(cv, stereo):
+    height, width = stereo.shape[:2]
+    width //= 2
+    left = stereo[:, :width]
+    if width > 1280:
+        left = cv.resize(left, (1280, round(height * 1280 / width)), interpolation=cv.INTER_AREA)
+    return left
 
 
 class PreviewFrame(NamedTuple):
@@ -148,10 +206,15 @@ class CameraPreview(_PreviewSource):
     """Capture one V4L2 stream and retain only its latest JPEG preview."""
 
     def __init__(self, cv, device, done, name=None, *, preview_fps=DEFAULT_PREVIEW_FPS,
-                 capture_fps=DEFAULT_CAPTURE_FPS):
+                 capture_fps=None, zed_profile="auto"):
         super().__init__(preview_fps)
         self._lock = threading.Condition()
-        self._capture_fps = frame_rate(capture_fps)
+        self._capture_fps = None if capture_fps is None else frame_rate(capture_fps)
+        if zed_profile not in ZED_PROFILES:
+            raise ValueError(f"Unknown ZED profile: {zed_profile}")
+        self._zed_profile = zed_profile
+        self._mode = None
+        self._usb_speed = None
         self._device = device
         self._done = done
         self._cv = cv
@@ -177,59 +240,71 @@ class CameraPreview(_PreviewSource):
         with self._lock:
             frame = self._frame
             snapshot = self._status.status(frame, timestamp_source="host_receive")
+            snapshot.update(capture_profile=self._mode.label() if self._mode else None,
+                            usb_speed_mbps=self._usb_speed)
+            if self._mode is None:
+                snapshot["capture_fps"] = None
         return snapshot
 
     def _capture(self):
         cv = self._cv
-        capture_fps = preferred_fps = self._capture_fps
         while not self._done.is_set():
-            camera = cv.VideoCapture()
             try:
                 # V4L2 in OpenCV expects a /dev/video device, even when configured by USB port.
                 video_device = Path(self._device).resolve(strict=True)
-                if camera.open(str(video_device), cv.CAP_V4L2):
-                    self._read_frames(cv, camera, capture_fps)
-                else:
-                    self._failure("open_failures", "Camera could not be opened")
-            except Exception as error:
-                self._failure("open_failures", str(error))
-            finally:
+                speed = usb_link_speed(video_device)
                 with self._lock:
-                    # Keep a working fallback across reconnects, but retry the
-                    # requested mode if neither rate could produce any frames.
-                    if self._status._capture_times:
-                        preferred_fps = capture_fps
-                    self._status.online = False
-                    self._frame = None
-                    self._status._capture_times.clear()
-                    self._status._preview_times.clear()
-                camera.release()
-            if capture_fps > FALLBACK_CAPTURE_FPS:
-                capture_fps = FALLBACK_CAPTURE_FPS
-                continue
-            capture_fps = preferred_fps
+                    self._usb_speed = speed
+                modes = zed_modes(self._zed_profile, self._capture_fps, speed)
+                if not modes:
+                    self._failure("open_failures", "No ZED mode matches the profile, rate limit, and USB speed")
+                for mode in modes:
+                    if self._done.is_set():
+                        break
+                    self._try_mode(cv, video_device, mode)
+            except OSError as error:
+                with self._lock:
+                    self._usb_speed = None
+                self._failure("open_failures", str(error))
             self._done.wait(2)
+
+    def _try_mode(self, cv, device, mode):
+        camera = cv.VideoCapture()
+        try:
+            if camera.open(str(device), cv.CAP_V4L2):
+                with ThreadPoolExecutor(max_workers=1, thread_name_prefix="zed-jpeg") as writer:
+                    self._read_frames(cv, camera, mode, writer)
+            else:
+                self._failure("open_failures", "Camera could not be opened")
+        except Exception as error:
+            self._failure("open_failures", str(error))
+        finally:
+            camera.release()
+            with self._lock:
+                self._mode = None
+                self._status.online = False
+                self._frame = None
+                self._status._capture_times.clear()
+                self._status._preview_times.clear()
 
     def _failure(self, kind, error):
         with self._lock:
             setattr(self._status, kind, getattr(self._status, kind) + 1)
             self._status.last_error = error or kind
 
-    def _read_frames(self, cv, camera, capture_fps):
-        camera.set(cv.CAP_PROP_FRAME_WIDTH, 1344)
-        camera.set(cv.CAP_PROP_FRAME_HEIGHT, 376)
-        camera.set(cv.CAP_PROP_FPS, capture_fps)
+    def _read_frames(self, cv, camera, mode, writer):
+        camera.set(cv.CAP_PROP_FRAME_WIDTH, mode.width)
+        camera.set(cv.CAP_PROP_FRAME_HEIGHT, mode.height)
+        camera.set(cv.CAP_PROP_FPS, mode.fps)
         reported_fps = camera.get(cv.CAP_PROP_FPS)
-        minimum_fps = capture_fps * _MIN_CAPTURE_RATE_FRACTION
-        fast = capture_fps > FALLBACK_CAPTURE_FPS
-        if fast and 0 < reported_fps < minimum_fps:
+        minimum_fps = mode.fps * _MIN_CAPTURE_RATE_FRACTION
+        if (0 < reported_fps < minimum_fps or
+                self._capture_fps is not None and reported_fps > self._capture_fps + 0.01):
+            self._failure("open_failures", f"{mode.label()} negotiated {reported_fps:g} fps")
             return
-        with self._lock:
-            self._status.online = True
-            self._status.last_error = None
         interval = 1.0 / self.preview_fps
-        slack = 0.12 * interval
         next_preview = None
+        pending = None
         window_start, window_frames = None, 0
         while not self._done.is_set():
             try:
@@ -241,44 +316,55 @@ class CameraPreview(_PreviewSource):
                 if not self._done.is_set():
                     self._failure("read_failures", "Camera read failed")
                 return
+            if stereo.shape[:2] != (mode.height, mode.width):
+                self._failure("read_failures", f"{mode.label()} returned an unexpected frame size")
+                return
             monotonic = time.monotonic()
             epoch = time.time()
             with self._lock:
                 self._status.capture(monotonic)
-            if fast:
-                if window_start is None:
-                    window_start = monotonic
-                else:
-                    window_frames += 1
-                    elapsed = monotonic - window_start
-                    if elapsed >= _CAPTURE_CHECK_SECONDS:
-                        if window_frames / elapsed < minimum_fps:
-                            return
-                        window_start, window_frames = monotonic, 0
-            if next_preview is not None and monotonic < next_preview - slack:
+            if window_start is None:
+                window_start = monotonic
+                continue
+            window_frames += 1
+            elapsed = monotonic - window_start
+            if elapsed >= _CAPTURE_CHECK_SECONDS:
+                measured = window_frames / elapsed
+                if measured < minimum_fps:
+                    self._failure("read_failures", f"{mode.label()} delivered {measured:.1f} fps")
+                    return
+                window_start, window_frames = monotonic, 0
+                with self._lock:
+                    if self._mode is None:
+                        self._status.last_error = None
+                    self._mode = mode
+                    self._status.online = True
+            if self._mode is None:
+                continue
+            if ((next_preview is not None and monotonic + 1e-9 < next_preview)
+                    or (pending is not None and not pending.done())):
                 with self._lock:
                     self._status.throttled_frames += 1
                 continue
-            next_preview = (monotonic + interval if next_preview is None
-                            else max(next_preview + interval, monotonic + interval - slack))
-            try:
-                # The USB stream puts the left and right lens images side by side.
-                left = stereo[:, :stereo.shape[1] // 2]
-                ok, jpeg = cv.imencode(".jpg", left, [cv.IMWRITE_JPEG_QUALITY, 70])
-            except Exception as error:
-                self._failure("encode_failures", str(error))
-                continue
-            if ok and jpeg is not None:
-                payload = jpeg.tobytes()
-                if payload.startswith(b"\xff\xd8") and payload.endswith(b"\xff\xd9"):
-                    with self._lock:
-                        self._frame = self._status.preview(monotonic, epoch, payload)
-                        self._status.last_error = None
-                        self._lock.notify_all()
-                else:
-                    self._failure("encode_failures", "OpenCV returned invalid JPEG data")
-            else:
-                self._failure("encode_failures", "JPEG encoding failed")
+            next_preview = monotonic + interval
+            pending = writer.submit(self._encode_preview, cv, stereo, monotonic, epoch)
+
+    def _encode_preview(self, cv, stereo, monotonic, epoch):
+        try:
+            left = _left_eye(cv, stereo)
+            ok, jpeg = cv.imencode(".jpg", left, [cv.IMWRITE_JPEG_QUALITY, 70])
+            if not ok or jpeg is None:
+                raise ValueError("JPEG encoding failed")
+            payload = jpeg.tobytes()
+            if not payload.startswith(b"\xff\xd8") or not payload.endswith(b"\xff\xd9"):
+                raise ValueError("OpenCV returned invalid JPEG data")
+        except Exception as error:
+            self._failure("encode_failures", str(error))
+            return
+        with self._lock:
+            self._frame = self._status.preview(monotonic, epoch, payload)
+            self._status.last_error = None
+            self._lock.notify_all()
 
 
 class SharedJpegPreview(_PreviewSource):

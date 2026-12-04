@@ -11,6 +11,8 @@ MAX_BYTES = 8192
 VECTORS = ("acceleration_mps2", "angular_velocity_dps")
 FIELDS = (*VECTORS, "yaw_rate_dps", "yaw_reference", "frame", "mount_rotation_deg",
           "acceleration_includes_gravity", "sample_count", "device_id", "time_source")
+DIAGNOSTICS = ("acceleration_magnitude_mps2", "measured_rate_hz", "requested_rate_hz",
+               "report_types", "fallback_reason")
 
 
 def _finite(value):
@@ -47,7 +49,9 @@ def _read_sample(path):
     yaw = sample.get("yaw_rate_dps")
     if yaw is not None and not _finite(yaw):
         raise ValueError("yaw_rate_dps must be a finite number or null")
-    return capture, {"status": "sampling", **{field: sample.get(field) for field in FIELDS}}
+    data = {field: sample.get(field) for field in FIELDS}
+    data.update({field: sample[field] for field in DIAGNOSTICS if field in sample})
+    return capture, {"status": "sampling", **data}
 
 
 def iter_oak_imu(path, shutdown=None, *, poll_seconds=0.1, stale_seconds=1.0,
