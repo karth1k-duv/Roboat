@@ -145,7 +145,7 @@ function tile(url) {
 }
 
 function drawBasemap({ width, height, left, top, pixelsPerMeter }) {
-  ctx.fillStyle = "#0a1218";
+  ctx.fillStyle = "#000000";
   ctx.fillRect(0, 0, width, height);
   const minimum = 48 / pixelsPerMeter;
   const unit = 10 ** Math.floor(Math.log10(minimum));
@@ -160,7 +160,7 @@ function drawBasemap({ width, height, left, top, pixelsPerMeter }) {
     ctx.moveTo(0, y);
     ctx.lineTo(width, y);
   }
-  ctx.strokeStyle = "#27414c";
+  ctx.strokeStyle = "#232323";
   ctx.lineWidth = 1;
   ctx.stroke();
 
@@ -175,9 +175,9 @@ function drawBasemap({ width, height, left, top, pixelsPerMeter }) {
       }
     }
   }
-  ctx.fillStyle = "#0a1218";
+  ctx.fillStyle = "#000000";
   ctx.fillRect(10, height - 30, spacing + 16, 22);
-  ctx.fillStyle = "#e6eef2";
+  ctx.fillStyle = "#f4f1ea";
   ctx.font = "12px system-ui";
   ctx.fillText(`${Number(meters.toPrecision(2))} m`, 18, height - 15);
   ctx.fillRect(18, height - 13, spacing, 1);
@@ -223,18 +223,18 @@ function draw() {
   const draft = waypoints.map(point);
   const active = state?.waypoint_index;
   const arrival = radius.validity.valid ? radius.valueAsNumber : 2;
-  if (dirty) line(plan, "#9fb3be", 2);
-  line(draft, "#6fd3c1", 2);
-  if (state) line(state.trail.map(([lat, lon]) => point({ lat, lon })), "#8cc6ff", 2.5);
+  if (dirty) line(plan, "#a39e93", 2);
+  line(draft, "#c49c4d", 2);
+  if (state) line(state.trail.map(([lat, lon]) => point({ lat, lon })), "#e9ce98", 2.5);
   if (dirty && plan[active]) {
-    circle(plan[active], state.arrival_radius_m * pixelsPerMeter, "#f2c46d", "#f2c46d28");
-    circle(plan[active], 6, "#0a1218", "#f2c46d");
+    circle(plan[active], state.arrival_radius_m * pixelsPerMeter, "#eed982", "#eed98228");
+    circle(plan[active], 6, "#000000", "#eed982");
   }
   for (const [index, at] of draft.entries()) {
-    const color = !dirty && index === active ? "#f2c46d" : "#6fd3c1";
+    const color = !dirty && index === active ? "#eed982" : "#c49c4d";
     circle(at, arrival * pixelsPerMeter, color);
-    circle(at, 10, "#0a1218", color);
-    ctx.fillStyle = "#0a1218";
+    circle(at, 10, "#000000", color);
+    ctx.fillStyle = "#000000";
     ctx.font = "bold 11px system-ui";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
@@ -244,7 +244,7 @@ function draw() {
   }
   if (!state) return;
   const position = point(state.pose);
-  circle(position, state.position_sigma_m * pixelsPerMeter, "#8cc6ff", "#8cc6ff28");
+  circle(position, state.position_sigma_m * pixelsPerMeter, "#f4f1ea", "#f4f1ea28");
   ctx.save();
   ctx.translate(...position);
   ctx.rotate(state.pose.heading_rad);
@@ -253,9 +253,9 @@ function draw() {
   ctx.lineTo(9, 10);
   ctx.lineTo(-9, 10);
   ctx.closePath();
-  ctx.fillStyle = "#8cc6ff";
+  ctx.fillStyle = "#f4f1ea";
   ctx.fill();
-  ctx.strokeStyle = "#0a1218";
+  ctx.strokeStyle = "#000000";
   ctx.stroke();
   ctx.restore();
 }

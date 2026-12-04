@@ -18,7 +18,15 @@ const list = (parent, entries) => {
     const title = document.createElement("dt");
     const detail = document.createElement("dd");
     title.textContent = term;
-    detail.textContent = value;
+    // Presentation only: numeric readouts get the mono face and a muted unit.
+    const reading = /^([-+]?\d[\d.,:]*)(\s.*)?$/.exec(String(value));
+    if (reading) {
+      detail.className = "gcs-readout";
+      detail.append(reading[1]);
+      if (reading[2]) detail.append(Object.assign(document.createElement("span"), { className: "gcs-unit", textContent: reading[2] }));
+    } else {
+      detail.textContent = value;
+    }
     pair.append(title, detail);
     parent.append(pair);
   }
@@ -528,7 +536,7 @@ function drawMap() {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
-  ctx.fillStyle = "#152a34";
+  ctx.fillStyle = "#1c1c1c";
   ctx.fillRect(0, 0, width, height);
   const receiver = latest("gps");
   const fullTrack = overview.track || [];
@@ -591,7 +599,7 @@ function drawMap() {
   for (let index = 1; index < track.length; index++) {
     const [ax, ay] = canvasPoint(track[index - 1]);
     const [bx, by] = canvasPoint(track[index]);
-    ctx.strokeStyle = `rgba(114, 217, 196, ${0.2 + 0.8 * index / (track.length - 1)})`;
+    ctx.strokeStyle = `rgba(196, 156, 77, ${0.2 + 0.8 * index / (track.length - 1)})`;
     ctx.beginPath();
     ctx.moveTo(ax, ay);
     ctx.lineTo(bx, by);
@@ -599,7 +607,7 @@ function drawMap() {
   }
   if (track.length > 1) {
     const [sx, sy] = canvasPoint(track[0]);
-    ctx.fillStyle = "#facb8d";
+    ctx.fillStyle = "#e9ce98";
     ctx.beginPath();
     ctx.arc(sx, sy, 4, 0, 2 * Math.PI);
     ctx.fill();
@@ -617,7 +625,7 @@ function drawMap() {
       const metersPerPixel = 40075016.7 * Math.cos(last.lat * Math.PI / 180) / (256 * 2 ** zoom);
       const radius = Math.min(height * 2, gps.horizontal_accuracy_m / Math.max(.001, metersPerPixel));
       ctx.beginPath();
-      ctx.fillStyle = "#72d9c440";
+      ctx.fillStyle = "#c49c4d40";
       ctx.arc(bx, by, radius, 0, 2 * Math.PI);
       ctx.fill();
     }
@@ -643,8 +651,8 @@ function drawMap() {
       ctx.lineTo(-9, 10);
       ctx.closePath();
     }
-    ctx.fillStyle = fix ? "#b5ffec" : "#91a8ae";
-    ctx.strokeStyle = "#101c22";
+    ctx.fillStyle = fix ? "#eed982" : "#a39e93";
+    ctx.strokeStyle = "#000000";
     ctx.lineWidth = 2;
     ctx.fill();
     ctx.stroke();

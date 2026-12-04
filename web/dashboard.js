@@ -38,7 +38,7 @@ function drawWaterCheckerboard(context, pose, origin, scale, cell, reach) {
   const last = value => Math.ceil((value + reach) / cell);
   for (let i = first(pose.x); i <= last(pose.x); i++) {
     for (let j = first(pose.y); j <= last(pose.y); j++) {
-      context.fillStyle = (i + j) % 2 ? "#132b37" : "#24485a";
+      context.fillStyle = (i + j) % 2 ? "#0b0b0b" : "#1c1c1c";
       const corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]]
         .map(([a, b]) => screen(a * cell, b * cell));
       context.beginPath();
@@ -76,7 +76,7 @@ function drawGate(canvas, mapItems, status, liveMap) {
   if (pose) {
     drawWaterCheckerboard(context, pose, origin, scale, cell, Math.hypot(width, height) / scale);
   } else {
-    context.strokeStyle = "#263e4d";
+    context.strokeStyle = "#232323";
     context.beginPath();
     for (let x = origin.x % (cell * scale); x < width; x += cell * scale) {
       context.moveTo(x, 0);
@@ -89,7 +89,7 @@ function drawGate(canvas, mapItems, status, liveMap) {
     context.stroke();
   }
   context.font = "12px system-ui, sans-serif";
-  context.fillStyle = "#a6beca";
+  context.fillStyle = "#a39e93";
   context.textAlign = "left";
   context.fillText("Ahead ↑", 14, 20);
   context.fillText("Port", 14, height - 14);
@@ -98,7 +98,7 @@ function drawGate(canvas, mapItems, status, liveMap) {
   context.textAlign = "center";
   context.fillText(`${cell} m per grid square`, origin.x, height - 14);
 
-  context.fillStyle = "#79dfcd";
+  context.fillStyle = "#c49c4d";
   context.beginPath();
   context.moveTo(origin.x, origin.y - 13);
   context.lineTo(origin.x + 8, origin.y - 4);
@@ -111,7 +111,7 @@ function drawGate(canvas, mapItems, status, liveMap) {
   for (const marker of markers) {
     const x = origin.x + marker.starboard_m * scale;
     const y = origin.y - marker.ahead_m * scale;
-    context.fillStyle = marker.color ?? (marker.kind === "buoy" ? "#facb8d" : "#a9bbff");
+    context.fillStyle = marker.color ?? (marker.kind === "buoy" ? "#e9ce98" : "#f4f1ea");
     context.beginPath();
     if (marker.kind === "buoy") context.arc(x, y, 5, 0, 2 * Math.PI);
     else context.rect(x - 5, y - 5, 10, 10);
@@ -260,13 +260,13 @@ export function drawHistory(canvas, motorHistory, maximum) {
   const plot = { x: 38, y: 20, width: width - 49, height: height - 48 };
   context.font = "11px system-ui, sans-serif";
   context.lineWidth = 1;
-  context.fillStyle = "#a6beca";
+  context.fillStyle = "#a39e93";
   context.textAlign = "left";
   context.fillText("PWM %", 0, 10);
   for (let tick = 0; tick <= 5; tick++) {
     const y = plot.y + plot.height * tick / 5;
     context.beginPath();
-    context.strokeStyle = "#304657";
+    context.strokeStyle = "#323232";
     context.moveTo(plot.x, y);
     context.lineTo(plot.x + plot.width, y);
     context.stroke();
@@ -282,7 +282,7 @@ export function drawHistory(canvas, motorHistory, maximum) {
   context.beginPath();
   context.rect(plot.x, plot.y, plot.width, plot.height);
   context.clip();
-  for (const [motor, color] of [["left", "#79dfcd"], ["right", "#facb8d"]]) {
+  for (const [motor, color] of [["left", "#c1a447"], ["right", "#f4f1ea"]]) {
     context.beginPath();
     context.strokeStyle = color;
     context.lineWidth = 2;
