@@ -96,7 +96,7 @@ migrate_legacy() {
     fi
 }
 
-sudo -v
+sudo -n true 2>/dev/null || sudo -v
 pilot_idle || fail "Pilot or the actuator is armed. Press STOP and try again."
 recorder_idle || fail "A recording is active. Stop it in Testing and try again."
 

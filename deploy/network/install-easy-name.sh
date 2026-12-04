@@ -48,6 +48,11 @@ help=$(runuser -u "$service_user" -- python3 -B "$app/server.py" --help)
 [[ $help == *--host-alias* ]] || fail 'Deploy the Ground Control release with --host-alias support first.'
 [[ ! -e $dropin && ! -L $dropin && ! -e $unit && ! -L $unit ]] || fail 'Roll back the previous easy-name setup first.'
 [[ -d $tls && ! -L $tls && -s $tls/pilot.pem && -s $ca ]] || fail "Expected the current Pilot TLS files in $tls."
+avahi_conf=/etc/avahi/avahi-daemon.conf
+# Publish roboat.local only on the hotspot, so clients never get the uplink, Tailscale or Docker address.
+hotspot_iface=$(ip -o -4 addr show | awk -v ip="$hotspot_ip" '{split($4, a, "/"); if (a[1] == ip) print $2}')
+[[ $hotspot_iface =~ ^[A-Za-z0-9_.-]+$ ]] || fail "Could not find the interface that holds $hotspot_ip."
+[[ -f $avahi_conf ]] || fail "Expected $avahi_conf."
 
 umask 077
 # Keep both TLS directories on the same filesystem for renames in either direction.
@@ -56,6 +61,7 @@ hostnamectl status >"$backup/hostnamectl.txt"
 hostnamectl --static >"$backup/hostname-static"
 hostnamectl --transient >"$backup/hostname-transient"
 cp -a -- /etc/hosts "$backup/hosts"
+cp -a -- "$avahi_conf" "$backup/avahi-daemon.conf"
 awk -v name="$name" '
     $1 == "127.0.1.1" { if (!found++) print "127.0.1.1\t" name; next }
     { print }
@@ -76,6 +82,7 @@ fi
 hostnamectl --static set-hostname "$(cat "$backup/hostname-static")"
 hostnamectl --transient set-hostname "$(cat "$backup/hostname-transient")"
 cp -a "$backup/hosts" /etc/hosts
+cp -a "$backup/avahi-daemon.conf" /etc/avahi/avahi-daemon.conf
 systemctl daemon-reload
 systemctl restart avahi-daemon
 systemctl restart roboat-live.service
@@ -115,6 +122,7 @@ rollback() {
     restore_step 'Restored the static hostname.' hostnamectl --static set-hostname "$(cat "$backup/hostname-static")"
     restore_step 'Restored the transient hostname.' hostnamectl --transient set-hostname "$(cat "$backup/hostname-transient")"
     restore_step 'Restored /etc/hosts.' cp -a -- "$backup/hosts" /etc/hosts
+    restore_step 'Restored the Avahi configuration.' cp -a -- "$backup/avahi-daemon.conf" "$avahi_conf"
     restore_step 'Reloaded systemd units.' systemctl daemon-reload
     restore_step 'Restarted Avahi.' systemctl restart avahi-daemon
     restore_step 'Restarted Pilot.' systemctl restart "$service"
@@ -137,6 +145,8 @@ mv -T -- "$tls" "$backup/tls"
 mv -T -- "$staged_tls" "$tls"
 hostnamectl --static --transient set-hostname "$name"
 cat "$backup/hosts.updated" >/etc/hosts
+sed -i -E "s/^#?allow-interfaces=.*/allow-interfaces=$hotspot_iface/" "$avahi_conf"
+grep -qx "allow-interfaces=$hotspot_iface" "$avahi_conf"
 systemctl restart avahi-daemon
 install -d -m 0755 -- "$(dirname -- "$dropin")"
 printf '[Service]\nEnvironment=ROBOAT_HOST_ALIASES=%s\n' "$alias_name" >"$dropin"
