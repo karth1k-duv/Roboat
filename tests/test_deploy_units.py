@@ -52,10 +52,10 @@ class DeployUnitsTest(unittest.TestCase):
         oak = (SYSTEMD / "roboat-oak-preview.service.d" / "50-rotate-180.conf").read_text(encoding="utf-8")
         recorder = (SYSTEMD / "roboat-propulsion-lab.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
         pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
-        # The PoE OAK crashed on the boat at 1280x800@60 with depth 60 and IMU max (2026-12-04),
-        # so the unit starts at the last setup it ran steadily; Settings can raise it.
-        for flag, value in (("--color-size", "640x400"), ("--fps", "30"), ("--preview-fps", "30"),
-                            ("--depth-fps", "15"), ("--imu-rate", "200")):
+        # The OAK runs on USB power until a PoE supply arrives and crashed at higher rates (2026-12-04),
+        # so the unit starts at the setup it ran steadily; Settings can raise it.
+        for flag, value in (("--color-size", "640x400"), ("--fps", "15"), ("--preview-fps", "15"),
+                            ("--depth-fps", "5"), ("--imu-rate", "100")):
             self.assertIn(f"{flag} {value} ", oak.replace("\n", " "))
         self.assertIn("--rotate-180", oak)
         self.assertIn("--gps-rate-hz 10", recorder)
