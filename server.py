@@ -53,6 +53,12 @@ PAGES = {
     "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
     "/gcs-automation.js": ("gcs-automation.js", "text/javascript"),
     "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
+    "/fonts/InterVariable.woff2": ("fonts/InterVariable.woff2", "font/woff2"),
+    "/fonts/JetBrainsMono-Regular.woff2": ("fonts/JetBrainsMono-Regular.woff2", "font/woff2"),
+    "/fonts/JetBrainsMono-Medium.woff2": ("fonts/JetBrainsMono-Medium.woff2", "font/woff2"),
+    "/fonts/JetBrainsMono-Bold.woff2": ("fonts/JetBrainsMono-Bold.woff2", "font/woff2"),
+    "/fonts/Inter-OFL.txt": ("fonts/Inter-OFL.txt", "text/plain"),
+    "/fonts/JetBrainsMono-OFL.txt": ("fonts/JetBrainsMono-OFL.txt", "text/plain"),
 }
 BROWSER_TIMEOUT = 0.35
 ARMED_IDLE_TIMEOUT = 60.0
@@ -539,7 +545,7 @@ class PilotHandler(BaseHTTPRequestHandler):
             data = json.dumps(data).encode("utf-8")
         try:
             self.send_response(status)
-            self.send_header("Content-Type", content_type if content_type.startswith("image/")
+            self.send_header("Content-Type", content_type if content_type.startswith(("image/", "font/"))
                              else f"{content_type}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
