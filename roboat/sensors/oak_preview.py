@@ -1,8 +1,9 @@
-"""Publish a low-rate OAK-D Pro W PoE RGB preview as an atomically replaced JPEG.
+"""Publish OAK-D Pro W PoE preview JPEGs and optional stereo depth metadata.
 
 The Pilot serves the file through ``camera_preview.SharedJpegPreview``. This
-module owns the camera only while it runs and opens one CAM_A color stream.
-It reads the IMU only when --imu-output is given. It leaves the IR laser and
+module owns the camera only while it runs. It opens CAM_A for color and adds
+CAM_B/CAM_C only with --depth-output-dir. It reads the IMU only when
+--imu-output is given. It leaves the IR laser and
 flood light settings alone. DepthAI v3 and OpenCV are imported lazily so other
 hosts and CI can import it without either dependency.
 
@@ -27,15 +28,18 @@ import time
 
 
 JPEG_MAX_BYTES = 2 * 1024 * 1024  # Matches the SharedJpegPreview read limit.
-MAX_FPS = 10.0
-DEFAULT_FPS = 5.0
+MAX_FPS = 30.0
+DEFAULT_FPS = 15.0
+DEFAULT_DEPTH_FPS = 5.0
+MAX_DEPTH_FPS = 15.0
+DEPTH_SIZE = (640, 400)
 DEFAULT_SIZE = (640, 400)
 MAX_SIZE = (1280, 800)
 DEFAULT_QUALITY = 70
-POLL_SECONDS = 0.02
+POLL_SECONDS = 0.01
 STALL_SECONDS = 5.0
 RETRY_SECONDS = 2.0
-IMU_WRITE_SECONDS = 0.2
+IMU_WRITE_SECONDS = 0.05
 IMU_RATES = (25, 50, 100, 200)
 
 
@@ -49,6 +53,10 @@ class OakDeviceMismatch(RuntimeError):
 
 class _OakImuOpenError(RuntimeError):
     """The preview failed to start with an IMU node in the pipeline."""
+
+
+class _OakDepthOpenError(RuntimeError):
+    """The preview failed to build or start with stereo depth enabled."""
 
 
 def parse_camera_ip(address):
@@ -159,7 +167,7 @@ class OakJpegPublisher:
     def __init__(self, camera_ip, output_path, fps=DEFAULT_FPS, size=DEFAULT_SIZE,
                  quality=DEFAULT_QUALITY, expected_device_id=None, dai=None, cv=None,
                  monotonic=time.monotonic, rotate_180=False, imu_output=None, imu_rate=100,
-                 wall_clock=time.time):
+                 wall_clock=time.time, depth_output_dir=None, depth_fps=DEFAULT_DEPTH_FPS):
         self.camera_ip = parse_camera_ip(camera_ip)
         self.output_path = Path(output_path)
         fps = float(fps)
@@ -182,6 +190,17 @@ class OakJpegPublisher:
         if self.imu_output is not None and self.imu_output.resolve() == self.output_path.resolve():
             raise ValueError("Use separate JPEG and IMU output paths")
         self.imu_rate = imu_rate
+        depth_fps = float(depth_fps)
+        if not math.isfinite(depth_fps) or depth_fps <= 0:
+            raise ValueError("Depth fps must be finite and positive")
+        self.depth_fps = min(depth_fps, MAX_DEPTH_FPS)
+        self.depth_output_dir = Path(depth_output_dir) if depth_output_dir is not None else None
+        if self.depth_output_dir is not None:
+            depth_paths = {(self.depth_output_dir / filename).resolve()
+                           for filename in ("oak-depth.jpg", "oak-depth.json")}
+            if any(path is not None and path.resolve() in depth_paths
+                   for path in (self.output_path, self.imu_output)):
+                raise ValueError("Use separate RGB, depth, and IMU output paths")
         self._dai = dai
         self._cv = cv
         self._monotonic = monotonic
@@ -192,6 +211,8 @@ class OakJpegPublisher:
             "write_failures": 0, "open_failures": 0, "stalls": 0, "last_error": None,
             "imu_state": "off" if self.imu_output is None else "starting",
             "imu_published": 0, "imu_last_error": None,
+            "depth_state": "off" if self.depth_output_dir is None else "starting",
+            "depth_published": 0, "depth_failures": 0, "depth_last_error": None,
         }
 
     def _error(self, state, error):
@@ -201,6 +222,11 @@ class OakJpegPublisher:
     def _imu_error(self, state, error):
         self.status["imu_state"] = state
         self.status["imu_last_error"] = str(error)
+
+    def _depth_error(self, error):
+        self.status["depth_state"] = "failed"
+        self.status["depth_failures"] += 1
+        self.status["depth_last_error"] = str(error)
 
     def _modules(self):
         if self._dai is None:
@@ -253,11 +279,25 @@ class OakJpegPublisher:
         self.status["published"] += 1
         self.status["last_error"] = None
 
-    def _open(self, dai, with_imu):
+    def _open_depth(self, dai, pipeline):
+        try:
+            self.depth_output_dir.mkdir(parents=True, exist_ok=True)
+            stereo = pipeline.create(dai.node.StereoDepth)
+            for socket, input_port in ((dai.CameraBoardSocket.CAM_B, stereo.left),
+                                       (dai.CameraBoardSocket.CAM_C, stereo.right)):
+                camera = pipeline.create(dai.node.Camera).build(socket)
+                output = camera.requestOutput(DEPTH_SIZE, type=dai.ImgFrame.Type.GRAY8, fps=self.depth_fps)
+                output.link(input_port)
+            return stereo.depth.createOutputQueue(maxSize=1, blocking=False)
+        except Exception as error:
+            raise _OakDepthOpenError(str(error)) from error
+
+    def _open(self, dai, with_imu, with_depth):
         device = None
         pipeline = None
         imu_added = False
         imu_queue = None
+        depth_queue = None
         try:
             device = dai.Device(dai.DeviceInfo(self.camera_ip))
             self._check_identity(device)
@@ -277,13 +317,70 @@ class OakJpegPublisher:
                     imu_queue = imu.out.createOutputQueue(maxSize=50, blocking=False)
                 except Exception as error:
                     self._imu_error("failed", error)
-            pipeline.start()
+            if with_depth:
+                depth_queue = self._open_depth(dai, pipeline)
+            try:
+                pipeline.start()
+            except Exception as error:
+                if with_depth:
+                    raise _OakDepthOpenError(str(error)) from error
+                raise
         except BaseException as error:
             self._close(pipeline, device)
-            if imu_added and isinstance(error, Exception):
+            if imu_added and isinstance(error, Exception) and not isinstance(error, _OakDepthOpenError):
                 raise _OakImuOpenError(str(error)) from error
             raise
-        return device, pipeline, queue, imu_queue
+        return device, pipeline, queue, imu_queue, depth_queue
+
+    def _write_depth(self, cv, frame, capture_seconds):
+        import numpy as np
+
+        depth = np.asarray(frame.getFrame())  # StereoDepth's default unit is millimeters.
+        if depth.ndim != 2 or not depth.size:
+            raise ValueError("Expected a nonempty depth image")
+        if self.rotate_180:
+            depth = depth[::-1, ::-1]
+        height, width = depth.shape
+        valid = np.isfinite(depth) & (depth > 0)
+        values = depth[valid]
+        normalized = np.zeros(depth.shape, dtype=np.uint8)
+        low = median = high = center_m = None
+        if values.size:
+            low = float(values.min())
+            high = float(values.max())
+            median = float(np.median(values))
+            if low < high:
+                normalized[valid] = 255 * ((values.astype(np.float32) - low) / (high - low))
+            center = (slice(max(0, height // 2 - 4), height // 2 + 5),
+                      slice(max(0, width // 2 - 4), width // 2 + 5))
+            center_values = depth[center][valid[center]]
+            if center_values.size:
+                center_m = float(np.median(center_values)) / 1000
+        colored = cv.applyColorMap(normalized, cv.COLORMAP_JET)
+        colored[~valid] = (0, 0, 0)
+        ok, encoded = cv.imencode(".jpg", colored, [cv.IMWRITE_JPEG_QUALITY, self.quality])
+        if not ok or encoded is None:
+            raise ValueError("Depth JPEG encoding failed")
+        summary = json.dumps({
+            "schema_version": 1, "capture_seconds": capture_seconds, "time_source": "host_receive",
+            "depth_units": "meters", "width": width, "height": height, "rotate_180": self.rotate_180,
+            "min_m": None if low is None else low / 1000,
+            "median_m": None if median is None else median / 1000,
+            "max_m": None if high is None else high / 1000,
+            "center_depth_m": center_m, "valid_fraction": values.size / depth.size,
+        }, allow_nan=False).encode("utf-8")
+        write_jpeg_atomic(self.depth_output_dir / "oak-depth.jpg", encoded.tobytes())
+        _write_atomic(self.depth_output_dir / "oak-depth.json", summary)
+
+    def _finish_depth_write(self, pending):
+        try:
+            pending.result()
+        except Exception as error:
+            self._depth_error(error)
+        else:
+            self.status["depth_state"] = "streaming"
+            self.status["depth_published"] += 1
+            self.status["depth_last_error"] = None
 
     def _write_imu_window(self, window, now):
         payload = json.dumps({
@@ -307,16 +404,27 @@ class OakJpegPublisher:
         dai, cv = self._modules()
         self.status["state"] = "opening"
         with_imu = self.imu_output is not None and self.status["imu_state"] != "disabled"
+        with_depth = self.depth_output_dir is not None
         if with_imu:
             self.status["imu_state"] = "starting"
             self.status["imu_last_error"] = None
+        if with_depth:
+            self.status.update(depth_state="starting", depth_last_error=None)
         try:
-            try:
-                device, pipeline, queue, imu_queue = self._open(dai, with_imu)
-            except _OakImuOpenError as error:
-                self._imu_error("failed", error)
-                device, pipeline, queue, imu_queue = self._open(dai, False)
-                self._imu_error("disabled", error)
+            imu_open_error = None
+            while True:
+                try:
+                    device, pipeline, queue, imu_queue, depth_queue = self._open(dai, with_imu, with_depth)
+                    break
+                except _OakDepthOpenError as error:
+                    self._depth_error(error)
+                    with_depth = False
+                except _OakImuOpenError as error:
+                    self._imu_error("failed", error)
+                    imu_open_error = error
+                    with_imu = False
+            if imu_open_error is not None:
+                self._imu_error("disabled", imu_open_error)
         except OakDeviceMismatch as error:
             self.status["open_failures"] += 1
             self._error("wrong_device", error)
@@ -336,7 +444,16 @@ class OakJpegPublisher:
         window = _ImuWindow(last_frame)
         writer = None
         pending = None
+        depth_writer = None
+        depth_pending = None
+        next_depth = last_frame
+        depth_interval = 1 / self.depth_fps
         try:
+            if depth_queue is not None:
+                try:
+                    depth_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="oak-depth")
+                except Exception as error:
+                    self._depth_error(error)
             while not shutdown.is_set() and pipeline.isRunning():
                 frame = queue.tryGet()
                 now = self._monotonic()
@@ -356,6 +473,21 @@ class OakJpegPublisher:
                     except Exception as error:
                         self._imu_error("failed", error)
                         imu_queue = None
+                if depth_writer is not None:
+                    if depth_pending is not None and depth_pending.done():
+                        self._finish_depth_write(depth_pending)
+                        depth_pending = None
+                    if depth_pending is None and now >= next_depth:
+                        try:
+                            depth_frame = depth_queue.tryGet()
+                            if depth_frame is not None:
+                                next_depth = now + depth_interval
+                                depth_pending = depth_writer.submit(
+                                    self._write_depth, cv, depth_frame, self._wall_clock(),
+                                )
+                        except Exception as error:
+                            next_depth = now + depth_interval
+                            self._depth_error(error)
                 if frame is None:
                     if now - last_frame > STALL_SECONDS:
                         self.status["stalls"] += 1
@@ -377,6 +509,10 @@ class OakJpegPublisher:
             return False
         finally:
             self._close(pipeline, device)
+            if depth_writer is not None:
+                depth_writer.shutdown()
+                if depth_pending is not None:
+                    self._finish_depth_write(depth_pending)
             if writer is not None:
                 writer.shutdown()
                 if pending is not None:
@@ -426,11 +562,15 @@ def main(argv=None):
     parser.add_argument("--rotate-180", action="store_true", help="rotate the preview for an upside-down mount")
     parser.add_argument("--imu-output", type=Path, help="optional IMU JSON path, usually oak-imu.json beside the JPEG")
     parser.add_argument("--imu-rate", type=int, choices=IMU_RATES, default=100, help="IMU sample rate in Hz")
+    parser.add_argument("--depth-output-dir", type=Path, help="publish oak-depth.jpg and oak-depth.json")
+    parser.add_argument("--depth-fps", type=float, default=DEFAULT_DEPTH_FPS,
+                        help=f"depth preview rate (default {DEFAULT_DEPTH_FPS:g}, capped at {MAX_DEPTH_FPS:g})")
     args = parser.parse_args(argv)
     try:
         publisher = OakJpegPublisher(args.ip, args.output, args.fps, args.size, args.quality,
                                      args.device_id, rotate_180=args.rotate_180,
-                                     imu_output=args.imu_output, imu_rate=args.imu_rate)
+                                     imu_output=args.imu_output, imu_rate=args.imu_rate,
+                                     depth_output_dir=args.depth_output_dir, depth_fps=args.depth_fps)
         if not args.output.parent.is_dir():
             raise ValueError(f"Output directory does not exist: {args.output.parent}")
         if args.imu_output is not None and not args.imu_output.parent.is_dir():

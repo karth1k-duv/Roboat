@@ -3,6 +3,7 @@
 import json
 import math
 from pathlib import Path
+from statistics import median
 import sys
 import tempfile
 from threading import Event
@@ -91,7 +92,8 @@ class FakeDai:
     """Minimal DepthAI v3 surface used by the provider, recording every call."""
 
     def __init__(self, queue_factory, device_name=CAMERA_IP, device_id="ID-A",
-                 open_error=None, running=True, imu_script=(), imu_error=None, start_errors=()):
+                 open_error=None, running=True, imu_script=(), imu_error=None, start_errors=(),
+                 depth_script=(), depth_errors=()):
         self.calls = []
         self.queue_factory = queue_factory
         self.queue = None
@@ -102,6 +104,7 @@ class FakeDai:
         self.stop_count = 0
         fake = self
         start_errors = iter(start_errors)
+        depth_errors = iter(depth_errors)
 
         class DeviceInfo:
             def __init__(self, address):
@@ -125,6 +128,9 @@ class FakeDai:
                 fake.close_count += 1
 
         class Output:
+            def link(self, target):
+                fake.calls.append(("link", target))
+
             def createOutputQueue(self, maxSize, blocking):
                 fake.calls.append(("createOutputQueue", maxSize, blocking))
                 fake.queue = fake.queue_factory()
@@ -166,6 +172,27 @@ class FakeDai:
             def setMaxBatchReports(self, maximum):
                 fake.calls.append(("setMaxBatchReports", maximum))
 
+        class DepthQueue:
+            def __init__(self):
+                self.script = iter(depth_script)
+
+            def tryGet(self):
+                item = next(self.script, None)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+        class StereoNode:
+            left = "left"
+            right = "right"
+
+            def __init__(self):
+                self.depth = SimpleNamespace(createOutputQueue=self.create_output_queue)
+
+            def create_output_queue(self, maxSize, blocking):
+                fake.calls.append(("depth_queue", maxSize, blocking))
+                return DepthQueue()
+
         class Pipeline:
             def __init__(self, device):
                 fake.calls.append(("Pipeline", type(device).__name__))
@@ -176,6 +203,11 @@ class FakeDai:
                     if imu_error is not None:
                         raise imu_error
                     return ImuNode()
+                if node == "StereoNode":
+                    error = next(depth_errors, None)
+                    if error is not None:
+                        raise error
+                    return StereoNode()
                 return CameraNode()
 
             def start(self):
@@ -194,20 +226,21 @@ class FakeDai:
         self.DeviceInfo = DeviceInfo
         self.Device = Device
         self.Pipeline = Pipeline
-        self.node = SimpleNamespace(Camera="CameraNode", IMU="ImuNode")
+        self.node = SimpleNamespace(Camera="CameraNode", IMU="ImuNode", StereoDepth="StereoNode")
         self.IMUSensor = SimpleNamespace(ACCELEROMETER_RAW="accelerometer", GYROSCOPE_RAW="gyroscope")
-        self.CameraBoardSocket = SimpleNamespace(CAM_A="CAM_A")
-        self.ImgFrame = SimpleNamespace(Type=SimpleNamespace(BGR888p="BGR888p"))
+        self.CameraBoardSocket = SimpleNamespace(CAM_A="CAM_A", CAM_B="CAM_B", CAM_C="CAM_C")
+        self.ImgFrame = SimpleNamespace(Type=SimpleNamespace(BGR888p="BGR888p", GRAY8="GRAY8"))
 
 
 def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, rotate_180=False,
-                   imu_output=None, imu_rate=100, **dai_options):
+                   imu_output=None, imu_rate=100, depth_output_dir=None, depth_fps=5, **dai_options):
     clock = FakeClock()
     shutdown = Event()
     dai = FakeDai(lambda: FakeQueue(script, clock, shutdown, step), **dai_options)
     publisher = OakJpegPublisher(CAMERA_IP, Path(directory) / "oak-preview.jpg", fps=fps,
                                  dai=dai, cv=cv or FakeCv(), monotonic=clock, rotate_180=rotate_180,
-                                 imu_output=imu_output, imu_rate=imu_rate, wall_clock=lambda: 1234.5)
+                                 imu_output=imu_output, imu_rate=imu_rate, wall_clock=lambda: 1234.5,
+                                 depth_output_dir=depth_output_dir, depth_fps=depth_fps)
     return publisher, dai, shutdown, clock
 
 
@@ -223,7 +256,7 @@ class AddressTest(unittest.TestCase):
     def test_rejects_out_of_range_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "oak.jpg"
-            for options in ({"fps": 0}, {"fps": 30}, {"size": (4000, 3000)}, {"quality": 0}):
+            for options in ({"fps": 0}, {"fps": 31}, {"size": (4000, 3000)}, {"quality": 0}):
                 with self.subTest(options=options), self.assertRaises(ValueError):
                     OakJpegPublisher(CAMERA_IP, path, dai=object(), cv=object(), **options)
 
@@ -405,7 +438,7 @@ class ImuPublisherTest(unittest.TestCase):
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(data, {
                 "schema_version": 1, "source": "OAK-D Pro W IMU", "device_id": "ID-A", "camera_ip": CAMERA_IP,
-                "capture_seconds": 1234.5, "time_source": "host_receive", "window_seconds": 0.25,
+                "capture_seconds": 1234.5, "time_source": "host_receive", "window_seconds": 0.125,
                 "sample_count": {"accelerometer": 2, "gyroscope": 2}, "rate_hz": 200,
                 "acceleration_mps2": [0, 0, -10], "angular_velocity_dps": [90, 0, -135],
                 "frame": "oak_imu_sensor", "mount_rotation_deg": 180,

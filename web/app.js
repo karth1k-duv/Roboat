@@ -899,6 +899,6 @@ setInterval(drawMotorHistory, 250);
 setInterval(pollGamepad, 40);
 setInterval(sendDrive, 100);
 setInterval(sendActuatorHeartbeat, 80);
-setInterval(pollStatus, 500);
+setInterval(pollStatus, 100);
 setInterval(pollLiveMap, 500);
 pollStatus();

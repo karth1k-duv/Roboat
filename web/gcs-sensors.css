@@ -10,6 +10,28 @@
 .gcs-sensor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
 .gcs-sensor-card { min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius, 8px); background: var(--surface); }
 .gcs-sensor-card h3 { margin: 0; font-size: 1rem; }
+.gcs-camera-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+  gap: 12px;
+}
+.gcs-camera-cards[data-camera-cards] { margin-bottom: 12px; }
+.gcs-camera-cards[hidden], .gcs-camera-cards img[hidden] { display: none; }
+.gcs-camera-cards figure { margin: 10px 0 0; }
+.gcs-camera-cards figure + figure { border-top: 1px solid var(--border); padding-top: 10px; }
+.gcs-camera-cards img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: var(--surface-inset);
+}
+.gcs-camera-cards figcaption {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: .82rem;
+  font-variant-numeric: tabular-nums;
+}
 /* The state text (Available, Stale, Unavailable) carries the meaning; the
    badge stays neutral because CSS cannot tell the states apart. */
 .gcs-sensor-state {

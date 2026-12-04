@@ -4,17 +4,19 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv4Network
 import json
+import math
 import os
 from pathlib import Path
 import re
 import secrets
 import ssl
+import stat
 import sys
 import threading
 import time
 
 from actuator import ActuatorInterlock, ActuatorRejected
-from camera_preview import CameraPreview
+from camera_preview import CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, preview_rate
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
@@ -23,6 +25,11 @@ from roboat.telemetry.gcs_sources import CAMERA_FIELDS
 
 
 WEB = Path(__file__).resolve().parent / "web"
+OAK_DEPTH_JPEG = "/api/camera/oak-depth.jpg"
+OAK_DEPTH_JSON = "/api/camera/oak-depth.json"
+DEPTH_METADATA_LIMIT = 64 * 1024
+CAMERA_STREAM_TIMEOUT = 5.0
+ZED_DEPTH_REASON = "ZED depth needs the ZED SDK (not installed)"
 PAGES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
@@ -544,7 +551,9 @@ class PilotHandler(BaseHTTPRequestHandler):
         if self.path.startswith(("/api/gcs/", "/tiles/")):
             self.gcs_get()
             return
-        preview = self.server.camera_previews.get(self.path.partition("?")[0])
+        path = self.path.partition("?")[0]
+        stream = path.endswith(".mjpg")
+        preview = self.server.camera_previews.get(path[:-5] + ".jpg" if stream else path)
         if self.path == "/api/status":
             status = self.server.control.status()
             https_port = getattr(self.server, "https_port", None)
@@ -555,6 +564,16 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(200, status)
         elif self.path == "/api/map":
             self.reply(200, read_map_snapshot(getattr(self.server, "map_path", None), time.time()))
+        elif path == OAK_DEPTH_JSON:
+            metadata = read_depth_metadata(self.server.oak_depth_path)
+            if metadata is None:
+                self.reply(503, {"error": "No recent OAK depth metadata."})
+            else:
+                self.reply(200, metadata)
+        elif isinstance(preview, CameraPreview) and not preview.device_present():
+            self.reply(404, {"error": "Camera device is missing."})
+        elif preview is not None and stream:
+            self.camera_stream(preview)
         elif preview is not None:
             frame = preview.jpeg()
             if frame is None:
@@ -566,6 +585,49 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(200, (WEB / filename).read_bytes(), kind)
         else:
             self.reply(404, {"error": "Page not found."})
+
+    def camera_stream(self, preview):
+        with preview.stream_client() as client:
+            if client is None:
+                self.reply(503, {"error": "Camera stream client limit reached."})
+                return
+            frame = preview.wait_frame(0, 0)
+            if frame is None:
+                self.reply(503, {"error": "No recent camera frame."})
+                return
+            self.close_connection = True
+            stop = self.server.camera_stream_stop
+            interval = 1 / preview.preview_fps
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                while not stop.is_set():
+                    started = time.monotonic()
+                    self.wfile.write(
+                        b"--frame\r\nContent-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame.jpeg)}\r\n\r\n".encode("ascii")
+                    )
+                    self.wfile.write(frame.jpeg)
+                    self.wfile.write(b"\r\n")
+                    preview.stream_sent(client)
+                    sequence = frame.sequence
+                    deadline = started + CAMERA_STREAM_TIMEOUT
+                    if stop.wait(max(0, min(deadline, started + interval) - time.monotonic())):
+                        return
+                    while not stop.is_set():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            return
+                        frame = preview.wait_frame(sequence, min(remaining, 0.25))
+                        if frame is not None:
+                            break
+            except OSError:
+                return
 
     def do_POST(self):
         if self.path.startswith("/api/gcs/"):
@@ -643,10 +705,7 @@ class PilotHandler(BaseHTTPRequestHandler):
         elif self.path == "/api/gcs/stream":
             gateway.stream(self)
         elif self.path == "/api/gcs/cameras":
-            self.reply(200, {"cameras": [
-                {"url": url, **{key: value for key, value in preview.status().items() if key in CAMERA_FIELDS}}
-                for url, preview in self.server.camera_previews.items()
-            ]})
+            self.reply(200, {"cameras": self.server.camera_status()})
         elif self.path == "/api/gcs/overview":
             if self.gcs_host() is not None:
                 self.reply(200, gateway.overview())
@@ -689,15 +748,85 @@ class PilotHandler(BaseHTTPRequestHandler):
         self.reply(code, payload, content_type)
 
 
+def read_depth_metadata(path):
+    if path is None:
+        return None
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > DEPTH_METADATA_LIMIT:
+            return None
+        with path.open("rb") as stream:
+            payload = stream.read(DEPTH_METADATA_LIMIT + 1)
+        if len(payload) > DEPTH_METADATA_LIMIT:
+            return None
+        record = json.loads(payload)
+        if not isinstance(record, dict) or type(record.get("schema_version")) is not int:
+            return None
+        capture = record.get("capture_seconds")
+        if (record["schema_version"] != 1 or record.get("depth_units") != "meters"
+                or record.get("time_source") != "host_receive"
+                or type(capture) not in (float, int) or not 0 <= time.time() - capture <= 5
+                or type(record.get("rotate_180")) is not bool
+                or any(type(record.get(key)) is not int or record[key] <= 0 for key in ("width", "height"))):
+            return None
+        fraction = record.get("valid_fraction")
+        if type(fraction) not in (float, int) or not 0 <= fraction <= 1:
+            return None
+        distances = ("min_m", "median_m", "max_m", "center_depth_m")
+        for key in distances:
+            value = record[key]
+            if value is not None and (type(value) not in (float, int) or not math.isfinite(value) or value <= 0):
+                return None
+        # Reject nonstandard NaN/Infinity values even in extra fields.
+        json.dumps(record, allow_nan=False)
+        fields = ("schema_version", "capture_seconds", "time_source", "depth_units",
+                  "width", "height", "rotate_180", "valid_fraction", *distances)
+        return {key: record[key] for key in fields}
+    except (OSError, ValueError, KeyError, OverflowError, RecursionError):
+        return None
+
+
 class PilotServer(ThreadingHTTPServer):
-    def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None):
+    daemon_threads = True
+
+    def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
+                 oak_depth_path=None):
         self.control = control
         self.camera_previews = camera_previews
+        self.oak_depth_path = oak_depth_path
+        self.camera_stream_stop = threading.Event()
         self.tls = tls
         self.https_port = https_port
         self.map_path = map_path
         self.gcs = gcs
         super().__init__(address, PilotHandler)
+
+    def camera_status(self):
+        cameras = []
+        for url, preview in self.camera_previews.items():
+            status = {key: value for key, value in preview.status().items() if key in CAMERA_FIELDS}
+            status.update(url=url, stream_url=url.removesuffix(".jpg") + ".mjpg",
+                          stream_fps=preview.stream_fps())
+            if status["provider"] == "opencv-v4l2":
+                status["depth"] = {"available": False, "reason": ZED_DEPTH_REASON}
+            elif url == OAK_DEPTH_JPEG:
+                metadata = read_depth_metadata(self.oak_depth_path)
+                status.update(kind="depth", capture_seconds=None, timestamp_source=None, age_seconds=None)
+                if metadata is not None:
+                    status.update(metadata, timestamp_source=metadata["time_source"],
+                                  age_seconds=round(time.time() - metadata["capture_seconds"], 3))
+                else:
+                    status.update(valid=False, stale=True)
+            cameras.append(status)
+        return cameras
+
+    def shutdown(self):
+        self.camera_stream_stop.set()
+        super().shutdown()
+
+    def server_close(self):
+        self.camera_stream_stop.set()
+        super().server_close()
 
     def process_request_thread(self, request, client_address):
         if self.tls is not None:
@@ -752,6 +881,8 @@ def main():
         "--camera", action="append", default=[], metavar="DEVICE",
         help="ZED video device for preview, e.g. /dev/video0 (repeat for multiple cameras)",
     )
+    parser.add_argument("--camera-preview-fps", type=preview_rate, default=DEFAULT_PREVIEW_FPS,
+                        help="maximum ZED and shared RGB preview rate (default 15, capped at 30)")
     parser.add_argument("--bind", default="127.0.0.1", help="local Wi-Fi IPv4 address")
     parser.add_argument("--hotspot-bind", default=os.environ.get("ROBOAT_HOTSPOT_BIND"),
                         metavar="IP", help="also listen on this specific private hotspot address")
@@ -760,6 +891,7 @@ def main():
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
+    parser.add_argument("--oak-depth-dir", type=Path, help="directory containing the OAK depth JPEG and JSON")
     parser.add_argument("--oak-ip", default=os.environ.get("ROBOAT_OAK_IPV4"),
                         help="configured OAK IPv4 address shown in Sensors")
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
@@ -795,7 +927,8 @@ def main():
         parser.error("--port must be between 1 and 65535")
     if not 1 <= args.gcs_lab_port <= 65535 or args.gcs_lab_port == args.port:
         parser.error("choose a separate valid loopback recorder port")
-    if args.simulation_only and (not args.simulate or args.serial or args.live_port or args.camera or args.oak_preview):
+    if args.simulation_only and (not args.simulate or args.serial or args.live_port
+                                 or args.camera or args.oak_preview or args.oak_depth_dir):
         parser.error("--simulation-only needs --simulate and cannot configure hardware sources")
     if args.oak_ip is not None:
         from roboat.sensors.oak_preview import parse_camera_ip
@@ -873,17 +1006,25 @@ def main():
     )
     done = threading.Event()
     camera_previews = {
-        f"/api/camera/{index}.jpg": CameraPreview(cv2, device, done, name=f"ZED {index}")
+        f"/api/camera/{index}.jpg": CameraPreview(
+            cv2, device, done, name=f"ZED {index}", preview_fps=args.camera_preview_fps,
+        )
         for index, device in enumerate(args.camera, start=1)
     }
     if args.oak_preview is not None:
-        from camera_preview import SharedJpegPreview
         camera_previews["/api/camera/oak.jpg"] = SharedJpegPreview(
-            args.oak_preview, "OAK-D Pro W", network_address=args.oak_ip,
+            args.oak_preview, "OAK-D Pro W", network_address=args.oak_ip, preview_fps=args.camera_preview_fps,
+        )
+    depth_path = None
+    if args.oak_depth_dir is not None:
+        depth_path = args.oak_depth_dir / "oak-depth.json"
+        camera_previews[OAK_DEPTH_JPEG] = SharedJpegPreview(
+            args.oak_depth_dir / "oak-depth.jpg", "OAK-D Pro W depth",
         )
     gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
-    with PilotServer((args.bind, args.port), control, camera_previews, map_path=args.map_observations, gcs=gateway) as server:
+    options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path}
+    with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
         if (args.hotspot_bind and not args.hotspot_https_only
@@ -891,8 +1032,7 @@ def main():
             threading.Thread(
                 target=serve_hotspot,
                 args=((args.hotspot_bind, args.port), control, camera_previews, done),
-                kwargs={"https_port": args.hotspot_https_port if tls else None, "map_path": args.map_observations,
-                        "gcs": gateway},
+                kwargs={"https_port": args.hotspot_https_port if tls else None, **options},
                 daemon=True,
             ).start()
         if tls is not None:
@@ -902,7 +1042,7 @@ def main():
                 threading.Thread(
                     target=serve_hotspot,
                     args=((address, args.hotspot_https_port), control, camera_previews, done),
-                    kwargs={"tls": tls, "map_path": args.map_observations, "gcs": gateway},
+                    kwargs={"tls": tls, **options},
                     daemon=True,
                 ).start()
         worker = threading.Thread(

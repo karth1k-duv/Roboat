@@ -159,6 +159,59 @@ export function renderTelemetry(ui, status) {
   setText(ui.right, pwmText(status, status?.right));
 }
 
+export function attachCameraImage(image, path, streamUrl, onSignal = () => {}) {
+  let active = false;
+  let streaming = false;
+  let timer = null;
+  let requestedAt = 0;
+  image.hidden = true;
+
+  function poll() {
+    if (!active || streaming) return;
+    const now = Date.now();
+    if (!requestedAt || now - requestedAt >= 1500) {
+      requestedAt = now;
+      image.src = `${path}?t=${now}`;
+    }
+    timer = setTimeout(poll, 500);
+  }
+
+  function showSignal(available) {
+    image.hidden = !available;
+    onSignal(available);
+  }
+
+  image.addEventListener("load", () => {
+    if (!active) return;
+    requestedAt = 0;
+    showSignal(true);
+  });
+  image.addEventListener("error", () => {
+    if (!active) return;
+    requestedAt = 0;
+    showSignal(false);
+    if (streaming) {
+      streaming = false;
+      poll();
+    }
+  });
+
+  return function setActive(next) {
+    if (next === active) return;
+    active = next;
+    if (!active) {
+      clearTimeout(timer);
+      image.removeAttribute("src");
+      requestedAt = 0;
+      showSignal(false);
+      return;
+    }
+    streaming = Boolean(streamUrl);
+    if (streaming) image.src = `${streamUrl}?t=${Date.now()}`;
+    else poll();
+  };
+}
+
 export function setupCameraPreviews(paths = []) {
   const panel = document.querySelector("#camera-views");
   const grid = panel.querySelector(".camera-grid");
@@ -171,37 +224,23 @@ export function setupCameraPreviews(paths = []) {
     const image = document.createElement("img");
     const label = () => figure.dataset.cameraName || `Bow camera ${index + 1}`;
     image.alt = label();
-    image.hidden = true;
     caption.textContent = `${label()} · Waiting for frames`;
     figure.append(image, caption);
     grid.append(figure);
 
-    let requestedAt = 0;
-    let receivedAt = 0;
-    function noSignal() {
-      image.hidden = true;
-      caption.textContent = `${label()} · No signal`;
-    }
-    image.addEventListener("load", () => {
-      requestedAt = 0;
-      receivedAt = Date.now();
-      image.hidden = false;
+    const setActive = attachCameraImage(image, path, path.replace(/\.jpg$/, ".mjpg"), available => {
       image.alt = label();
-      caption.textContent = label();
-    });
-    image.addEventListener("error", () => {
-      requestedAt = 0;
-      noSignal();
+      caption.textContent = available ? label() : `${label()} · No signal`;
     });
     function refresh() {
-      if (panel.closest("[hidden]") || figure.hidden || document.hidden) return;
-      const now = Date.now();
-      if (receivedAt && now - receivedAt > 2000) noSignal();
-      if (requestedAt && now - requestedAt < 1500) return;
-      requestedAt = now;
-      image.src = `${path}?frame=${now}`;
+      setActive(!document.hidden && !figure.closest("[hidden]"));
     }
-    setInterval(refresh, 500);
+    const visibility = new MutationObserver(refresh);
+    for (let node = figure; node; node = node.parentElement) {
+      visibility.observe(node, { attributes: true, attributeFilter: ["hidden"] });
+    }
+    document.addEventListener("visibilitychange", refresh);
+    refresh();
   });
 }
 

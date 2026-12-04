@@ -1,4 +1,5 @@
 import { gcsRequest } from "/gcs-client.js";
+import { mountCameraCards } from "/gcs-sensors.js";
 
 const $ = (root, selector) => root.querySelector(selector);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
@@ -49,12 +50,15 @@ function mountTesting(root) {
    <label>Notes <span class="gcs-muted">(optional)</span><textarea data-notes maxlength="1000" rows="3"></textarea></label>
    <button type="submit" data-start disabled>Start recording</button></form>
    <div data-active hidden><strong>Recording</strong><p data-runid></p><label>Marker label<input data-marker maxlength="80" placeholder="e.g. wave or maneuver"></label><button type="button" data-mark>Save marker</button><button type="button" data-stop>Stop recording</button></div><p class="gcs-notice" role="status" data-message></p></section>
-  <section class="gcs-card"><div class="gcs-panel-head"><h3>Live measurements</h3><span data-live-mode class="gcs-muted">Waiting for recorder</span></div><div data-live class="gcs-measure-grid"></div><canvas data-live-chart role="img" aria-label="Recent live measurements"></canvas></section></div>`;
+  <section class="gcs-card"><div class="gcs-panel-head"><h3 data-live-title>Live measurements</h3><span data-live-mode class="gcs-muted">Waiting for recorder</span></div><div data-live-cameras class="gcs-camera-cards" hidden></div><div data-live class="gcs-measure-grid"></div><canvas data-live-chart role="img" aria-label="Recent live measurements"></canvas></section></div>`;
   const category = $(root, "[data-category]"), experiment = $(root, "[data-experiment]"), form = $(root, "[data-form]");
+  const cameraCards = $(root, "[data-live-cameras]");
+  const updateCameras = mountCameraCards(cameraCards,
+    () => category.value === "camera" && !cameraCards.closest("[hidden]"));
   let status = null, online = false, busy = false, seq = 0, history = [], sourceCategory = null;
   const msg = (s, error = false) => { const n = $(root, "[data-message]"); n.textContent = s; n.dataset.error = String(error); };
   function fill(select, items, placeholder) { const signature=JSON.stringify([placeholder,items]); if(select.dataset.signature===signature)return; const old=select.value, frag = document.createDocumentFragment(); frag.append(new Option(placeholder, "")); for (const x of items) frag.append(new Option(x.label, x.id)); select.replaceChildren(frag); select.dataset.signature=signature; if (items.some(x => x.id === old)) select.value = old; }
-  function choices() { return status?.categories?.length ? status.categories : [{id:"propulsion",label:"Propulsion",experiments:status?.test_types || [],sources:["gps","imu","motor","measurements"]}]; }
+  function choices() { return status?.categories?.length ? status.categories : [{id:"propulsion",label:"Propulsion",experiments:status?.test_types || [],sources:["gps","imu","motor","measurements"]}, {id:"camera",label:"Camera",experiments:[],sources:["camera"]}]; }
   function checkboxLabel(id) { const name=status?.source_catalog?.find(row=>row.id===id)?.label || id, health=status?.source_status?.[id], state=sourceStates.get(health?.state); return " "+name+(state?" · "+state+(health.reason?": "+health.reason:""):""); }
   function renderCategories() {
     const cats = choices(); fill(category, cats, "Select category"); if (!category.value && cats.length) category.value = cats[0].id;
@@ -73,18 +77,26 @@ function mountTesting(root) {
     for (const b of root.querySelectorAll("[data-stop],[data-mark]")) b.disabled = !online || busy || !active;
   }
   function drawLive() {
-    const latest=status?.latest || {}; const box=$(root,"[data-live]"); box.replaceChildren();
+    const cameraView = category.value === "camera";
+    const box = $(root, "[data-live]"), canvas = $(root, "[data-live-chart]");
+    const liveMode = $(root, "[data-live-mode]");
+    $(root, "[data-live-title]").textContent = cameraView ? "Live cameras" : "Live measurements";
+    cameraCards.hidden = !cameraView;
+    box.hidden = canvas.hidden = liveMode.hidden = cameraView;
+    updateCameras();
+    if (cameraView) return;
+    const latest=status?.latest || {}; box.replaceChildren();
     const vals=[];
     for (const [label,key,field,unit] of measurements) { const rec=latest[key], value=rec?.valid===true?rec.data?.[field]:null; const item=el("article",undefined,"gcs-reading"); item.append(el("span",label),el("strong",fmt(value,field.includes("pwm")?0:2)),el("small",unit+" · "+sourceLabel(rec,status?.simulated,status?.source_status?.[key]))); box.append(item); vals.push(Number.isFinite(value)?value:null); }
     $(root,"[data-live-mode]").textContent = !online ? "No live readings" : status?.simulated ? "Simulation" : "Live boat";
     history.push(vals); if(history.length>40) history.shift();
-    const canvas=$(root,"[data-live-chart]"), rect=canvas.getBoundingClientRect(), dpr=Math.min(devicePixelRatio||1,2); if(rect.width<100) return;
+    const rect=canvas.getBoundingClientRect(), dpr=Math.min(devicePixelRatio||1,2); if(rect.width<100) return;
     canvas.width=rect.width*dpr; canvas.height=145*dpr; const ctx=canvas.getContext("2d"); if(!ctx)return; ctx.scale(dpr,dpr); ctx.clearRect(0,0,rect.width,145); ctx.strokeStyle="#334958"; ctx.beginPath();ctx.moveTo(24,10);ctx.lineTo(24,125);ctx.lineTo(rect.width-6,125);ctx.stroke();
     const colors=["#82ddcc","#ebcf8a","#c7a8f6","#ffb7a9"]; for(let j=0;j<4;j++){const vals=history.map(r=>r[j]).filter(Number.isFinite);if(vals.length<2)continue;let min=Math.min(...vals),max=Math.max(...vals);if(min===max)max=min+1;ctx.strokeStyle=colors[j];ctx.beginPath();let started=false;history.forEach((r,i)=>{const v=r[j];if(!Number.isFinite(v)){started=false;return;}const x=25+i*(rect.width-33)/Math.max(1,history.length-1),y=120-(v-min)/(max-min)*100;if(!started){ctx.moveTo(x,y);started=true;}else ctx.lineTo(x,y);});ctx.stroke();}
   }
   async function poll() { if(busy)return; const n=++seq; try { status=await gcsRequest("/lab/status"); if(n!==seq)return; online=true; document.dispatchEvent(new CustomEvent("gcs:recorder-status",{detail:status})); renderCategories(); drawLive(); if(!status.active && !$(root,"[data-active]").hidden) msg("Recording stopped."); } catch { if(n!==seq)return; online=false; status=null; document.dispatchEvent(new CustomEvent("gcs:recorder-status",{detail:null})); renderCategories(); drawLive(); } }
   async function command(path, body) { busy=true; renderCategories(); msg(""); try { status=await gcsRequest(path,{method:"POST",body}); online=true; msg(status.error || ""); if(path.endsWith("/stop")) $(root,"[data-notes]").value=""; } catch(e) { msg(e.message||"Request failed.",true); } finally {busy=false;renderCategories();drawLive();void poll();} }
-  category.addEventListener("change",renderCategories); experiment.addEventListener("change",renderCategories); $(root,"[data-config]").addEventListener("change",renderCategories); $(root,"[data-sources]").addEventListener("change",renderCategories);
+  category.addEventListener("change", () => { renderCategories(); drawLive(); }); experiment.addEventListener("change",renderCategories); $(root,"[data-config]").addEventListener("change",renderCategories); $(root,"[data-sources]").addEventListener("change",renderCategories);
   form.addEventListener("submit",e=>{e.preventDefault(); if($(root,"[data-start]").disabled)return; const cat=category.value, body={category:cat,test_type:experiment.value,sources:[...root.querySelectorAll("[data-sources] input:checked")].map(x=>x.value),notes:$(root,"[data-notes]").value}; if(cat==="propulsion")body.configuration=$(root,"[data-config]").value; void command("/lab/start",body);});
   $(root,"[data-stop]").addEventListener("click",()=>void command("/lab/stop",{})); $(root,"[data-mark]").addEventListener("click",()=>{const label=$(root,"[data-marker]").value.trim();if(label)void command("/lab/marker",{label});});
   window.addEventListener("resize",drawLive); void poll(); setInterval(poll,2000); document.addEventListener("gcs:tab",e=>{if(e.detail?.tab==="testing")void poll();});

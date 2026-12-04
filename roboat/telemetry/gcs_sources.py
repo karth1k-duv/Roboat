@@ -11,6 +11,8 @@ CAMERA_FIELDS = (
     "name", "provider", "valid", "online", "sequence", "capture_seconds", "timestamp_source",
     "age_seconds", "capture_fps", "preview_fps", "read_failures", "open_failures",
     "encode_failures", "dropped_frames", "throttled_frames", "stale", "network_address",
+    "kind", "depth_units", "min_m", "median_m", "max_m", "center_depth_m",
+    "valid_fraction", "width", "height", "rotate_180",
 )
 
 

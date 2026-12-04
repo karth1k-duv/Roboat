@@ -1,4 +1,5 @@
 import { gcsRequest } from "/gcs-client.js";
+import { attachCameraImage } from "/dashboard.js";
 
 const $ = selector => document.querySelector(selector);
 const cells = $("#gcs-pilot-telemetry");
@@ -60,7 +61,7 @@ $("[data-clear-track]").addEventListener("click", () => {
 new ResizeObserver(draw).observe(canvas);
 
 cells.innerHTML = '<h3>Navigation and system</h3><dl class="gcs-data-list" data-pilot-readings></dl>';
-sensors.innerHTML = '<div class="gcs-sensor-grid" data-sensor-cards></div>';
+sensors.innerHTML = '<div class="gcs-camera-cards" data-camera-cards></div><div class="gcs-sensor-grid" data-sensor-cards></div>';
 settings.innerHTML = '<div class="gcs-preferences"><label>Speed units <select id="gcs-speed-unit"><option value="mph">mph</option><option value="metric">m/s</option></select></label><label>Preferred preview <select id="gcs-camera-preference"><option value="">All configured cameras</option></select></label></div><dl class="gcs-data-list" data-station-details></dl>';
 const cameraSelect = $("#gcs-camera-preference");
 const speedSelect = $("#gcs-speed-unit");
@@ -98,6 +99,107 @@ function labelPreviews() {
     }
   }
 }
+
+const captureTime = new Intl.DateTimeFormat(undefined, {
+  hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3,
+});
+const timeSources = {
+  host_receive: "Host receive time",
+  file_mtime: "Host file write time",
+};
+
+function cameraView(camera) {
+  const figure = document.createElement("figure");
+  const image = document.createElement("img");
+  const caption = document.createElement("figcaption");
+  const details = document.createElement("dl");
+  image.alt = camera.name;
+  figure.append(image, caption, details);
+  const setActive = attachCameraImage(image, camera.url, camera.stream_url);
+  return {
+    figure,
+    setActive,
+    update(record) {
+      const timestamp = Number.isFinite(record.capture_seconds)
+        ? captureTime.format(new Date(record.capture_seconds * 1000)) : "Time unavailable";
+      const source = timeSources[record.timestamp_source] || "Time source unavailable";
+      const state = record.valid ? "Available" : record.online ? "Stale" : "Unavailable";
+      caption.textContent = [
+        record.kind === "depth" ? "Depth" : "RGB", state,
+        `${timestamp} (${source})`, `Age ${available(record.age_seconds, " s", 3)}`,
+      ].join(" · ");
+      list(details, [
+        ["Capture rate", available(record.capture_fps, " fps")],
+        ["Preview rate", available(record.preview_fps, " fps")],
+        ["MJPEG rate", available(record.stream_fps, " fps")],
+        ...(record.network_address ? [["PoE address", record.network_address]] : []),
+        ["Dropped frames", available(record.dropped_frames, "", 0)],
+        ["Capture errors", available(record.read_failures + record.open_failures + record.encode_failures, "", 0)],
+        ["Calibration", "Unverified"],
+        ...(record.depth ? [["Depth", record.depth.reason]] : []),
+        ...(record.kind === "depth" ? [
+          ["Center distance", available(record.center_depth_m, " m", 2)],
+          ["Valid depth", available(Number.isFinite(record.valid_fraction) ? record.valid_fraction * 100 : null, "%")],
+        ] : []),
+      ]);
+    },
+  };
+}
+
+export function mountCameraCards(container, isVisible, showInventory = false) {
+  const views = new Map();
+  let signature;
+  function update() {
+    const visible = !document.hidden && isVisible();
+    if (!visible) {
+      for (const view of views.values()) view.setActive(false);
+      return;
+    }
+    const next = JSON.stringify(cameras.map(({url, stream_url, name, kind}) => [url, stream_url, name, kind]));
+    if (signature !== next) {
+      for (const view of views.values()) view.setActive(false);
+      views.clear();
+      container.replaceChildren();
+      signature = next;
+      const oak = cameras.find(camera => camera.url === "/api/camera/oak.jpg");
+      for (const camera of cameras.filter(camera => !oak || camera.kind !== "depth")) {
+        const article = document.createElement("article");
+        article.className = "gcs-sensor-card";
+        const heading = document.createElement("h3");
+        heading.textContent = camera.name;
+        article.append(heading);
+        const feeds = camera === oak ? [camera, ...cameras.filter(item => item.kind === "depth")] : [camera];
+        for (const feed of feeds) {
+          const view = cameraView(feed);
+          views.set(feed.url, view);
+          article.append(view.figure);
+        }
+        container.append(article);
+      }
+      if (showInventory) {
+        if (!cameras.some(camera => camera.url.startsWith("/api/camera/oak"))) {
+          card(container, "OAK-D Pro W", [["Configuration", "Shared preview not configured"]], "Unavailable");
+        }
+        if (!cameras.some(camera => camera.name.startsWith("ZED"))) {
+          card(container, "ZED 2i cameras", [["Configuration", "No ZED preview configured for this session"]], "Unavailable");
+        }
+      } else if (!cameras.length) {
+        container.textContent = "No camera previews configured.";
+      }
+    }
+    for (const record of cameras) {
+      const view = views.get(record.url);
+      view.update(record);
+      view.setActive(record.valid === true);
+    }
+  }
+  document.addEventListener("visibilitychange", update);
+  document.addEventListener("gcs:tab", update);
+  document.addEventListener("gcs:cameras", update);
+  return update;
+}
+
+mountCameraCards($("[data-camera-cards]"), () => !sensors.closest("[hidden]"), true);
 
 function card(parent, name, details, state) {
   const article = document.createElement("article");
@@ -176,18 +278,6 @@ function render() {
   if (activeTab === "sensors") {
     const container = $("[data-sensor-cards]");
     container.replaceChildren();
-    for (const camera of cameras) {
-      card(container, camera.name, [
-        ["Stream", camera.stream || "JPEG preview"], ["Capture rate", available(camera.capture_fps, " fps")],
-        ...(camera.network_address ? [["PoE address", camera.network_address]] : []),
-        ["Preview rate", available(camera.preview_fps, " fps")], ["Last frame age", available(camera.age_seconds, " s")],
-        ["Dropped frames", available(camera.dropped_frames, "", 0)],
-        ["Capture errors", available(camera.read_failures + camera.open_failures + camera.encode_failures, "", 0)],
-        ["Calibration", "Unverified"],
-      ], camera.valid ? "Available" : camera.online ? "Stale" : "Unavailable");
-    }
-    if (!cameras.some(camera => camera.name === "OAK-D Pro W")) card(container, "OAK-D Pro W", [["Stream", "PoE camera provider"], ["Configuration", "Shared preview not configured"]], "Unavailable");
-    if (!cameras.some(camera => camera.name.startsWith("ZED"))) card(container, "ZED 2i cameras", [["Stream", "Shared preview"], ["Configuration", "No ZED preview configured for this session"]], "Unavailable");
     for (const [kind, [title, meaning]] of Object.entries(inventoryMap)) {
       const record = latest(kind);
       const data = dataOf(record);
@@ -381,6 +471,7 @@ async function poll() {
     cameras = [];
   } finally {
     looking = false;
+    document.dispatchEvent(new Event("gcs:cameras"));
     render();
   }
 }
