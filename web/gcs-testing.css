@@ -13,7 +13,7 @@
 }
 
 .gcs-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.gcs-panel-head p, .gcs-muted, .gcs-run small { color: var(--muted); font-size: .86rem; line-height: 1.5; }
+.gcs-panel-head p, .gcs-muted { color: var(--muted); font-size: .86rem; line-height: 1.5; }
 .gcs-panel-head > div > p { max-width: 72ch; }
 .gcs-pill {
   display: inline-flex; align-items: center; min-height: 32px; padding: .25rem .7rem;
@@ -67,8 +67,9 @@
 .gcs-run-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: .6rem; }
 .gcs-run { display: grid; justify-items: start; gap: .3rem; min-width: 0; padding: .75rem; border: 1px solid var(--line); border-radius: var(--radius, 8px); background: var(--surface); }
 .gcs-run-open { min-height: 36px !important; padding: .1rem 0 !important; border: 0 !important; background: none !important; color: var(--accent) !important; text-align: left; font-weight: 700 !important; }
-.gcs-run code { overflow-wrap: anywhere; color: var(--text); }
-.gcs-run > span, .gcs-run small { color: var(--muted); font-size: .78rem; }
+.gcs-run-notes, .gcs-run-id { display: block; font-weight: 400; overflow-wrap: anywhere; }
+.gcs-run-notes { font-size: .86rem; }
+.gcs-run > span, .gcs-run-id { color: var(--muted); font-size: .78rem; }
 .gcs-simulated { color: var(--warn) !important; }
 [data-downloads] { display: flex; gap: .4rem 1rem; flex-wrap: wrap; }
 [data-downloads] a { display: inline-flex; align-items: center; min-height: 32px; color: var(--accent); font-size: .85rem; }

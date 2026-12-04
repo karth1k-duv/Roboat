@@ -33,7 +33,7 @@ To try the OAK-D Pro W IMU, add `--imu-output PATH` to the DepthAI v3 `oak_previ
 
 ## Record a supervised trial
 
-1. Select the installed configuration and test type. For an individual diagnostic, select the physical motor ID. Enter conditions and installation changes in the notes, including wind direction, trim, battery state, controller IDs, and hardware swaps.
+1. Select the installed configuration and test type. For an individual diagnostic, write the physical motor ID and the channel it is wired to in the notes. Enter conditions and installation changes in the notes, including wind direction, trim, battery state, controller IDs, and hardware swaps.
 2. Start recording with Pilot at neutral. Verify sensor health and confirm a usable GPS fix before scoring a speed run. Leave the launcher unloaded and disabled.
 3. Conduct the supervised manual trial in Pilot. The lab captures telemetry throughout. Establish the Minn Kota baseline first with matched straight runs in opposite directions, then turning, stopping and individual diagnostics.
 4. Return the boat to a supervised neutral state and end the recording. Exclude trials with unresolved sensor gaps or changed conditions from a direct comparison. Record any excluded trial and its reason.

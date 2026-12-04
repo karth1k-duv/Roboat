@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from roboat.core.run_manifest import verify
+from roboat.core.run_manifest import load_manifest, verify
 from roboat.propulsion import lab
 from roboat.propulsion.acquisition import acquire_adapter, motor_sample, poll_motor, simulation_samples
 from roboat.propulsion.lab import make_server
@@ -44,9 +44,10 @@ class TrialRecordingTests(unittest.TestCase):
         )
         self.recorder.stop()
         self.assertEqual(verify(self.root / run_id / "boat"), 1)
-        self.assertEqual(self.recorder.history(), [started])
         run, records = self.recorder.load(run_id)
-        self.assertEqual(run, started)
+        self.assertEqual(self.recorder.history(), [run])
+        self.assertIsNone(started["motor_id"])
+        self.assertEqual(run, {**started, "duration_s": run["duration_s"]})
         self.assertEqual(
             [row.kind for row in records], ["lab_event", "motor", "gps", "measurements", "lab_event"],
         )
@@ -67,9 +68,20 @@ class TrialRecordingTests(unittest.TestCase):
             self.recorder.start({**START, "test_type": "individual", "motor_id": "unknown"})
         with self.assertRaisesRegex(ValueError, "individual motor"):
             self.recorder.start({**START, "configuration": "u92_pair", "test_type": "individual", "motor_id": "MK4"})
-        spare = self.recorder.start({**START, "test_type": "individual", "motor_id": "MK4"})["active"]
-        self.recorder.stop()
-        self.assertEqual(spare["motor_id"], "MK4")
+        with self.assertRaisesRegex(ValueError, "applies to individual diagnostics only"):
+            self.recorder.start({**START, "motor_id": "MK4"})
+
+    def test_individual_diagnostics_leave_channel_attribution_unverified(self):
+        for motor in ({}, {"motor_id": "MK4"}):
+            with self.subTest(motor=motor):
+                active = self.recorder.start({**START, "test_type": "individual", **motor})["active"]
+                self.assertEqual(active["motor_id"], motor.get("motor_id"))
+                self.recorder.ingest("motor", "pilot-status", time.time(), True, {"applied_left_pwm": 10})
+                self.recorder.stop()
+                _, records = self.recorder.load(active["run_id"])
+                self.assertEqual(records[1].data["channel_motor_ids"], {})
+                manifest = load_manifest(self.root / active["run_id"] / "boat")
+                self.assertEqual(manifest["metadata"]["pwm_attribution"], "Unverified individual motor installation")
 
     def test_rejects_concurrent_start_and_bounds_recording(self):
         run_id = self.recorder.start(START)["active"]["run_id"]
