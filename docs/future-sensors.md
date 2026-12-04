@@ -15,6 +15,13 @@ None of these are wired today. The part numbers are suggestions. Check each one 
 
 What we can't measure: battery voltage, battery current or energy, the current each motor draws, motor and driver temperatures, prop RPM, water in the hull, whether the E-stop is pressed, and true heading when the boat is stopped.
 
+## To buy for the hardware we already have
+
+- **Gigabit PoE switch or injector for the OAK-D Pro W PoE** (802.3af or 802.3at, gigabit). The OAK currently runs from USB power on the Jackery, and it crashes and drops off the network once its pipeline works hard. A proper PoE supply should let it run color and depth at full rate. A small managed or unmanaged PoE switch also gives spare ports for the boat network.
+- **USB 3 (SuperSpeed) USB-C cables for both ZED 2i cameras**, short and rated 5 Gbps or better. Today both ZEDs run at USB 2 and are capped at 1344×376 and 15 fps. With USB 3 they step up to 720p at 60 fps on their own.
+- **5–6 V UBEC rated at 3 A or more** for the servo. See the next section.
+- **10 kΩ resistors** for the MD30C PWM pull-downs. See the next section.
+
 ## Wiring fixes to do first
 
 These two items aren't sensors, but they protect the boat while the sensors go in.
