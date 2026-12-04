@@ -4,16 +4,53 @@ This is a shopping and wiring brief for the electronics team. It lists the senso
 
 None of these are wired today. The part numbers are suggestions. Check each one against our real currents, voltages and enclosure before ordering. Section 7 lists the open questions.
 
-## 1. What the boat has today
+## 1. Official sensor configuration (2026-12-04)
 
-| Sensor | What it gives us | Connection |
+This is the boat's sensor suite for now. Everything runs on the Jetson AGX Orin. We add no more computers or cameras beyond the requested OAK until testing shows a need.
+
+| Hardware | Placement | Status |
 |---|---|---|
-| 2 × Stereolabs ZED 2i | Stereo images, depth, built-in IMU | USB to the Jetson AGX Orin (currently only at USB 2 speed; see section 6) |
-| Luxonis OAK-D Pro W | Color image, depth, IMU | Ethernet (PoE) at 10.42.43.82 |
-| u-blox USB GNSS receiver | Position and ground speed when moving; no heading when stopped | USB |
-| Arduino Uno R3 | Drives the two Minn Kota MD30C drivers, the two U92 ESCs and the servo, and reports what it applied | USB serial |
+| ZED 2i #1 | Forward-facing | Installed |
+| ZED 2i #2 | Rear-facing | Installed |
+| OAK-D Pro W PoE | Right-facing | Installed |
+| u-blox NEO-M9N GNSS | Front | Installed |
+| Arduino Uno R3 | Drives both Minn Kota MD30Cs, both U92 ESCs and the servo | Installed |
+| Second OAK-D Pro W PoE | Left-facing | **Request** |
+| 360° LiDAR | Elevated centerline | **Request** |
+| RTK GNSS + correction source | Clear-sky location | **Request** |
+| Gigabit 802.3at PoE+ switch | Electronics compartment | **Request** |
+| FLIR thermal cameras ×2 | TBD | Deferred |
+| Radar | — | Deferred |
 
-What we can't measure: battery voltage, battery current or energy, the current each motor draws, motor and driver temperatures, prop RPM, water in the hull, whether the E-stop is pressed, and true heading when the boat is stopped.
+Measured positions in the boat frame (X forward, Y left, Z up, from the rough top-deck center; inches):
+
+| Sensor | X | Y | Z | Facing |
+|---|---|---|---|---|
+| Front ZED | +34 | 0 | +4 | Forward |
+| Rear ZED | −41.5 | 0 | +3 | Backward |
+| NEO-M9N GNSS | +26 | 0 | −10 | — |
+| OAK (right) | 0 | −20 | +0.5 | Right (not re-measured since the move) |
+
+What we can't measure yet: battery voltage, current and energy, the current each motor draws, motor and driver temperatures, prop RPM, water in the hull, whether the E-stop is pressed, and true heading when the boat is stopped.
+
+## Equipment request
+
+- **Gigabit 802.3at (PoE+) switch with enough PoE budget for both OAKs.** Each OAK-D Pro W PoE needs a full PoE port, and its IR projector and depth raise the draw. Choose a switch with at least two 802.3at ports and a total PoE budget of 60 W or more, so both OAKs have headroom, plus spare gigabit ports for the LiDAR and the Jetson. A 12 V DC-input model runs straight from the boat battery. Today the OAK runs from USB power on the Jackery, and it crashes and drops off the network under load. This switch fixes that.
+- **Second OAK-D Pro W PoE**, left-facing, to mirror the right one.
+- **360° LiDAR** on an elevated centerline mast, Ethernet to the switch. Check its supply voltage and whether it's PoE-powered or needs its own DC feed.
+- **RTK GNSS with a correction source.** The NEO-M9N can't do RTK. Two options:
+  - A u-blox ZED-F9P rover on the boat, plus your own ZED-F9P base station on a tripod and a telemetry radio to send corrections. This works anywhere, including the competition site.
+  - The rover alone, with corrections from an NTRIP caster over the Jetson's internet link. This only works where a caster and internet are available.
+
+  For heading as well as position, add a second F9P antenna (moving base; see Priority 5).
+
+## Next measurements and tests
+
+- Re-check the rear ZED's offsets and orientation. The center point is rough.
+- Re-measure the OAK's position since the move.
+- Collect indoor buoy distance measurements to calibrate depth.
+- Test all cameras running at the same time on the AGX once the OAK has PoE power and the ZEDs have USB 3 cables.
+- Map the actual blind spots before requesting another ZED.
 
 ## To buy for the hardware we already have
 
