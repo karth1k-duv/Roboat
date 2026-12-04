@@ -275,7 +275,9 @@ function render() {
   else if (pending) mode = "Arming…";
   else if (occupied) mode = "Controls in use";
   setText(ui.mode, mode);
-  setText(ui.notice, notice || (status?.armed && status.link_paused ? "Link paused · motors stopped" : ""));
+  const linkPaused = Boolean(session && (session.degraded || (session.lastReply && performance.now() - session.lastReply > 350)))
+    || Boolean(status?.armed && status.link_paused);
+  setText(ui.notice, notice || (linkPaused ? "Link paused · motors stopped" : ""));
 
   ui.password.disabled = pending || armed || modeChanging() || Boolean(actuatorSession || actuatorAction);
   renderArmButtons();
@@ -573,7 +575,8 @@ async function sendDrive(replace = false) {
   const timer = setTimeout(() => controller.abort(), 250);
   let forward = 0;
   let turn = 0;
-  if (canUsePilot() && !session.gate) {
+  // After a failed reply, send neutral until the server answers again.
+  if (canUsePilot() && !session.gate && !session.degraded) {
     if (session.pad) {
       forward = padCommand?.forward ?? 0;
       turn = padCommand?.turn ?? 0;
@@ -600,6 +603,9 @@ async function sendDrive(replace = false) {
   try {
     const data = await request("drive", { password: session.password, body, signal: controller.signal });
     if (driveController === controller) {
+      // The server holds the motors at zero after a lapse until it sees one neutral packet.
+      session.degraded = Boolean(data.link_paused);
+      session.lastReply = performance.now();
       updateStatus(data);
       if (!data.armed) stopPilot("Control ended. Arm again to drive.");
       else render();
@@ -610,6 +616,8 @@ async function sendDrive(replace = false) {
       const message = error.name === "Error" ? error.message : "Control link lost. Arm again to drive.";
       stopPilot(message);
     } else {
+      session.degraded = true;
+      render();
       pollStatus(true);
     }
   } finally {
@@ -752,7 +760,8 @@ window.addEventListener("focusin", event => {
 });
 
 window.addEventListener("keydown", event => {
-  if (event.code === "Escape" || (event.code === "Space" &&
+  // Esc stops from anywhere; Space only on Pilot and never while typing in a field.
+  if (event.code === "Escape" || (event.code === "Space" && canUsePilot() && !isEditing(event.target) &&
       (session || arming || actuatorSession || actuatorAction))) {
     if (event.repeat) return;
     event.preventDefault();
@@ -812,6 +821,8 @@ window.addEventListener("keyup", event => {
 function leaveControls(message = "Controls stopped when the page lost focus.") {
   clearKeyboardThrust();
   clearInputs();
+  // The servo session is short-lived; leaving Pilot still ends it.
+  if (actuatorSession || actuatorAction) clearActuator("Actuator disarmed when leaving Pilot.");
   if (session?.pad) session.pad.thrust.direction = 0;
   if (session?.gate) stopPilot(message);
   else inputChanged();

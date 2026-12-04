@@ -50,7 +50,7 @@ Disconnect the D4 switch. With propulsion power disconnected and the servo detac
 2. Select **Up** (A) or **Down** (B), or press **T** on the keyboard or **X** on an enabled Xbox controller to select the other position. The arm allows one move. To change the key or button, open **Settings** and edit **Toggle actuator** for the relevant device.
 3. In Real time, the panel shows the Uno-acknowledged commanded position. The servo holds that position while the pilot page and serial link remain active. Check that **STOP** and loss of the serial link both command B while the Uno and servo still have power. Simulation also starts and stops at **Down** (B).
 
-The Uno commands **Down** (B, 1700 µs) at startup. Arm the actuator and select **Up** (A) to command 1400 µs. Each arm allows one move. STOP returns to **Down** and disarms. In Real time, loss of the browser heartbeat for 350 ms or loss of actuator frames to the Uno for 300 ms also returns to **Down** and disarms. The browser stops control when the pilot page loses focus. Adjust `SERVO_POSITION_A_US` and `SERVO_POSITION_B_US` in the sketch and upload again to change them.
+The Uno commands **Down** (B, 1700 µs) at startup. Arm the actuator and select **Up** (A) to command 1400 µs. Each arm allows one move. STOP returns to **Down** and disarms. In Real time, loss of the browser heartbeat for 350 ms or loss of actuator frames to the Uno for 300 ms also returns to **Down** and disarms. The servo session ends when the Pilot page loses focus or the operator leaves Pilot. Adjust `SERVO_POSITION_A_US` and `SERVO_POSITION_B_US` in the sketch and upload again to change them.
 
 ## ZED 2i mounting and dry check
 

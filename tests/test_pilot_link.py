@@ -53,7 +53,14 @@ class PilotLinkTest(unittest.TestCase):
         self.assertTrue(stale["link_paused"])
         self.assertEqual(stale["requested_u92_left_pwm"], 0)
 
-        resumed = self.drive(2)
+        held = self.drive(2)
+        self.assertTrue(held["link_paused"], "a nonzero packet must not end the pause")
+        self.assertEqual(self.control.target, (0, 0))
+        self.assertEqual(self.control.u92_target, (0, 0))
+
+        neutral = self.drive(3, forward=0)
+        self.assertFalse(neutral["link_paused"])
+        resumed = self.drive(4)
         self.assertTrue(resumed["armed"])
         self.assertFalse(resumed["link_paused"])
         self.assertGreater(min(self.control.target), 0)
@@ -76,6 +83,24 @@ class PilotLinkTest(unittest.TestCase):
         with self.assertRaises(Rejected) as error:
             self.drive(1)
         self.assertEqual(error.exception.status, 409)
+
+    def test_neutral_heartbeats_keep_the_lease_past_the_idle_timeout(self):
+        self.arm()
+        for seq in range(1, int((ARMED_IDLE_TIMEOUT + 5) / 0.1)):
+            self.drive(seq, forward=0)
+            self.advance(0.1)
+            self.control.serial_feedback(self.lease, True, (0, 0))
+        state = self.control.status()
+        self.assertTrue(state["armed"])
+        self.assertFalse(state["link_paused"])
+
+    def test_idle_timeout_counts_from_the_last_packet_and_stop_works_while_paused(self):
+        self.arm()
+        self.advance(30)
+        self.drive(1, forward=0)
+        self.advance(ARMED_IDLE_TIMEOUT - 1)
+        self.assertTrue(self.control.status()["armed"])
+        self.assertFalse(self.control.stop()["armed"])
 
     def test_gate_run_disarms_at_the_browser_timeout(self):
         self.arm(gate=True)

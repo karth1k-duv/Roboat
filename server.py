@@ -239,6 +239,12 @@ class Control:
                 return self._status()
             self.sequence = sequence
             self.last_drive = time.monotonic()
+            if self.link_paused and (forward or turn):
+                # After a lapse, thrust resumes only after one neutral packet, so a stale
+                # or still-held command cannot restart the motors on its own.
+                self.target = (0, 0)
+                self.u92_target = (0, 0)
+                return self._status()
             self.link_paused = False
             if self.gate is not None:
                 if forward or turn:
