@@ -1,171 +1,321 @@
-/* Roboat Ground Control shell. Loaded after style.css on index.html. */
-:root {
-  --background: #0b141b;
-  --surface: #111d26;
-  --surface-raised: #182833;
-  --surface-inset: #0a1218;
-  --border: #253845;
-  --border-strong: #3a5262;
-  --line: var(--border);
-  --text: #e6eef2;
-  --muted: #9fb3be;
-  --accent: #6fd3c1;
-  --on-accent: #06231e;
-  --mint: var(--accent);
-  --ok: #6fd3c1;
-  --warn: #f2c46d;
-  --gold: var(--warn);
-  --alert: #ffb4a8;
-  --danger: #ff6b6b;
-  --stop: #c4323f;
-  --focus: #f4f9fb;
-  --radius: 8px;
-  --strip-offset: 72px;
+/* Roboat Ground Control: design tokens, base elements and the app shell.
+   index.html links this file after style.css.
+   Status green, amber and red describe live hardware or connection state only. */
+
+@font-face {
+  font-family: "Inter";
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
 }
 
-html { scroll-padding-top: var(--strip-offset); scroll-padding-bottom: 16px; }
-.gcs-shell { font-variant-numeric: tabular-nums; line-height: 1.4; }
-.gcs-shell main { width: min(100% - 32px, 1600px); padding-top: 10px; }
-.gcs-shell h2 { font-size: 1.05rem; font-weight: 650; letter-spacing: .005em; }
-.gcs-shell h3 { font-weight: 650; }
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
 
-/* Focus: one high-contrast ring for every interactive element. */
-.gcs-shell :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
-  outline: 3px solid var(--focus);
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --background: #000000;   /* page canvas */
+  --surface: #111111;      /* panels */
+  --surface-raised: #1c1c1c; /* inputs, panel headers, inset rows */
+  --border: #323232;       /* 1px hairlines, button borders, hover fill */
+
+  /* Gold */
+  --accent: #c49c4d;       /* primary actions, active tab, focus */
+  --accent-2: #c1a447;     /* secondary accent, chart lines */
+  --highlight: #eed982;    /* live readout values */
+  --soft: #e9ce98;         /* panel headers, warm labels */
+  --on-accent: #000000;
+
+  /* Text */
+  --text: #f4f1ea;
+  --muted: #a39e93;
+
+  /* Hardware and connection state only */
+  --ok: #10b981;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  --stop: #ef4444;
+
+  --focus: var(--accent);
+  --radius: 4px;
+  --radius-panel: 6px;
+  --gap: 8px;
+  --font-ui: "Inter", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-feature-settings: "cv11", "ss01";
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--background);
+  scrollbar-color: var(--border) transparent;
+}
+
+@media (pointer: coarse) { :root { font-size: 14px; } }
+
+::selection { background: var(--accent); color: var(--on-accent); }
+
+/* Numerals line up everywhere; readouts additionally use the mono face. */
+body, table, output, dl, input { font-variant-numeric: tabular-nums; }
+
+:where(output, kbd, code, pre, samp) { font-family: var(--font-mono); }
+
+/* One gold focus ring for every interactive element. */
+:is(a, button, input, select, textarea, summary, canvas, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-/* Title and sticky status / E-STOP strip */
-.gcs-title { margin: 0; font-size: 1.05rem; font-weight: 700; letter-spacing: .01em; line-height: 1.2; }
-.gcs-title span { color: var(--muted); font-weight: 500; }
-.gcs-header { position: sticky; top: 0; z-index: 20; padding: 8px 0; background: var(--background); }
-.gcs-header-right { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
-.gcs-indicators { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.gcs-indicators > span {
-  display: inline-flex; align-items: center; gap: 7px;
-  min-height: 32px; padding: 4px 10px;
-  border: 1px solid var(--border); border-radius: 6px; background: var(--surface);
-  color: var(--muted); font-size: .78rem; font-weight: 600; letter-spacing: .02em; white-space: nowrap;
+a { color: var(--highlight); text-underline-offset: 2px; }
+a:hover { color: var(--soft); }
+
+/* ---- App shell: locked to the viewport, only the tab panel scrolls ---- */
+html:has(> body.gcs-shell) { height: 100%; overflow: hidden; }
+body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
+
+.gcs-shell main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-areas: "title header" "auth auth" "tabs tabs" "panel panel";
+  column-gap: 16px;
+  row-gap: 0;
+  width: 100%;
+  max-width: 1920px;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0 auto;
+  padding: 0 12px;
 }
-.gcs-indicators > span::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: #5d717c; }
+.gcs-shell main > .gcs-title { grid-area: title; }
+.gcs-shell main > .gcs-header { grid-area: header; }
+.gcs-shell main > .gcs-auth { grid-area: auth; }
+.gcs-shell main > .gcs-tabs { grid-area: tabs; }
+.gcs-shell main > [role="tabpanel"] {
+  grid-area: panel;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0 12px;
+}
+.gcs-shell main > [role="tabpanel"][hidden] { display: none; }
+
+.gcs-shell h1, .gcs-shell h2, .gcs-shell h3, .gcs-shell h4 { margin: 0; line-height: 1.25; letter-spacing: 0; }
+.gcs-shell h2 { font-size: 1.077rem; font-weight: 600; }
+.gcs-shell h3 { font-size: 1rem; font-weight: 600; }
+
+/* Title and status / E-STOP strip */
+.gcs-title {
+  align-self: center;
+  margin: 0;
+  font-size: 1.154rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.01em;
+  color: var(--text);
+}
+.gcs-title span { color: var(--muted); font-weight: 500; }
+.gcs-header { padding: 8px 0; background: var(--background); }
+.gcs-header-right { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.gcs-indicators { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.gcs-indicators > span {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 32px; padding: 4px 10px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted); font-size: .923rem; font-weight: 500; white-space: nowrap;
+}
+.gcs-indicators > span::before {
+  content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted);
+}
+.gcs-shell .connection[data-online="false"] { color: var(--text); }
 .gcs-shell .connection[data-online="false"]::before { background: var(--warn); }
 .gcs-shell .connection[data-online="true"] { color: var(--text); }
 .gcs-shell .connection[data-online="true"]::before { background: var(--ok); }
-#gcs-arming[data-armed="true"] { color: var(--warn); border-color: #6b5a35; }
-#gcs-arming[data-armed="true"]::before { background: var(--warn); }
-.gcs-recording[data-recording="true"] { color: var(--alert); border-color: #74464b; }
+#gcs-arming[data-armed="true"] { color: var(--ok); border-color: var(--ok); }
+#gcs-arming[data-armed="true"]::before { background: var(--ok); }
+.gcs-recording { font-family: var(--font-mono); }
+.gcs-recording[data-recording="true"] { color: var(--danger); border-color: var(--danger); }
 .gcs-recording[data-recording="true"]::before { background: var(--danger); }
 
+/* E-STOP: solid red at all times it can act; outlined red while there is nothing to stop. */
 .gcs-shell .stop {
-  min-height: 48px; min-width: 112px; padding: 0 18px;
-  border: 2px solid #ff8a93; border-radius: var(--radius);
+  min-height: 40px; min-width: 112px; padding: 0 16px;
+  border: 1px solid var(--stop); border-radius: var(--radius);
   background: var(--stop); color: #fff;
-  font-size: 1rem; font-weight: 800; letter-spacing: .1em;
+  font-family: var(--font-ui); font-size: 19px; font-weight: 800; letter-spacing: .06em; line-height: 1;
+  touch-action: manipulation;
 }
-.gcs-shell .stop:hover:not(:disabled) { background: #d63a48; }
-.gcs-shell .stop:disabled { border-color: #6a3a40; background: #3d2227; color: #e3c4c8; }
+.gcs-shell .stop:hover:not(:disabled) { background: #f05252; }
+.gcs-shell .stop:active:not(:disabled) { background: #dc2626; }
+.gcs-shell .stop:disabled { background: #1f0909; color: var(--stop); opacity: 1; cursor: not-allowed; }
+.gcs-shell .stop:focus-visible { outline-color: var(--text); }
 
 /* Pilot password */
-.gcs-auth { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 8px 12px; }
-.gcs-auth form { display: grid; grid-template-columns: auto minmax(160px, 280px) auto; align-items: center; gap: 10px; margin: 0; }
-.gcs-auth form label { grid-column: auto; font-size: .85rem; }
-.gcs-shell .gcs-auth input[type="password"] { min-height: 40px; padding: 6px 10px; }
-.gcs-auth-note { color: var(--muted); font-size: .78rem; }
+.gcs-auth { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+.gcs-shell .gcs-auth.panel { padding: 6px 10px; }
+.gcs-auth form { display: grid; grid-template-columns: auto minmax(160px, 280px) auto; align-items: center; gap: 8px; margin: 0; }
+.gcs-auth form label { grid-column: auto; color: var(--soft); font-size: .923rem; font-weight: 500; }
+.gcs-shell .gcs-auth input[type="password"] { min-height: 32px; }
+.gcs-auth-note { color: var(--muted); font-size: .885rem; }
 
 /* Section tabs */
-.gcs-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); scrollbar-width: thin; }
-.gcs-tabs button {
-  min-height: 44px; padding: 0 18px;
-  border: 0; border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0;
-  background: transparent; color: var(--muted); font-size: .9rem; font-weight: 600;
+.gcs-tabs { display: flex; gap: 0; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.gcs-shell .gcs-tabs button {
+  flex: none;
+  min-height: 40px; padding: 0 16px;
+  border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  background: transparent; color: var(--muted); font-size: 1rem; font-weight: 500;
 }
-.gcs-tabs button:hover { background: #ffffff08; color: var(--text); }
-.gcs-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
-.gcs-shell .gcs-tabs button:focus-visible { outline-offset: -3px; }
-.gcs-shell #gcs-pilot[hidden], .gcs-shell #gcs-testing[hidden], .gcs-shell #gcs-sensors[hidden], .gcs-shell #gcs-logs[hidden], .gcs-shell #gcs-settings[hidden] { display: none; }
+.gcs-shell .gcs-tabs button:hover { background: var(--surface); color: var(--text); }
+.gcs-shell .gcs-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.gcs-shell .gcs-tabs button:focus-visible { outline-offset: -2px; }
 
-/* Panels and shared controls */
-.gcs-shell .panel { padding: 14px; border-radius: var(--radius); background: var(--surface); }
-.gcs-shell .section-header { min-height: 32px; }
-.gcs-shell .dashboard-tabs { gap: 4px; padding: 3px; border-radius: var(--radius); background: var(--surface-inset); }
-.gcs-shell .dashboard-tabs button { min-height: 38px; font-size: .88rem; }
-.gcs-shell .dashboard-tabs button[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
-.gcs-shell .arm { min-height: 40px; padding: 0 16px; color: var(--on-accent); }
-.gcs-shell .arm:disabled { background: var(--surface-raised); color: var(--muted); }
-.gcs-shell #gate button { min-height: 36px; }
-.gcs-shell select {
-  min-height: 40px; padding: 6px 10px;
-  border: 1px solid var(--border-strong); border-radius: 6px;
-  background: var(--surface-inset); color: var(--text); font: inherit;
+/* ---- Shared controls ---- */
+:where(.gcs-shell button) {
+  min-height: 32px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-raised); color: var(--text);
+  font: inherit; font-weight: 500; cursor: pointer;
 }
-.gcs-shell .pilot-link-mode select { min-height: 40px; }
-.gcs-shell .binding-control, .gcs-shell .binding-row :is(button, select) { min-height: 36px; padding: 4px 10px; font-size: .82rem; }
-.gcs-shell .actuator-controls button { min-height: 40px; padding: 0 16px; }
-.gcs-shell .pad { grid-template-columns: repeat(3, 58px); grid-template-rows: repeat(2, 44px); gap: 6px; }
-.gcs-shell .direction:disabled { color: #8ea3ae; background: var(--surface-inset); }
-.gcs-shell .gamepad-settings label { min-height: 36px; }
-.gcs-shell .gamepad-settings input { width: 18px; height: 18px; }
-.gcs-shell :is(.mode, #actuator-state) { padding: 3px 9px; border: 1px solid var(--border); border-radius: 6px; font-size: .78rem; }
-.gcs-shell .mode[data-armed="true"] { border-color: var(--accent); }
-.gcs-shell .motor output, .gcs-shell .estimated-total output { font-size: 1rem; }
+:where(.gcs-shell button:hover:not(:disabled)) { background: var(--border); }
+:where(.gcs-shell button:disabled) { color: var(--muted); cursor: not-allowed; }
+.gcs-shell :is(.arm, .gcs-primary) {
+  border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600;
+}
+.gcs-shell :is(.arm, .gcs-primary):hover:not(:disabled) { border-color: var(--soft); background: var(--soft); }
+.gcs-shell :is(.arm, .gcs-primary):disabled { border-color: var(--border); background: var(--surface-raised); color: var(--muted); }
 
-/* Pilot map: canvas fills the space between header and status lines. */
+:where(.gcs-shell) :where(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+  min-height: 32px; padding: 4px 8px;
+  border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface-raised); color: var(--text); font: inherit; font-weight: 400;
+}
+:where(.gcs-shell :is(input, select, textarea):hover:not(:disabled)) { border-color: #4a4a4a; }
+.gcs-shell :is(input, select, textarea):focus-visible { border-color: var(--accent); outline-offset: 1px; }
+:where(.gcs-shell :is(input, select, textarea):disabled) { color: var(--muted); }
+.gcs-shell input[type="number"] { font-family: var(--font-mono); }
+.gcs-shell input::placeholder, .gcs-shell textarea::placeholder { color: var(--muted); opacity: 1; }
+.gcs-shell :is(input[type="range"], input[type="checkbox"], input[type="radio"]) { accent-color: var(--accent); }
+
+/* Panels: matte surface, hairline border; a leading heading becomes the panel header strip. */
+.gcs-shell .panel {
+  padding: 10px;
+  border: 1px solid var(--border); border-radius: var(--radius-panel);
+  background: var(--surface);
+}
+.gcs-shell :is(.panel, .gcs-card, .gcs-sensor-card) > :is(h2, h3, .section-header, .gcs-panel-head):first-child {
+  min-height: 32px;
+  margin: -10px -10px 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  background: var(--surface-raised);
+  color: var(--soft);
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+}
+.gcs-shell :is(.panel, .gcs-card, .gcs-sensor-card) > :first-child :is(h2, h3) { color: var(--soft); }
+
+.gcs-shell .dashboard-tabs { gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
+.gcs-shell .dashboard-tabs button { min-height: 32px; border-color: transparent; background: transparent; color: var(--muted); font-size: .962rem; }
+.gcs-shell .dashboard-tabs button:hover:not(:disabled) { background: var(--surface-raised); color: var(--text); }
+.gcs-shell .dashboard-tabs button[aria-selected="true"] { border-color: var(--border); background: var(--surface-raised); color: var(--highlight); font-weight: 600; }
+
+.gcs-shell :is(.mode, #actuator-state) {
+  padding: 2px 8px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--muted); font-family: var(--font-ui); font-size: .885rem; font-weight: 500;
+}
+.gcs-shell .mode[data-armed="true"] { border-color: var(--ok); color: var(--ok); }
+
+/* ---- Pilot layout ---- */
+.gcs-shell #gcs-pilot { padding: 8px 0; }
+.gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr) minmax(320px, 360px); gap: var(--gap); height: 100%; min-height: 0; }
+.gcs-shell .workspace { grid-template-rows: auto minmax(0, 1fr); gap: var(--gap); }
+.gcs-shell .controls { gap: var(--gap); min-height: 0; overflow: auto; }
 #gcs-map { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
 #gcs-pilot-telemetry:empty { display: none; }
-.gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr) minmax(330px, 380px); gap: 10px; }
-.gcs-shell .workspace { grid-template-rows: auto minmax(0, 1fr); }
-.gcs-shell .map-view { min-height: 0; }
-.gcs-shell #gate-map { min-height: 220px; }
+/* The map row keeps a usable floor; on short screens the panel scrolls instead of overlapping. */
+.gcs-shell .map-view { min-height: 0; grid-template-rows: auto minmax(240px, 1fr) auto auto; }
+.gcs-shell #gate-map { min-height: 0; }
+.gcs-shell .pad { grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(2, 40px); gap: 4px; }
+.gcs-shell .gamepad-settings label { min-height: 32px; }
+.gcs-shell .gamepad-settings input { width: 16px; height: 16px; }
+.gcs-shell .binding-control, .gcs-shell .binding-row :is(button, select) { min-height: 32px; padding: 4px 10px; font-size: .923rem; }
+.gcs-shell .actuator-controls button { min-height: 32px; padding: 0 12px; }
 
-/* Secondary pages */
-.gcs-shell #gcs-testing, .gcs-shell #gcs-sensors, .gcs-shell #gcs-logs, .gcs-shell #gcs-settings { padding: 16px 0 28px; }
-.gcs-page-heading { margin: 0 0 14px; }
-.gcs-page-heading h2 { font-size: 1.25rem; margin: 0; }
-.gcs-page-heading p { max-width: 72ch; margin-top: 4px; color: var(--muted); font-size: .88rem; }
+/* ---- Secondary pages ---- */
+.gcs-page-heading { margin: 0 0 8px; }
+.gcs-page-heading h2 { margin: 0; font-size: 1.231rem; color: var(--text); }
+.gcs-page-heading p { max-width: 72ch; margin: 4px 0 0; color: var(--muted); }
 .gcs-module > p:only-child { color: var(--muted); }
-.gcs-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; align-items: start; }
-.gcs-settings-grid h3 { margin: 0 0 8px; font-size: 1rem; }
-.gcs-settings-panel p { color: var(--muted); font-size: .86rem; }
-.gcs-settings-panel .binding-control { min-height: 40px; margin-top: 12px; }
+.gcs-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: var(--gap); align-items: start; }
+.gcs-settings-panel p { color: var(--muted); }
+.gcs-settings-panel .binding-control { margin-top: 8px; }
 
-@media (min-width: 800px) {
-  .gcs-shell main { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto auto minmax(0, 1fr); column-gap: 16px; row-gap: 10px; }
-  .gcs-shell main > * { grid-column: 1 / -1; }
-  .gcs-shell main > .gcs-title { grid-column: 1; align-self: center; }
-  .gcs-shell main > .gcs-header { grid-column: 2; padding-left: 12px; border-bottom-left-radius: var(--radius); }
-  .gcs-shell #gcs-pilot { min-height: 0; padding: 0; }
-  .gcs-shell .dashboard { height: 100%; min-height: 0; }
-}
-
+/* ---- Narrow screens: same lock, stacked header ---- */
 @media (max-width: 799px) {
-  :root { --strip-offset: 104px; }
-  .gcs-shell main { width: calc(100% - 24px); height: auto; display: block; padding-top: 10px; }
-  .gcs-title { margin-bottom: 4px; }
-  /* Full-bleed strip; main is exactly 24px narrower than the viewport. */
-  .gcs-header { margin: 0 -12px 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+  .gcs-shell main {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto auto minmax(0, 1fr);
+    grid-template-areas: "title" "header" "auth" "tabs" "panel";
+    padding: 0 8px;
+  }
+  .gcs-title { padding-top: 8px; font-size: 1.077rem; }
+  .gcs-header { padding: 6px 0 8px; }
   .gcs-header-right { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-  .gcs-auth { flex-direction: column; align-items: stretch; margin-bottom: 10px; }
+  .gcs-auth { flex-direction: column; align-items: stretch; }
   .gcs-auth form { grid-template-columns: minmax(0, 1fr) auto; }
   .gcs-auth form label { grid-column: 1 / -1; }
   .gcs-auth-note { display: none; }
-  .gcs-tabs { overflow-x: auto; margin-bottom: 10px; }
-  .gcs-tabs button { flex: 1 0 auto; padding-inline: 12px; }
-  .gcs-shell .dashboard { grid-template-columns: 1fr; }
+  .gcs-shell .gcs-tabs button { flex: 1 0 auto; min-height: 44px; padding-inline: 12px; }
+  .gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .gcs-shell .controls { overflow: visible; }
+  .gcs-shell .workspace > .panel { overflow: visible; }
   .gcs-shell .dashboard-tabs button { min-height: 44px; }
-  .gcs-shell #gate-map { height: clamp(250px, 50svh, 480px); }
-  .gcs-shell .binding-control, .gcs-shell .binding-row :is(button, select), .gcs-shell .actuator-controls button, .gcs-shell #gate button { min-height: 44px; }
+  .gcs-shell #gate-map { height: clamp(240px, 45svh, 440px); }
+  .gcs-shell :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])) { min-height: 44px; }
   .gcs-shell .actuator-controls button { flex: 1 1 auto; }
   .gcs-shell .gamepad-settings label { min-height: 44px; }
 }
 
 @media (max-width: 420px) {
-  .gcs-header-right { gap: 8px; }
-  .gcs-indicators { gap: 4px; }
-  .gcs-indicators > span { gap: 5px; min-height: 30px; padding: 3px 7px; font-size: .72rem; letter-spacing: 0; }
+  .gcs-indicators > span { gap: 6px; min-height: 30px; padding: 2px 8px; font-size: .846rem; }
   .gcs-indicators > span::before { width: 7px; height: 7px; }
-  .gcs-shell .connection { max-width: none; white-space: nowrap; }
   .gcs-shell .stop { min-width: 96px; padding: 0 12px; }
-  .gcs-tabs button { padding-inline: 10px; font-size: .84rem; }
+  /* All six section tabs fit a 360-414px phone without sideways scrolling. */
+  .gcs-shell .gcs-tabs button { flex: 1 1 auto; padding-inline: 4px; font-size: 13px; }
+}
+
+/* Short landscape screens: tighter chrome so the panel keeps its height. */
+@media (min-width: 800px) and (max-height: 520px) {
+  .gcs-header { padding: 4px 0; }
+  .gcs-shell .gcs-tabs button { min-height: 36px; }
+  .gcs-shell main > [role="tabpanel"] { padding: 6px 0 8px; }
+  .gcs-shell .map-view { grid-template-rows: auto minmax(180px, 1fr) auto auto; }
 }
 
 .gcs-monitor-only,
@@ -175,5 +325,13 @@ html { scroll-padding-top: var(--strip-offset); scroll-padding-bottom: 16px; }
 [data-compact-monitor="true"] .gcs-shell .gcs-pilot-only { display: none; }
 [data-compact-monitor="true"] .gcs-monitor-only { display: inline; }
 [data-compact-monitor="true"] .gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr); }
+/* Phone monitor: the map view fills the panel instead of leaving dead space. */
+[data-compact-monitor="true"] .gcs-shell .dashboard { height: 100%; }
+[data-compact-monitor="true"] .gcs-shell .workspace > .panel { overflow: auto; }
+[data-compact-monitor="true"] .gcs-shell #gate-map { height: 100%; }
 [data-compact-monitor="true"] .gcs-header-right { grid-template-columns: minmax(0, 1fr); }
 [data-compact-monitor="true"] .gcs-shell .gcs-tabs button { min-height: 44px; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { scroll-behavior: auto !important; }
+}
