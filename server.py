@@ -27,7 +27,7 @@ from roboat.core.map_snapshot import read_map_snapshot
 from roboat.core.mounts import DEFAULT_ACTIVE_PATH, REPO_DEFAULT, MountConflict, MountStore
 from roboat.simulation.virtual_vessel import AutomationRunner
 from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
-from roboat.telemetry.gcs_sources import CAMERA_FIELDS
+from roboat.telemetry.gcs_sources import CAMERA_FIELDS, zed_imu_status
 
 
 WEB = Path(__file__).resolve().parent / "web"
@@ -987,7 +987,7 @@ class PilotHandler(BaseHTTPRequestHandler):
                 gateway.stream(self, host)
         elif self.path == "/api/gcs/overview":
             if self.gcs_host() is not None:
-                self.reply(200, gateway.overview())
+                self.reply(200, {**gateway.overview(), "zed_imus": zed_imu_status(self.server.zed_imu_dir)})
         elif self.path.startswith("/tiles/"):
             data = gateway.tile(self.path)
             if data is None:
@@ -1108,10 +1108,11 @@ class PilotServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
-                 oak_depth_path=None, mounts=None, automation=None, host_aliases=()):
+                 oak_depth_path=None, mounts=None, automation=None, host_aliases=(), zed_imu_dir=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
+        self.zed_imu_dir = zed_imu_dir
         self.camera_stream_stop = threading.Event()
         self.tls = tls
         self.host_aliases = tuple(host_aliases)
@@ -1226,6 +1227,7 @@ def main():
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
     parser.add_argument("--oak-depth-dir", type=Path, help="directory containing the OAK depth JPEG and JSON")
+    parser.add_argument("--zed-imu-dir", type=Path, help="directory containing the ZED HID IMU JSON snapshots")
     parser.add_argument("--oak-ip", default=os.environ.get("ROBOAT_OAK_IPV4"),
                         help="configured OAK IPv4 address shown in Sensors")
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
@@ -1377,8 +1379,11 @@ def main():
     automation = AutomationRunner(anchor_provider=automation_anchor)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
     mounts = MountStore(args.mounts, REPO_DEFAULT)
+    zed_imu_dir = args.zed_imu_dir
+    if zed_imu_dir is None and not args.simulation_only:
+        zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
-               "automation": automation, "host_aliases": host_aliases}
+               "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir}
     with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)

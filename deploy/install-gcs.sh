@@ -4,7 +4,7 @@
 #   install-gcs.sh RELEASE.tgz COMMIT   install a `git archive` of COMMIT
 #   install-gcs.sh --rollback           switch back to the previous release
 #
-# Pilot and the recorder run from ~/roboat-gcs/current (a symlink into
+# Pilot, the recorder, and the ZED IMU publisher run from ~/roboat-gcs/current (a symlink into
 # ~/roboat-gcs/releases). The script refuses to restart anything while Pilot
 # or the actuator is armed or a recording is active, verifies the result over
 # HTTPS, and switches back automatically if the checks fail. It never arms,
@@ -66,6 +66,13 @@ switch_to() {
     printf 'ROBOAT_RELEASE=%s\n' "$(basename "$target")" | sudo tee /etc/roboat/release.env >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl restart roboat-propulsion-lab roboat-live
+    if [[ -f "$units/roboat-zed-imu.service" ]]; then
+        if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then
+            sudo systemctl restart roboat-zed-imu
+        else
+            sudo systemctl stop roboat-zed-imu
+        fi
+    fi
 }
 
 install_file() {
@@ -120,7 +127,7 @@ mkdir -p "$releases" "$hardware" "$backup"
 if [[ ! -d $release ]]; then
     staging=$(mktemp -d "$releases/.staging.XXXXXX")
     tar -xzmf "$archive" -C "$staging"
-    (cd "$staging" && python3 -B -c 'import server, roboat.propulsion.lab')
+    (cd "$staging" && python3 -B -c 'import server, roboat.propulsion.lab, roboat.sensors.zed_hid_imu')
     mv "$staging" "$release"
 fi
 
@@ -137,13 +144,13 @@ if ! sudo test -f /etc/roboat/hardware.env; then
 fi
 for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/99-gcs-current.conf \
             roboat-propulsion-lab.service roboat-propulsion-lab.service.d/99-gcs-current.conf \
-            roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf \
+            roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service \
             tailscaled.service.d/50-roboat-uplink-table200.conf roboat-max-clocks.service; do
     install_file "$release/deploy/systemd/$path" "$units/$path"
 done
 migrate_legacy
 sudo systemctl daemon-reload
-sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-max-clocks >/dev/null 2>&1
+sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks >/dev/null 2>&1
 
 if ! cmp -s "$release/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py"; then
     [[ -f $hardware/oak_preview.py ]] && cp -p "$hardware/oak_preview.py" "$backup/oak_preview.py"

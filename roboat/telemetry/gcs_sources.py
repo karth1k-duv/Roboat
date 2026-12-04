@@ -2,9 +2,13 @@
 
 from http.client import HTTPConnection, HTTPException
 import json
+import math
 from pathlib import Path
 import shutil
 import time
+
+from roboat.sensors.oak_imu import IMU_STALE_SECONDS
+from roboat.sensors.zed_hid_imu import PILOT_PORTS
 
 
 CAMERA_FIELDS = (
@@ -14,6 +18,49 @@ CAMERA_FIELDS = (
     "kind", "depth_units", "min_m", "median_m", "max_m", "center_depth_m",
     "valid_fraction", "width", "height", "rotate_180",
 )
+
+
+def zed_imu_status(directory, *, clock=time.time):
+    """Read the two Pilot-port windows, expiring their readings like the OAK IMU."""
+    def finite(value):
+        return type(value) in (int, float) and math.isfinite(value)
+
+    now = clock()
+    records = []
+    for number, source in enumerate(PILOT_PORTS.values(), 1):
+        status = {"name": f"ZED {number} IMU", "source": source, "state": "unavailable", "valid": False}
+        records.append(status)
+        if directory is None:
+            continue
+        try:
+            with (directory / f"{source}-imu.json").open("rb") as stream:
+                payload = stream.read(4097)
+            if len(payload) > 4096:
+                continue
+            data = json.loads(payload)
+            if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
+                    or data["schema_version"] != 1 or data.get("valid") is not True):
+                continue
+            capture = data.get("capture_seconds")
+            rate, magnitude = data.get("measured_rate_hz"), data.get("acceleration_magnitude_mps2")
+            gyro, temperature = data.get("angular_velocity_dps"), data.get("imu_temperature_c")
+            if not all(finite(value) and value >= 0 for value in (capture, rate, magnitude)):
+                continue
+            if not isinstance(gyro, list) or len(gyro) != 3 or not all(map(finite, gyro)):
+                continue
+            if temperature is not None and not finite(temperature):
+                continue
+        except (OSError, ValueError, OverflowError, RecursionError):
+            continue
+        age = max(0, now - capture)
+        status.update(capture_seconds=capture, age_seconds=age)
+        if age > IMU_STALE_SECONDS:
+            status["state"] = "stale"
+        else:
+            status.update(state="available", valid=True, measured_rate_hz=rate,
+                          acceleration_magnitude_mps2=magnitude, angular_velocity_dps=gyro,
+                          imu_temperature_c=temperature)
+    return records
 
 
 def get_json(port, path):

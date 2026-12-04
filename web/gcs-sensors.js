@@ -426,6 +426,16 @@ function render() {
       }
       card(container, title, details, state);
     }
+    for (const imu of overview.zed_imus || []) {
+      const gyro = imu.angular_velocity_dps;
+      card(container, imu.name, [
+        ["Sample rate", available(imu.measured_rate_hz, " Hz")],
+        ["Data age", available(imu.age_seconds, " s", 2)],
+        ["Acceleration |a|", available(imu.acceleration_magnitude_mps2, " m/s²", 2)],
+        ["Gyro X / Y / Z", gyro ? gyro.map(value => available(value, " °/s")).join(" / ") : "Unavailable"],
+        ["IMU temperature", available(imu.imu_temperature_c, " °C")],
+      ], imu.valid ? "Available" : imu.state === "stale" ? "Stale" : "Unavailable");
+    }
     card(container, "FLIR thermal", [["Interface", "Pending validation"]], "Unavailable");
     card(container, "Simrad radar", [["Interface", "Pending validation"]], "Unavailable");
   }

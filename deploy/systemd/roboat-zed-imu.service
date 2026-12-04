@@ -1,0 +1,21 @@
+[Unit]
+Description=Roboat ZED 2i HID IMU publisher
+ConditionPathExists=/home/aimmvip/roboat-gcs/current/roboat/sensors/zed_hid_imu.py
+
+[Service]
+Type=simple
+User=aimmvip
+WorkingDirectory=/home/aimmvip/roboat-gcs/current
+EnvironmentFile=-/etc/roboat/release.env
+ExecStart=/usr/bin/python3 -B -m roboat.sensors.zed_hid_imu --output-dir /home/aimmvip/roboat-gcs/hardware
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/aimmvip/roboat-gcs/hardware
+
+[Install]
+WantedBy=multi-user.target

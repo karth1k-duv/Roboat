@@ -8,6 +8,7 @@ import time
 
 
 MAX_BYTES = 8192
+IMU_STALE_SECONDS = 1.0
 VECTORS = ("acceleration_mps2", "angular_velocity_dps")
 FIELDS = (*VECTORS, "yaw_rate_dps", "yaw_reference", "frame", "mount_rotation_deg",
           "acceleration_includes_gravity", "sample_count", "device_id", "time_source")
@@ -50,7 +51,7 @@ def _read_sample(path):
     return capture, {"status": "sampling", **{field: sample.get(field) for field in FIELDS}}
 
 
-def iter_oak_imu(path, shutdown=None, *, poll_seconds=0.1, stale_seconds=1.0,
+def iter_oak_imu(path, shutdown=None, *, poll_seconds=0.1, stale_seconds=IMU_STALE_SECONDS,
                  heartbeat_seconds=0.5, clock=time.time):
     """Yield new OAK windows and timestamped diagnostics until shutdown."""
     path = Path(path)

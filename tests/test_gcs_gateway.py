@@ -6,6 +6,7 @@ from pathlib import Path
 import socket
 import tempfile
 from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,35 @@ class GatewayTest(unittest.TestCase):
         sent = {"Origin": origin or self.origin} if method == "POST" else {}
         sent.update(headers or {})
         return self.call(method, path, body, authorized=False, headers=sent)
+
+    def test_overview_reads_zed_imus_independently_of_the_recorder(self):
+        self.start_pilot(zed_imu_dir=self.temp)
+        result, overview = self.browser("GET", "/api/gcs/overview")
+        self.assertEqual(result, 200)
+        self.assertEqual([item["state"] for item in overview["zed_imus"]], ["unavailable"] * 2)
+
+        now = time.time()
+        window = {"schema_version": 1, "capture_seconds": now, "valid": True, "measured_rate_hz": 400,
+                  "acceleration_magnitude_mps2": 9.8189, "angular_velocity_dps": [0, 1, -2],
+                  "imu_temperature_c": 31.25}
+        first, second = (self.temp / f"zed{n}-imu.json" for n in (1, 2))
+        first.write_text(json.dumps(window), encoding="utf-8")
+        second.write_text(json.dumps({**window, "capture_seconds": now - 2}), encoding="utf-8")
+        result, overview = self.browser("GET", "/api/gcs/overview")
+        self.assertEqual(result, 200)
+        live, stale = overview["zed_imus"]
+        self.assertEqual((live["name"], live["state"], live["valid"]), ("ZED 1 IMU", "available", True))
+        self.assertLess(live["age_seconds"], 1)
+        for key in ("measured_rate_hz", "acceleration_magnitude_mps2", "angular_velocity_dps", "imu_temperature_c"):
+            self.assertEqual(live[key], window[key])
+        self.assertEqual((stale["name"], stale["state"], stale["valid"]), ("ZED 2 IMU", "stale", False))
+        self.assertGreaterEqual(stale["age_seconds"], 2)
+        self.assertNotIn("angular_velocity_dps", stale)
+
+        first.write_text(json.dumps({**window, "measured_rate_hz": float("nan")}), encoding="utf-8")
+        second.write_text("{" + " " * 4096, encoding="utf-8")
+        _, overview = self.browser("GET", "/api/gcs/overview")
+        self.assertEqual([item["state"] for item in overview["zed_imus"]], ["unavailable"] * 2)
 
     def test_experiment_routes_are_open_to_the_page_and_separate_from_pilot_stop(self):
         base = "/api/gcs/lab"

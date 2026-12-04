@@ -50,6 +50,23 @@ class DeployUnitsTest(unittest.TestCase):
             self.assertIn(f"{flag} {rate}", oak)
         self.assertIn("--gps-rate-hz 5", recorder)
 
+    def test_zed_imu_publishes_from_current_and_restarts_on_release_switch(self):
+        unit = (SYSTEMD / "roboat-zed-imu.service").read_text(encoding="utf-8").splitlines()
+        root = "/home/aimmvip/roboat-gcs"
+        for setting in (
+            "User=aimmvip", f"WorkingDirectory={root}/current", "Restart=on-failure",
+            f"ExecStart=/usr/bin/python3 -B -m roboat.sensors.zed_hid_imu --output-dir {root}/hardware",
+            f"ConditionPathExists={root}/current/roboat/sensors/zed_hid_imu.py",
+            "EnvironmentFile=-/etc/roboat/release.env", "NoNewPrivileges=yes", "PrivateTmp=yes",
+            f"ReadWritePaths={root}/hardware", "WantedBy=multi-user.target",
+        ):
+            self.assertIn(setting, unit)
+        self.assertRegex(INSTALLER, r"systemctl enable [^\n]*\broboat-zed-imu\b")
+        switch = re.search(r"^switch_to\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
+        self.assertLess(switch.index('ln -sfn "$target"'), switch.index("systemctl restart roboat-zed-imu"))
+        self.assertIn('if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then', switch)
+        self.assertIn("systemctl stop roboat-zed-imu", switch)
+
     def test_installer_refuses_while_armed_or_recording(self):
         guard = INSTALLER.index('pilot_idle || fail')
         self.assertLess(guard, INSTALLER.index('if [[ ${1:-} == --rollback ]]'))
@@ -63,7 +80,9 @@ class DeployUnitsTest(unittest.TestCase):
     def test_jetson_manifest_covers_server_imports_and_web_pages(self):
         manifest = set(re.search(r"^files=\(([^)]*)\)", JETSON_INSTALLER, re.M)[1].split())
         server = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
-        imports = {node.module for node in ast.walk(server) if isinstance(node, ast.ImportFrom) and node.module}
+        sources = ast.parse((ROOT / "roboat/telemetry/gcs_sources.py").read_text(encoding="utf-8"))
+        imports = {node.module for tree in (server, sources) for node in ast.walk(tree)
+                   if isinstance(node, ast.ImportFrom) and node.module}
         imports.update(alias.name for node in ast.walk(server) if isinstance(node, ast.Import) for alias in node.names)
         modules = {name.replace(".", "/") + ".py" for name in imports if name.startswith("roboat.")}
         pages = {f"web/{name}" for name, _ in PAGES.values()}

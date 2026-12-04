@@ -14,7 +14,7 @@ Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automat
 
 1. In **Pilot**, use the existing Map, Cameras, Telemetry, and control bindings. The top navigation keeps Pilot status, recording state, and **E-STOP** visible. Leaving Pilot keeps the drive session armed but sends neutral, so the motors stop; it ends the servo session. If drive packets stop for 0.35 s the server holds every motor at zero ("Link paused · motors stopped") and thrust resumes only after a neutral packet; after 60 s without packets it disarms. Closing the page, STOP, Esc, Xbox B, a mode change, the Monitor layout and gate runs still disarm at once.
 2. In **Testing**, choose a category, experiment, and sources. Select **Camera** for live previews while testing. Start recording, add event markers, then stop recording. Recording commands go to the recorder. Motor and servo commands stay in Pilot.
-3. In **Sensors**, inspect active and missing sources. Camera cards show live previews, timestamps with their time source, and frame age. The OAK depth preview adds distance statistics and the fraction of pixels with valid depth when configured. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes.
+3. In **Sensors**, inspect active and missing sources. Camera cards show live previews, timestamps with their time source, and frame age. The OAK depth preview adds distance statistics and the fraction of pixels with valid depth when configured. The two ZED IMU cards show measured sample rate, age, acceleration magnitude, gyro axes, and IMU temperature. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes.
 4. In **Logs**, filter recordings, review reports, replay raw observations, compare runs, or export CSV, JSON, and JSONL.
 5. In **Settings**, choose display units and a preferred Pilot preview. Edit and save versioned JSON geometry under **Sensor positions**. See [sensor mounting geometry](localization.md#sensor-mounting-geometry).
 
@@ -26,11 +26,19 @@ Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automat
 | ZED cameras | Pilot opens each configured preview once. Testing and Sensors share the RGB feeds and camera health. The host timestamps frames on receive. Intentional preview throttling is distinct from dropped capture frames. ZED depth requires the ZED SDK. |
 | OAK-D Pro W | The `roboat.sensors.oak_preview` provider owns the camera. Pilot reads its JPEG via `--oak-preview FILE` and reports the host file write time. With stereo depth enabled, Pilot also serves the depth JPEG and host-receive timestamp from `--oak-depth-dir DIR`. |
 | USB GNSS | The recorder keeps receiver ground speed, position, UTC, and host receipt time. GGA can add fix quality, satellites, and HDOP. GST can provide an estimate in meters when the receiver emits it. |
-| IMU | The recorder interface accepts sensor-frame measurements. Live orientation, camera sharing, and installation alignment still need validation. |
+| IMU | The recorder uses OAK IMU measurements on the Jetson. A separate HID publisher supplies the two ZED IMU cards while Pilot owns both V4L2 video devices. |
 | Network and computing | The recorder samples measured Pilot loopback HTTP latency and available CPU, memory, and disk capacity. The website measures its own browser round trip. Wi-Fi range, packet loss, GPU load, and thermal values need independent measurement sources. |
 | Electrical and radar | Unavailable until corresponding adapters and sensors are validated. Estimated current stays labeled separately from measured current. |
 
 The same-origin REST service forwards only explicitly listed experiment routes.
+
+### ZED 2i IMUs in Sensors
+
+`roboat-zed-imu.service` uses system Python and the ZEDs' Linux `hidraw` interfaces. It identifies ZED 1 by USB port `2.1` and ZED 2 by port `4.1.1`, matching Pilot's V4L2 paths even if the kernel changes device numbers. The publisher reads each stream at the camera's rate and atomically replaces `~/roboat-gcs/hardware/zed1-imu.json` and `zed2-imu.json` about every 50 ms. Pilot reads them from that directory by default. `--zed-imu-dir DIR` can point Pilot to snapshots elsewhere. Sensors marks a window stale after one second and hides its readings until a fresh window arrives.
+
+Each window includes the last valid report's device timestamp and host receive time, the count and rate of fresh samples, and mean acceleration and gyro in the raw sensor frame. Acceleration includes gravity. Yaw rate projects gyro onto estimated up when the acceleration magnitude is near 1 g. Magnetometer and environmental readings appear in windows that receive new values. The publisher reads the firmware release from USB sysfs to scale pressure and relative humidity. If the release is unavailable, it reports raw counts with a note. The USB port and available serial are included in each snapshot. The files are available to a future multi-IMU recorder. The deployed lab's `imu` source remains OAK.
+
+On-boat acceptance is pending. With Pilot showing both V4L2 feeds, confirm approximately 400 Hz for each ZED IMU and approximately 9.8 m/s² while each camera is stationary. Check that unplugging and reconnecting each camera returns fresh readings to the same card and that the other IMU keeps reporting.
 
 ## Access on the Roboat network
 
@@ -88,6 +96,6 @@ For the OAK provider, identify the camera on the PoE network first. The Jetson h
 
 Set Pilot's `--oak-depth-dir` to the same directory to show depth in Sensors and Testing.
 
-The actual camera address, PoE link and valid live frames still need a bench check. The two ZED previews work through V4L2. This Jetson reports L4T 39.2.2. Stereolabs lists ZED SDK 5.6 for the L4T 39.2 branch. SDK depth and IMU need the matching installer, USB link checks, and a single camera owner. [Stereolabs supported platforms](https://docs.stereolabs.com/docs/development/zed-sdk/supported-platforms)
+The actual camera address, PoE link and valid live frames still need a bench check. The two ZED previews work through V4L2. The HID IMU publisher runs alongside them. This Jetson reports L4T 39.2.2. Stereolabs lists ZED SDK 5.6 for the L4T 39.2 branch. SDK depth needs the matching installer, USB link checks, and a single camera owner. [Stereolabs supported platforms](https://docs.stereolabs.com/docs/development/zed-sdk/supported-platforms)
 
 Exercise the U92 normalized commands offline with `python -m roboat.simulation.u92_control --help`. The fixture covers forward, reverse, differential thrust, STOP, and timeout. Live U92 control runs through Pilot's **Motors** selector and the Uno's D10/D11 outputs; [HANDOFF_STATUS.md](../HANDOFF_STATUS.md) lists the protocol and the neutral and signal-loss checks still open.
