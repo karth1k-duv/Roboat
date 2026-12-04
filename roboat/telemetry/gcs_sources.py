@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import time
 
+from roboat.propulsion.acquisition import motor_sample
+
 
 CAMERA_FIELDS = (
     "name", "provider", "valid", "online", "sequence", "capture_seconds", "timestamp_source",
@@ -115,11 +117,22 @@ def pilot_observations(recorder, port, *, get=get_json, clock=time.time, monoton
                 "actuator_armed": isinstance(actuator, dict) and actuator.get("armed") is True,
                 "applied_left_pwm": status.get("left"), "applied_right_pwm": status.get("right"),
             })
+        elif status.get("simulated") is True:
+            capture, valid, motor = motor_sample(status, at)
+            safety = {
+                key: motor[key] for key in (
+                    "provenance", "provenance_detail", "uno_mode", "online", "warning",
+                    "applied_left_pwm", "applied_right_pwm", "u92_applied",
+                )
+            }
+            safety.update(drive_armed=False, firmware_armed=motor["armed"], actuator_armed=None)
+            if not valid:
+                safety["reason"] = motor["reason"]
+            source = "uno-monitor" if motor["uno_mode"] == "monitor" else "pilot-state"
+            publish(recorder, "safety", source, capture, valid, safety)
         else:
-            reason = ("Pilot is in Simulation mode; live safety state is unavailable."
-                      if status.get("simulated") is True else "Pilot status has no operating mode.")
             publish(recorder, "safety", "pilot-state", at, False, {
-                "provenance": "unavailable", "reason": reason,
+                "provenance": "unavailable", "reason": "Pilot status has no operating mode.",
             })
 
 

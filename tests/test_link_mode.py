@@ -138,7 +138,9 @@ class LinkModeTest(unittest.TestCase):
         link = Link()
         opened = threading.Event()
 
-        def open_link(*_args):
+        def open_link(*_args, **_kwargs):
+            if opened.is_set():
+                raise OSError("No monitor available in this test.")
             opened.set()
             return link
 
