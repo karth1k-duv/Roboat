@@ -964,7 +964,9 @@ class PilotHandler(BaseHTTPRequestHandler):
         stream = path.endswith(".mjpg")
         preview = self.server.camera_previews.get(path[:-5] + ".jpg" if stream else path)
         # Keep the existing RGB snapshot behavior for legacy Pilot clients.
-        if path in (OAK_DEPTH_JPEG, OAK_DEPTH_JSON) or (stream and path.startswith("/api/camera/")):
+        # Depth previews (OAK and ZED SDK) all end in -depth.jpg and need an allowed Host.
+        if (path in (OAK_DEPTH_JPEG, OAK_DEPTH_JSON) or path.endswith("-depth.jpg")
+                or (stream and path.startswith("/api/camera/"))):
             if self.gcs_host() is None:
                 return
         if self.path == "/api/status":
@@ -1444,11 +1446,18 @@ class PilotServer(ThreadingHTTPServer):
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
                  oak_depth_path=None, oak_color_status_path=None, mounts=None, automation=None, host_aliases=(),
-                 zed_imu_dir=None, sensor_settings=None, oak_imu_path=None):
+                 zed_imu_dir=None, sensor_settings=None, oak_imu_path=None, depth_paths=None,
+                 color_status_paths=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
         self.oak_color_status_path = oak_color_status_path
+        # Camera URL -> metadata JSON written by a shared-file provider (OAK, ZED SDK).
+        self.depth_paths = {OAK_DEPTH_JPEG: oak_depth_path} if oak_depth_path is not None else {}
+        self.depth_paths.update(depth_paths or {})
+        self.color_status_paths = ({"/api/camera/oak.jpg": oak_color_status_path}
+                                   if oak_color_status_path is not None else {})
+        self.color_status_paths.update(color_status_paths or {})
         self.zed_imu_dir = zed_imu_dir
         self.oak_imu_path = oak_imu_path
         self.sensor_settings = sensor_settings
@@ -1470,8 +1479,8 @@ class PilotServer(ThreadingHTTPServer):
                           stream_fps=preview.stream_fps())
             if status["provider"] == "opencv-v4l2":
                 status["depth"] = {"available": False, "reason": ZED_DEPTH_REASON}
-            elif url == OAK_DEPTH_JPEG:
-                metadata = read_depth_metadata(self.oak_depth_path)
+            elif url in self.depth_paths:
+                metadata = read_depth_metadata(self.depth_paths[url])
                 status.update(kind="depth", capture_seconds=None, capture_fps=None,
                               timestamp_source=None, age_seconds=None)
                 if metadata is not None:
@@ -1479,8 +1488,8 @@ class PilotServer(ThreadingHTTPServer):
                                   age_seconds=round(time.time() - metadata["capture_seconds"], 3))
                 else:
                     status.update(valid=False, stale=True)
-            elif url == "/api/camera/oak.jpg":
-                metadata = _read_camera_metadata(self.oak_color_status_path, "updated_seconds")
+            elif url in self.color_status_paths:
+                metadata = _read_camera_metadata(self.color_status_paths[url], "updated_seconds")
                 # File changes measure the preview rate, independent of camera capture.
                 status["capture_fps"] = None
                 if metadata is not None:
@@ -1491,7 +1500,7 @@ class PilotServer(ThreadingHTTPServer):
     def configure_zeds(self, settings):
         for key in ("zed1", "zed2"):
             preview = self.camera_previews.get(SETTINGS_CAMERAS[key])
-            if preview is not None:
+            if preview is not None and hasattr(preview, "configure"):
                 preview.configure(settings[key])
 
     def applied_sensor_settings(self):
@@ -1624,6 +1633,8 @@ def main():
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
     parser.add_argument("--oak-depth-dir", type=Path, help="directory containing the OAK depth JPEG and JSON")
+    parser.add_argument("--zed-sdk-dir", type=Path,
+                        help="read ZED previews and depth from roboat.sensors.zed_sdk_preview instead of V4L2")
     parser.add_argument("--zed-imu-dir", type=Path, help="directory containing the ZED HID IMU JSON snapshots")
     parser.add_argument("--oak-ip", default=os.environ.get("ROBOAT_OAK_IPV4"),
                         help="configured OAK IPv4 address shown in Sensors")
@@ -1671,7 +1682,7 @@ def main():
     if not 1 <= args.gcs_lab_port <= 65535 or args.gcs_lab_port == args.port:
         parser.error("choose a separate valid loopback recorder port")
     if args.simulation_only and (not args.simulate or args.serial or args.live_port
-                                 or args.camera or args.oak_preview or args.oak_depth_dir):
+                                 or args.camera or args.oak_preview or args.oak_depth_dir or args.zed_sdk_dir):
         parser.error("--simulation-only needs --simulate and cannot configure hardware sources")
     if args.oak_ip is not None:
         from roboat.sensors.oak_preview import parse_camera_ip
@@ -1763,6 +1774,18 @@ def main():
         )
         for index, device in enumerate(args.camera, start=1)
     }
+    zed_depth_paths, zed_status_paths = {}, {}
+    if args.zed_sdk_dir is not None:
+        if args.camera:
+            parser.error("--zed-sdk-dir replaces --camera; the ZED SDK owns both ZEDs")
+        for index in (1, 2):
+            color_url, depth_url = f"/api/camera/{index}.jpg", f"/api/camera/zed{index}-depth.jpg"
+            camera_previews[color_url] = SharedJpegPreview(
+                args.zed_sdk_dir / f"zed{index}.jpg", f"ZED {index}", preview_fps=args.camera_preview_fps)
+            camera_previews[depth_url] = SharedJpegPreview(
+                args.zed_sdk_dir / f"zed{index}-depth.jpg", f"ZED {index} depth", preview_fps=args.camera_preview_fps)
+            zed_status_paths[color_url] = args.zed_sdk_dir / f"zed{index}.json"
+            zed_depth_paths[depth_url] = args.zed_sdk_dir / f"zed{index}-depth.json"
     if args.oak_preview is not None:
         camera_previews["/api/camera/oak.jpg"] = SharedJpegPreview(
             args.oak_preview, "OAK-D Pro W", network_address=args.oak_ip, preview_fps=args.camera_preview_fps,
@@ -1790,7 +1813,8 @@ def main():
         zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
                "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir,
-               "sensor_settings": sensor_settings}
+               "sensor_settings": sensor_settings, "depth_paths": zed_depth_paths,
+               "color_status_paths": zed_status_paths}
     if args.oak_preview is not None:
         options["oak_color_status_path"] = args.oak_preview.with_suffix(".json")
         options["oak_imu_path"] = args.oak_preview.with_name("oak-imu.json")

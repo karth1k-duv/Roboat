@@ -268,14 +268,16 @@ export function mountCameraCards(container, isVisible, showInventory = false) {
       views.clear();
       container.replaceChildren();
       signature = next;
-      const oak = cameras.find(camera => camera.url === "/api/camera/oak.jpg");
-      for (const camera of cameras.filter(camera => !oak || camera.kind !== "depth")) {
+      // A depth feed named "<camera> depth" shares its color camera's card (OAK and ZED SDK).
+      const depthFor = camera => cameras.filter(item => item.kind === "depth" && item.name === `${camera.name} depth`);
+      const paired = new Set(cameras.filter(camera => camera.kind !== "depth").flatMap(depthFor));
+      for (const camera of cameras.filter(camera => !paired.has(camera))) {
         const article = document.createElement("article");
         article.className = "gcs-sensor-card";
         const heading = document.createElement("h3");
         heading.textContent = camera.name;
         article.append(heading);
-        const feeds = camera === oak ? [camera, ...cameras.filter(item => item.kind === "depth")] : [camera];
+        const feeds = camera.kind === "depth" ? [camera] : [camera, ...depthFor(camera)];
         for (const feed of feeds) {
           const view = cameraView(feed);
           views.set(feed.url, view);
