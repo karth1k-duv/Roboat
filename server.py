@@ -41,6 +41,7 @@ PAGES = {
     "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
 }
 BROWSER_TIMEOUT = 0.35
+ARMED_IDLE_TIMEOUT = 60.0
 SERIAL_PERIOD = 0.05
 SERIAL_TIMEOUT = 0.08
 SERIAL_STALE = 0.25
@@ -76,7 +77,8 @@ class Control:
         self.wake_link = threading.Event()
         self.poll_link = threading.Event()
         self.lease = None
-        self.deadline = 0.0
+        self.last_drive = 0.0
+        self.link_paused = False
         self.sequence = 0
         self.target = (0, 0)
         self.last_ack = None
@@ -93,6 +95,7 @@ class Control:
 
     def _disarm(self, reason="Stopped by the pilot."):
         self.lease = None
+        self.link_paused = False
         self.target = (0, 0)
         self.u92_target = (0, 0)
         self.actuator.reset()
@@ -107,8 +110,15 @@ class Control:
             self.firmware_armed = False
             self.applied = (0, 0)
             self._disarm("Motor link timed out.")
-        if self.lease is not None and now >= self.deadline:
-            self._disarm("Pilot link timed out. Run stopped.")
+        if self.lease is not None and now >= self.last_drive + BROWSER_TIMEOUT:
+            if self.gate is not None:
+                self._disarm("Pilot link timed out. Run stopped.")
+            elif now >= self.last_drive + ARMED_IDLE_TIMEOUT:
+                self._disarm("Pilot link lost for 60 s. Disarmed.")
+            else:
+                self.target = (0, 0)
+                self.u92_target = (0, 0)
+                self.link_paused = True
         self.actuator.expire(now)
 
     def _status(self):
@@ -118,6 +128,7 @@ class Control:
         return {
             "online": online,
             "armed": self.lease is not None,
+            "link_paused": self.link_paused,
             "firmware_armed": self.firmware_armed,
             "left": self.applied[0],
             "right": self.applied[1],
@@ -185,7 +196,8 @@ class Control:
             if self.lease is not None or self.firmware_armed:
                 raise Rejected(409, "Controls are busy. Wait for neutral or press Stop.")
             self.lease = secrets.token_urlsafe(18)
-            self.deadline = time.monotonic() + BROWSER_TIMEOUT
+            self.last_drive = time.monotonic()
+            self.link_paused = False
             self.sequence = 0
             self.gate = GateSimulation() if gate else None
             if not gate and self.simulated and self.free_drive is None:
@@ -226,17 +238,16 @@ class Control:
                 # A delayed packet can never undo a newer neutral command.
                 return self._status()
             self.sequence = sequence
+            self.last_drive = time.monotonic()
+            self.link_paused = False
             if self.gate is not None:
                 if forward or turn:
                     self._disarm("Manual input stopped the gate run. Arm again to steer.")
-                else:
-                    self.deadline = time.monotonic() + BROWSER_TIMEOUT
                 return self._status()
             self.budget_amps = min(budget_amps, self.max_budget_amps)
             limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
             self.target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
             self.u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
-            self.deadline = time.monotonic() + BROWSER_TIMEOUT
             return self._status()
 
     def stop(self):

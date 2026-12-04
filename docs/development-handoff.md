@@ -5,6 +5,7 @@ Use this page to resume work across coding and review sessions. Keep current dec
 ## Current state
 
 - **2026-12-03:** `main` was unified per [MERGE_PLAN.md](../MERGE_PLAN.md) and is deployed. Pilot `ea0491e` and its matching Uno firmware are live: Motors selector, per-pair balance, U92s on D10/D11, reversed Minn Kota direction, one-press Xbox X servo, Simulation drive, and GPS Clear track. [HANDOFF_STATUS.md](../HANDOFF_STATUS.md) is the current deploy record and the list of open boat checks.
+- Manual Pilot sends neutral heartbeats across tab and focus changes. Both motor pairs stop after 350 ms without a valid drive packet, and the lease disarms after 60 s. Simulated gate runs still disarm after 350 ms, and closing the page still stops. The page shows "Link paused · motors stopped" while the server holds neutral. Server behavior is covered by [Pilot link regression tests](../tests/test_pilot_link.py); the browser tab/focus behavior and the boat check are still pending.
 
 - The [software plan](software-plan.md) defines the delivery order and acceptance criteria. The [competition inventory](competition-requirements.md) records the hardware baseline and which 2027 scoring details still need organizer confirmation.
 - The [offline simulation guide](offline-simulation.md) covers Gate and Slalom, simulated ESP32 telemetry, disconnected Launch scoring, and ROS 2 Jazzy replay. The Windows check recorded in commit `9240f5b` passed all 44 Python tests. The [CI workflow](../.github/workflows/tests.yml) contains the Jazzy subscriber check.
