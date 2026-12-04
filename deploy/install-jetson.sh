@@ -8,7 +8,18 @@ unit=/etc/systemd/system/$service
 password_file=/etc/roboat/pilot-password
 tls_directory=/etc/roboat/tls
 hotspot_ip=10.42.43.1
-files=(server.py actuator.py gate.py camera_preview.py web/index.html web/app.js web/bindings.js web/dashboard.js web/style.css roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py roboat/core/gcs_gateway.py roboat/telemetry/gcs_sources.py web/gcs-shell.css web/gcs-shell.js web/gcs-client.js web/gcs-testing.css web/gcs-testing.js web/gcs-sensors.css web/gcs-sensors.js)
+files=(
+    server.py actuator.py gate.py camera_preview.py
+    roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py
+    roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py
+    roboat/sensors/oak_preview.py roboat/simulation/virtual_vessel.py roboat/telemetry/gcs_sources.py
+    config/sensor-mounts.json
+    web/index.html web/app.js web/bindings.js web/dashboard.js web/style.css
+    web/gcs-shell.js web/gcs-client.js web/gcs-testing.js web/gcs-sensors.js web/gcs-mounts.js web/gcs-automation.js
+    web/gcs-shell.css web/gcs-testing.css web/gcs-sensors.css web/gcs-mounts.css web/gcs-automation.css
+    web/fonts/InterVariable.woff2 web/fonts/JetBrainsMono-Regular.woff2 web/fonts/JetBrainsMono-Medium.woff2
+    web/fonts/JetBrainsMono-Bold.woff2 web/fonts/Inter-OFL.txt web/fonts/JetBrainsMono-OFL.txt
+)
 existing_unit=$(systemctl show "$service" --property=FragmentPath --value)
 if [[ -n "$existing_unit" ]]; then
     app=$(systemctl show "$service" --property=WorkingDirectory --value)
@@ -26,6 +37,15 @@ fi
 for file in "${files[@]}"; do
     test -f "$stage/$file"
 done
+python3 -IB - "$stage" <<'PY'
+from pathlib import Path
+import runpy
+import sys
+
+stage = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(stage))
+runpy.run_path(str(stage / "server.py"), run_name="roboat_install_preflight")
+PY
 sudo -v
 read -rsp 'Pilot password (leave blank to keep the installed password): ' pilot_password
 printf '\n'

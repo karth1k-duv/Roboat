@@ -199,10 +199,14 @@ class PilotTileRouteTest(TileHTTPTestCase):
         control.serial_feedback(None, False, (0, 0))
         self.pilot = self.serve(PilotServer(("127.0.0.1", 0), control, {}, gcs=gateway))
 
-    def call(self, method, path, body=None, *, password=None):
+    def call(self, method, path, body=None, *, password=None, headers=None):
         # HTTPConnection sets the direct listener's Host, as in GatewayTest.
         conn = HTTPConnection("127.0.0.1", self.pilot.server_port, timeout=2)
-        headers = {}
+        if headers is None:
+            headers = {"Origin": f"http://127.0.0.1:{self.pilot.server_port}",
+                       "Sec-Fetch-Site": "same-origin"} if method == "POST" else {}
+        else:
+            headers = dict(headers)
         if body is not None:
             headers["Content-Type"] = "application/json"
         if password is not None:
@@ -234,6 +238,14 @@ class PilotTileRouteTest(TileHTTPTestCase):
         self.assertEqual(self.upstream.requests, [])
         status, content_type, progress = self.call("GET", PREFETCH_ROUTE)
         self.assertEqual((status, content_type, progress["state"]), (200, "application/json", "idle"))
+
+    def test_prefetch_requires_an_allowed_host_and_matching_origin(self):
+        for headers in ({}, {"Origin": "http://invalid.test"},
+                        {"Host": "invalid.test", "Origin": "http://invalid.test"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.call("POST", PREFETCH_ROUTE, SITE, password="test-key", headers=headers)[0], 403)
+        self.assertEqual(self.call("GET", PREFETCH_ROUTE)[2]["state"], "idle")
+        self.assertEqual(self.upstream.requests, [])
 
     def test_authorized_prefetch_downloads_and_reports_progress(self):
         small_plan = plan_tiles(**SITE, zooms=(14,))

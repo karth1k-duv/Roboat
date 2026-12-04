@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-set -E
 export LC_ALL=C
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
@@ -44,18 +43,15 @@ start=$(systemctl show "$service" -p ExecStart --value)
 [[ $start =~ [[:space:]]--simulate[[:space:]] ]] || fail "$service must be configured to start in Simulation."
 service_user=$(systemctl show "$service" -p User --value)
 [[ -n $service_user && $service_user != root ]] || fail "Expected a service user for $service."
-service_home=$(getent passwd "$service_user" | cut -d: -f6)
-[[ $service_home == /* && $service_home != / ]] || fail "Could not determine the home of $service_user."
 app=$(systemctl show "$service" -p WorkingDirectory --value)
 help=$(runuser -u "$service_user" -- python3 -B "$app/server.py" --help)
 [[ $help == *--host-alias* ]] || fail 'Deploy the Ground Control release with --host-alias support first.'
 [[ ! -e $dropin && ! -L $dropin && ! -e $unit && ! -L $unit ]] || fail 'Roll back the previous easy-name setup first.'
 [[ -d $tls && ! -L $tls && -s $tls/pilot.pem && -s $ca ]] || fail "Expected the current Pilot TLS files in $tls."
 
-runuser -u "$service_user" -- mkdir -p -- "$service_home/roboat-gcs/backups"
 umask 077
-backup=$service_home/roboat-gcs/backups/easy-name-$(date -u +%Y%m%dT%H%M%SZ)
-mkdir -- "$backup"
+# Keep both TLS directories on the same filesystem for renames in either direction.
+backup=$(mktemp -d "${tls%/*}/easy-name-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX")
 hostnamectl status >"$backup/hostnamectl.txt"
 hostnamectl --static >"$backup/hostname-static"
 hostnamectl --transient >"$backup/hostname-transient"
@@ -80,19 +76,68 @@ fi
 hostnamectl --static set-hostname "$(cat "$backup/hostname-static")"
 hostnamectl --transient set-hostname "$(cat "$backup/hostname-transient")"
 cp -a "$backup/hosts" /etc/hosts
-systemctl restart avahi-daemon
 systemctl daemon-reload
+systemctl restart avahi-daemon
 systemctl restart roboat-live.service
 EOF
 }
 
+restore_step() {
+    local description=$1
+    shift
+    if "$@"; then
+        printf '%s\n' "$description" >&2
+    else
+        printf 'Rollback step failed: %s\n' "$description" >&2
+        rollback_failed=1
+    fi
+}
+
+restore_tls() {
+    if [[ -d $tls ]]; then
+        mv -T -- "$tls" "$backup/tls-replaced" || return
+    fi
+    mv -T -- "$backup/tls" "$tls"
+}
+
+rollback() {
+    local status=$? rollback_failed=0
+    trap - ERR
+    set +e
+    printf 'Easy-name setup failed. Restoring settings from %s.\n' "$backup" >&2
+    if [[ -e $unit ]]; then
+        restore_step 'Disabled and stopped the port-443 service.' systemctl disable --now "$nat_service"
+    fi
+    restore_step 'Removed the port-443 unit and easy-name drop-in.' rm -f -- "$unit" "$dropin"
+    if [[ -d $backup/tls ]]; then
+        restore_step 'Restored the Pilot TLS directory.' restore_tls
+    fi
+    restore_step 'Restored the static hostname.' hostnamectl --static set-hostname "$(cat "$backup/hostname-static")"
+    restore_step 'Restored the transient hostname.' hostnamectl --transient set-hostname "$(cat "$backup/hostname-transient")"
+    restore_step 'Restored /etc/hosts.' cp -a -- "$backup/hosts" /etc/hosts
+    restore_step 'Reloaded systemd units.' systemctl daemon-reload
+    restore_step 'Restarted Avahi.' systemctl restart avahi-daemon
+    restore_step 'Restarted Pilot.' systemctl restart "$service"
+    if (( rollback_failed )); then
+        print_rollback >&2
+    fi
+    exit "$status"
+}
+
+staged_tls=$backup/tls.new
+bash "$deploy/make-pilot-tls.sh" "$staged_tls" "$service_user" "$hotspot_ip" "$alias_name"
+openssl verify -CAfile "$staged_tls/roboat-pilot-ca.crt" -verify_ip "$hotspot_ip" \
+    -purpose sslserver "$staged_tls/pilot.pem"
+openssl verify -CAfile "$staged_tls/roboat-pilot-ca.crt" -verify_hostname "$alias_name" \
+    -purpose sslserver "$staged_tls/pilot.pem"
 loopback_status
-trap 'printf "Easy-name setup failed.\n" >&2; print_rollback >&2' ERR
+# Let pipefail report failed checks to this trap once, in the installer process.
+trap rollback ERR
 mv -T -- "$tls" "$backup/tls"
+mv -T -- "$staged_tls" "$tls"
 hostnamectl --static --transient set-hostname "$name"
 cat "$backup/hosts.updated" >/etc/hosts
 systemctl restart avahi-daemon
-bash "$deploy/make-pilot-tls.sh" "$tls" "$service_user" "$hotspot_ip" "$alias_name"
 install -d -m 0755 -- "$(dirname -- "$dropin")"
 printf '[Service]\nEnvironment=ROBOAT_HOST_ALIASES=%s\n' "$alias_name" >"$dropin"
 chmod 0644 "$dropin"

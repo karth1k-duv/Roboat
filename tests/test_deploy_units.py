@@ -1,12 +1,17 @@
 """Consistency checks for the Jetson unit files and their installers."""
 
+import ast
 from pathlib import Path
 import re
 import unittest
 
-DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
+from server import PAGES
+
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT / "deploy"
 SYSTEMD = DEPLOY / "systemd"
 INSTALLER = (DEPLOY / "install-gcs.sh").read_text(encoding="utf-8")
+JETSON_INSTALLER = (DEPLOY / "install-jetson.sh").read_text(encoding="utf-8")
 EASY_NAME_INSTALLER = (DEPLOY / "network/install-easy-name.sh").read_text(encoding="utf-8")
 
 
@@ -42,6 +47,42 @@ class DeployUnitsTest(unittest.TestCase):
         guard = INSTALLER.index('pilot_idle || fail')
         self.assertLess(guard, INSTALLER.index('if [[ ${1:-} == --rollback ]]'))
         self.assertLess(INSTALLER.index('recorder_idle || fail'), INSTALLER.index('switch_to "$release"'))
+
+    def test_live_unit_provisions_writable_state_and_cache(self):
+        settings = (SYSTEMD / "roboat-live.service").read_text(encoding="utf-8").splitlines()
+        self.assertIn("StateDirectory=roboat-gcs", settings)
+        self.assertIn("CacheDirectory=roboat-gcs", settings)
+
+    def test_jetson_manifest_covers_server_imports_and_web_pages(self):
+        manifest = set(re.search(r"^files=\(([^)]*)\)", JETSON_INSTALLER, re.M)[1].split())
+        server = ast.parse((ROOT / "server.py").read_text(encoding="utf-8"))
+        imports = {node.module for node in ast.walk(server) if isinstance(node, ast.ImportFrom) and node.module}
+        imports.update(alias.name for node in ast.walk(server) if isinstance(node, ast.Import) for alias in node.names)
+        modules = {name.replace(".", "/") + ".py" for name in imports if name.startswith("roboat.")}
+        pages = {f"web/{name}" for name, _ in PAGES.values()}
+        self.assertEqual((modules | pages | {"config/sensor-mounts.json"}) - manifest, set())
+        self.assertEqual({name for name in manifest if not (ROOT / name).is_file()}, set())
+
+    def test_easy_name_validates_staged_tls_before_swapping(self):
+        trap = EASY_NAME_INSTALLER.index("trap rollback ERR")
+        self.assertLess(EASY_NAME_INSTALLER.index('make-pilot-tls.sh" "$staged_tls"'), trap)
+        for check in ('-verify_ip "$hotspot_ip"', '-verify_hostname "$alias_name"'):
+            self.assertLess(EASY_NAME_INSTALLER.index(check), trap)
+        backup = EASY_NAME_INSTALLER.index('mv -T -- "$tls" "$backup/tls"')
+        replacement = EASY_NAME_INSTALLER.index('mv -T -- "$staged_tls" "$tls"')
+        self.assertLess(trap, backup)
+        self.assertLess(backup, replacement)
+        self.assertLess(replacement, EASY_NAME_INSTALLER.index('hostnamectl --static --transient set-hostname "$name"'))
+
+    def test_easy_name_rollback_restores_tls_and_system_settings(self):
+        rollback = re.search(r"^rollback\(\) \{\n(.*?)^\}", EASY_NAME_INSTALLER, re.M | re.S)[1]
+        for command in ('systemctl disable --now "$nat_service"', 'rm -f -- "$unit" "$dropin"',
+                        'restore_tls', 'hostnamectl --static set-hostname', 'hostnamectl --transient set-hostname',
+                        'cp -a -- "$backup/hosts" /etc/hosts', 'systemctl daemon-reload',
+                        'systemctl restart avahi-daemon', 'systemctl restart "$service"', 'exit "$status"'):
+            with self.subTest(command=command):
+                self.assertIn(command, rollback)
+        self.assertIn('mv -T -- "$backup/tls" "$tls"', EASY_NAME_INSTALLER)
 
 
 if __name__ == "__main__":

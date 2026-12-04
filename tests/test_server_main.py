@@ -1,0 +1,75 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import signal
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import MagicMock, patch
+
+import server
+
+
+class ServerMainTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(TemporaryDirectory()))
+        self.password_file = self.directory / "password"
+        self.password_file.write_text("test-key", encoding="ascii")
+        self.components = MagicMock()
+        self.enterContext(patch.multiple(server, **{
+            name: getattr(self.components, name)
+            for name in ("Control", "TileCache", "GcsGateway", "AutomationRunner", "MountStore", "PilotServer", "run_link")
+        }))
+        self.previous_sigterm = signal.getsignal(signal.SIGTERM)
+        self.addCleanup(signal.signal, signal.SIGTERM, self.previous_sigterm)
+
+    def run_main(self, environment=None, *flags):
+        argv = ["server.py", "--simulate", "--simulation-only", "--pilot-password-file", str(self.password_file), *flags]
+        home = self.directory / "home"
+        with (patch.dict(os.environ, environment or {}, clear=True), patch.object(Path, "home", return_value=home),
+              patch.object(sys, "argv", argv), redirect_stdout(StringIO())):
+            server.main()
+
+    def assert_paths(self, mounts, tiles):
+        self.components.MountStore.assert_called_once_with(mounts, server.REPO_DEFAULT)
+        self.components.TileCache.assert_called_once_with(tiles, server.DEFAULT_URL)
+
+    @property
+    def service_environment(self):
+        return {"STATE_DIRECTORY": str(self.directory / "state"), "CACHE_DIRECTORY": str(self.directory / "cache")}
+
+    def test_uses_home_defaults_without_service_directories(self):
+        self.run_main()
+        self.assert_paths(server.DEFAULT_ACTIVE_PATH, self.directory / "home/roboat-gcs/tiles/sat")
+
+    def test_uses_systemd_state_and_cache_directories(self):
+        self.run_main(self.service_environment)
+        self.assert_paths(self.directory / "state/sensor-mounts.json", self.directory / "cache/tiles/sat")
+
+    def test_explicit_environment_paths_override_systemd_directories(self):
+        mounts, tiles = self.directory / "mounts.json", self.directory / "satellite"
+        self.run_main({**self.service_environment, "ROBOAT_MOUNTS": str(mounts), "ROBOAT_TILE_CACHE": str(tiles)})
+        self.assert_paths(mounts, tiles)
+
+    def test_flags_override_environment_paths(self):
+        mounts, tiles = self.directory / "mounts.json", self.directory / "satellite"
+        environment = {**self.service_environment, "ROBOAT_MOUNTS": "custom.json", "ROBOAT_TILE_CACHE": "custom"}
+        self.run_main(environment, "--mounts", str(mounts), "--tile-cache", str(tiles))
+        self.assert_paths(mounts, tiles)
+
+    def test_sigterm_stops_control_before_other_subsystems(self):
+        listener = self.components.PilotServer.return_value.__enter__.return_value
+        listener.serve_forever.side_effect = lambda **kwargs: signal.raise_signal(signal.SIGTERM)
+        self.run_main()
+
+        control = self.components.Control.return_value
+        automation = self.components.AutomationRunner.return_value
+        satellite = self.components.TileCache.return_value
+        for method in (control.stop, automation.close, satellite.stop):
+            method.assert_called_once_with()
+        calls = [call[0] for call in self.components.mock_calls]
+        stop = calls.index("Control().stop")
+        self.assertLess(stop, calls.index("AutomationRunner().close"))
+        self.assertLess(stop, calls.index("TileCache().stop"))
+        self.assertEqual(signal.getsignal(signal.SIGTERM), self.previous_sigterm)

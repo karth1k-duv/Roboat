@@ -60,7 +60,7 @@
   font-family: var(--font-mono); font-size: 1.231rem; font-weight: 500;
   font-variant-numeric: tabular-nums; color: var(--highlight); overflow-wrap: anywhere;
 }
-#gcs-testing canvas, #gcs-logs canvas { display: block; width: 100%; height: 220px; margin-top: 8px; }
+#gcs-testing canvas:not([hidden]), #gcs-logs canvas:not([hidden]) { display: block; width: 100%; height: 220px; margin-top: 8px; }
 
 .gcs-log-filters, .gcs-log-tools { display: flex; align-items: end; gap: var(--gap); flex-wrap: wrap; }
 .gcs-log-filters label { flex: 1 1 220px; }

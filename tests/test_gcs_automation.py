@@ -27,6 +27,8 @@ class AutomationHttpTest(unittest.TestCase):
         scope.callback(self.server.shutdown)
         lat, lon = to_geo(0, 25)
         self.plan = {"waypoints": [{"lat": lat, "lon": lon}], "arrival_radius_m": 2, "speed_limit": 0.5}
+        self.browser_headers = {"Origin": f"http://127.0.0.1:{self.server.server_port}",
+                                "Sec-Fetch-Site": "same-origin"}
 
     def call(self, method, action, *, password=None, body=None, headers=None, raw=None):
         sent = dict(headers or {})
@@ -45,7 +47,7 @@ class AutomationHttpTest(unittest.TestCase):
             conn.close()
 
     def post(self, action, body=None):
-        return self.call("POST", action, password=self.password, body=body)
+        return self.call("POST", action, password=self.password, body=body, headers=self.browser_headers)
 
     def state(self):
         status, state = self.call("GET", "state")
@@ -70,6 +72,16 @@ class AutomationHttpTest(unittest.TestCase):
         self.assertEqual(state["mode"], "virtual")
         self.assertIs(state["motor_output"], False)
         self.assertEqual(self.call("GET", "state", headers={"Host": "invalid.test"})[0], 403)
+
+    def test_plan_requires_an_allowed_host_and_matching_origin(self):
+        for headers in ({}, {"Origin": "http://invalid.test"},
+                        {"Host": "invalid.test", "Origin": "http://invalid.test"},
+                        {**self.browser_headers, "Sec-Fetch-Site": "cross-site"}):
+            with self.subTest(headers=headers):
+                status, _ = self.call("POST", "plan", password=self.password, body=self.plan, headers=headers)
+                self.assertEqual(status, 403)
+        self.assertEqual(self.state()["status"], "idle")
+        self.assertEqual(self.post("plan", self.plan)[0], 200)
 
     def test_waypoint_planning_uses_the_displayed_anchor_after_gps_moves(self):
         self.anchor = (41.0, -87.0)
@@ -135,5 +147,6 @@ class AutomationHttpTest(unittest.TestCase):
         for action in ("plan", "start"):
             with self.subTest(action=action):
                 self.assertEqual(self.call("POST", action, raw="{")[0], 401)
-                self.assertEqual(self.call("POST", action, password=self.password, raw="{")[0], 400)
+                response = self.call("POST", action, password=self.password, headers=self.browser_headers, raw="{")
+                self.assertEqual(response[0], 400)
         self.assertEqual(self.state()["status"], "idle")

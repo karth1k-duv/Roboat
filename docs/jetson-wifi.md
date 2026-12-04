@@ -16,7 +16,9 @@ On each phone and laptop, import the new public CA from `/etc/roboat/tls/roboat-
 
 ### Roll back the easy name
 
-Put Pilot in disarmed Simulation and use the rollback commands printed by the installer. The backup lives under the service user's `~/roboat-gcs/backups/easy-name-<timestamp>/`. Disable and stop `roboat-https-443.service` to remove both NAT rules, then remove its unit file and `roboat-live.service.d/100-easy-name.conf` from `/etc/systemd/system/`. Restore the old hostname, `/etc/hosts`, and `/etc/roboat/tls` from the backup. Restart `avahi-daemon`, run `systemctl daemon-reload`, and restart `roboat-live.service`. Use `https://10.42.43.1:8443/` with the restored CA.
+The installer verifies the staged TLS certificate for the hotspot IP and easy name before swapping it into place. If an installation step then fails, the installer attempts to restore the previous settings and reports each step. The backup lives under `/etc/roboat/easy-name-<timestamp>.<suffix>/` on the TLS filesystem.
+
+For a later rollback, put Pilot in disarmed Simulation and use the rollback commands printed by the installer. Disable and stop `roboat-https-443.service` to remove both NAT rules, then remove its unit file and `roboat-live.service.d/100-easy-name.conf` from `/etc/systemd/system/`. Restore the old hostname, `/etc/hosts`, and `/etc/roboat/tls` from the backup. Run `systemctl daemon-reload` and restart `avahi-daemon` and `roboat-live.service`. Use `https://10.42.43.1:8443/` with the restored CA.
 
 ## Profile
 

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
 import ssl
 import stat
 import sys
@@ -573,6 +574,10 @@ class PilotHandler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         stream = path.endswith(".mjpg")
         preview = self.server.camera_previews.get(path[:-5] + ".jpg" if stream else path)
+        # Keep the existing RGB snapshot behavior for legacy Pilot clients.
+        if path in (OAK_DEPTH_JPEG, OAK_DEPTH_JSON) or (stream and path.startswith("/api/camera/")):
+            if self.gcs_host() is None:
+                return
         if self.path == "/api/status":
             status = self.server.control.status()
             https_port = getattr(self.server, "https_port", None)
@@ -743,6 +748,8 @@ class PilotHandler(BaseHTTPRequestHandler):
         if not password.isascii() or not secrets.compare_digest(password, self.server.control.pilot_password):
             self.reply(401, {"error": "Check the pilot password."})
             return
+        if not self.gcs_browser_write():
+            return
         runner = self.server.automation
         if runner is None:
             self.reply(503, {"error": "Automation is unavailable."})
@@ -793,12 +800,12 @@ class PilotHandler(BaseHTTPRequestHandler):
         return host
 
     def gcs_browser_write(self):
-        """Allow recorder writes only from a same-origin browser page on this listener."""
+        """Require a same-origin Ground Control page on this listener."""
         host = self.gcs_host()
         if host is None:
             return False
         if not same_origin_browser(self.headers, host, self.gcs_scheme()):
-            self.reply(403, {"error": "Use the Ground Control page to change recordings."})
+            self.reply(403, {"error": "Send this request from the Ground Control page."})
             return False
         return True
 
@@ -855,7 +862,7 @@ class PilotHandler(BaseHTTPRequestHandler):
     def gcs_prefetch(self, *, write=False):
         if write:
             body, body_error = self.gcs_command_body(512)
-        if self.gcs_host() is None:
+        if not (self.gcs_browser_write() if write else self.gcs_host() is not None):
             return
         if write:
             password = self.headers.get("X-Pilot-Password", "")
@@ -1046,6 +1053,11 @@ def serve_hotspot(address, control, camera_previews, done, **options):
 
 
 def main():
+    state_directory = os.environ.get("STATE_DIRECTORY")
+    mounts_path = Path(state_directory) / "sensor-mounts.json" if state_directory else DEFAULT_ACTIVE_PATH
+    cache_directory = os.environ.get("CACHE_DIRECTORY")
+    tile_cache_path = (Path(cache_directory) if cache_directory else Path.home() / "roboat-gcs") / "tiles" / "sat"
+
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--serial", metavar="PORT", help="Arduino USB device, e.g. COM5")
@@ -1064,11 +1076,11 @@ def main():
                         metavar="IP", help="also listen on this specific private hotspot address")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--gcs-lab-port", type=int, default=8084, help="independent loopback experiment recorder port")
-    parser.add_argument("--mounts", type=Path, default=os.environ.get("ROBOAT_MOUNTS", DEFAULT_ACTIVE_PATH),
-                        help="active sensor mounting configuration JSON file")
+    parser.add_argument("--mounts", type=Path, default=os.environ.get("ROBOAT_MOUNTS", mounts_path),
+                        help="active sensor mounting configuration JSON file (also ROBOAT_MOUNTS)")
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
-    parser.add_argument("--tile-cache", type=Path, default=Path.home() / "roboat-gcs" / "tiles" / "sat",
-                        help="satellite tile cache directory")
+    parser.add_argument("--tile-cache", type=Path, default=os.environ.get("ROBOAT_TILE_CACHE", tile_cache_path),
+                        help="satellite tile cache directory (also ROBOAT_TILE_CACHE)")
     parser.add_argument("--tile-url", default=DEFAULT_URL, help="HTTP(S) tile URL with {z}, {x}, and {y}")
     parser.add_argument("--no-satellite", action="store_true", help="disable satellite tile downloads")
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
@@ -1250,20 +1262,28 @@ def main():
         worker = threading.Thread(
             target=run_link, args=(control, done, serial_module, live_port), daemon=True
         )
-        worker.start()
+
+        def terminate(_signum, _frame):
+            raise KeyboardInterrupt
+
+        previous_sigterm = signal.getsignal(signal.SIGTERM)
         try:
+            signal.signal(signal.SIGTERM, terminate)
+            worker.start()
             server.serve_forever(poll_interval=0.1)
         except KeyboardInterrupt:
             pass
         finally:
-            automation.close()
             control.stop()
             done.set()
-            if satellite is not None:
-                satellite.stop()
             control.wake_link.set()
             control.poll_link.set()
-            worker.join(timeout=1)
+            automation.close()
+            if satellite is not None:
+                satellite.stop()
+            if worker.ident is not None:
+                worker.join(timeout=1)
+            signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 if __name__ == "__main__":

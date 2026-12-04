@@ -239,8 +239,17 @@ class CameraRouteTest(unittest.TestCase):
         self.assertTrue(depth["valid"])
         self.assertEqual(depth["center_depth_m"], self.summary["center_depth_m"])
         self.assertEqual(self.get(rgb["url"]), (200, JPEG))
+        self.assertEqual(self.get(rgb["url"], {"Host": "invalid.test"}), (200, JPEG))
         self.assertEqual(self.get(depth["url"]), (200, JPEG))
         self.assertEqual(json.loads(self.get(OAK_DEPTH_JSON)[1]), self.summary)
+
+    def test_streams_and_depth_require_an_allowed_host(self):
+        for route in ("/api/camera/oak.mjpg?t=123", "/api/camera/oak-depth.mjpg", OAK_DEPTH_JPEG, OAK_DEPTH_JSON):
+            with self.subTest(route=route):
+                with self.connection() as connection:
+                    connection.request("GET", route, headers={"Host": "invalid.test"})
+                    with connection.getresponse() as response:
+                        self.assertEqual(response.status, 403)
 
     def test_mjpeg_sends_another_frame_on_the_same_connection(self):
         code, response = self.get("/api/gcs/cameras")
