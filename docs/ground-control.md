@@ -10,13 +10,23 @@ From the repository root:
 python -m roboat.simulation.gcs_preview
 ```
 
-Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automation, Logs, Settings, camera feeds, and GPS needs no password. Use the preview password `preview` for Pilot controls, Automation commands, saving sensor positions, and saving satellite tiles. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
+Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automation, Logs, Settings, camera feeds, and GPS needs no password. Use the preview password `preview` for Pilot controls, Automation commands, saving sensor positions or sampling settings, and saving satellite tiles. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
 
 1. In **Pilot**, use the existing Map, Cameras, Telemetry, and control bindings. The top navigation keeps Pilot status, recording state, and **E-STOP** visible. Leaving Pilot keeps the drive session armed but sends neutral, so the motors stop; it ends the servo session. If drive packets stop for 0.35 s the server holds every motor at zero ("Link paused · motors stopped") and thrust resumes only after a neutral packet; after 60 s without packets it disarms. Closing the page, STOP, Esc, Xbox B, a mode change, the Monitor layout and gate runs still disarm at once.
 2. In **Testing**, choose a category, experiment, and sources. Select **Camera** for live previews while testing. Start recording, add event markers, then stop recording. Recording commands go to the recorder. Motor and servo commands stay in Pilot.
 3. In **Sensors**, inspect active and missing sources. Camera cards show live previews, timestamps with their time source, and frame age. The OAK depth preview adds distance statistics and the fraction of pixels with valid depth when configured. The two ZED IMU cards show measured sample rate, age, acceleration magnitude, gyro axes, and IMU temperature. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes.
 4. In **Logs**, filter recordings, review reports, replay raw observations, compare runs, or export CSV, JSON, and JSONL.
-5. In **Settings**, choose display units and a preferred Pilot preview. Edit and save versioned JSON geometry under **Sensor positions**. See [sensor mounting geometry](localization.md#sensor-mounting-geometry).
+5. In **Settings**, choose display units and a preferred Pilot preview, set sampling under **Cameras and sampling**, or edit and save geometry under **Sensor positions**. See [sensor mounting geometry](localization.md#sensor-mounting-geometry).
+
+## Settings
+
+**Cameras and sampling** has independent capture profiles and preview limits for ZED 1, ZED 2, and OAK color. OAK depth uses a 640×400 stream with a selectable capture rate. OAK IMU selects an accelerometer and gyro rate profile. The ZED IMUs publish windows at 20 Hz by default, with a selectable range of 1–50 Hz. The cameras keep sending about 400 HID samples per second at every publish setting. GPS selects 1, 2, 5, or 10 Hz, with a 10 Hz default on the Jetson.
+
+Enter the Pilot password and select **Save** to apply changes live. **Reset all to Max** sets the draft back to the defaults. Select **Save** to apply that draft. Each changed ZED temporarily pauses its own preview while it opens the new profile. A change to OAK color, depth, or IMU briefly pauses all three OAK feeds while their shared pipeline rebuilds. The **Applied** column updates from live measurements and shows fallback reasons when available. For GPS, an acknowledged navigation rate and the observed RMC cadence are shown separately, including while the receiver searches for a fix. GPS retries slower settings after an explicit rejection and reports when the receiver gives no acknowledgement.
+
+**Max (default)** uses the service's startup flags and existing profile ladders. On the Jetson, the ZEDs start at HD720 60 fps on USB 3 or VGA 30 fps on USB 2. The OAK requests 1280×800 color and 640×400 depth at 60 fps, up to 30 fps color previews, and up to 500 Hz accelerometer and 400 Hz gyro. Selecting a specific profile starts at that entry or the first compatible entry on a known USB link. The service tries lower entries if acquisition fails.
+
+Pilot stores the versioned requests in `$STATE_DIRECTORY/sensor-settings.json` (normally `/var/lib/roboat-gcs/sensor-settings.json`) or `~/roboat-gcs/config/sensor-settings.json` off systemd. `--sensor-settings PATH` overrides the path. To share a different file, pass the same flag to OAK, ZED IMU, and the recorder. Those services check about once per second and keep their current settings if the file becomes unavailable or invalid. A save from an older version requires reloading the editor.
 
 ## Data paths
 
@@ -51,13 +61,13 @@ Old `/mobile` and `/mobile/` bookmarks lead to the Pilot tab of the same website
 
 Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data without a password, including GPS position, recordings, and exports. They can also start and stop recordings and add markers and notes. These recorder commands do not drive motors or move the servo.
 
-- Arm, drive, gate practice, mode changes, STOP, servo commands, Automation commands, sensor position saves, and satellite prefetch require the installed Pilot password. Enter it on the Pilot tab before switching to Settings, Automation, or the GPS map tools.
+- Arm, drive, gate practice, mode changes, STOP, servo commands, Automation commands, sensor settings and position saves, and satellite prefetch require the installed Pilot password. Enter it on the Pilot tab before switching to Settings, Automation, or the GPS map tools.
 - Routes with a Host check accept the listener IP with its port and accept the bare IP on the scheme's default port. Loopback also accepts `localhost` under the same port rules. This blocks DNS-rebinding pages. Use repeatable `--host-alias NAME` or comma-separated `ROBOAT_HOST_ALIASES` to add lowercase DNS names. Each alias is accepted bare, with the listener port, or with the scheme's default port. With an alias configured, an HTTPS listener also accepts its bare IP for port forwarding. Forwarded host headers are ignored, and there is no CORS support.
-- Recorder commands, Automation commands, sensor mount saves, satellite prefetch, and the telemetry WebSocket require a browser `Origin` matching the scheme and accepted `Host`. They also require `Sec-Fetch-Site: same-origin` when the browser sends it. Recorder JSON request bodies are limited to 4096 bytes.
+- Recorder commands, Automation commands, sensor settings and position saves, satellite prefetch, and the telemetry WebSocket require a browser `Origin` matching the scheme and accepted `Host`. They also require `Sec-Fetch-Site: same-origin` when the browser sends it. Recorder JSON request bodies are limited to 4096 bytes.
 - A small, bounded WebSocket streams public Pilot and recording status, and the safety path does not depend on it.
 - Camera previews use MJPEG with single JPEGs during stream recovery. Pilot's `--camera-preview-fps` defaults to 30 fps and caps browser previews. Sensors displays the selected **Capture profile**, measured **Capture rate**, and separate **Preview rate** and **MJPEG rate**.
 - With `--zed-profile auto` (the default), each ZED tries side-by-side HD720 (2560×720) at 60 and 30 fps, then VGA (1344×376) at 100, 60, 30, and 15 fps. On a known USB 2 link, the ladder starts at VGA 30. Pilot checks the actual frame size and requires at least 90% of the requested rate over two-second windows. Use `--zed-profile hd720` or `--zed-profile vga` to restrict the resolution family and `--camera-capture-fps` to limit the requested rate. Sensors reports the **USB link** when sysfs provides it. Pilot reads both eyes continuously and sends only the left eye to the JPEG worker, at up to 1280 pixels wide. [Stereolabs USB 2 limits](https://support.stereolabs.com/articles/5517001133-is-the-zed-backward-compatible-with-usb-2-0)
-- The OAK service requests 1280×800 RGB at 60 fps and encodes MJPEG on the device. A startup failure steps down to 1280×800 at 30 fps and then 640×400 at 30 fps. The host measures frames received and publishes at most 30 JPEGs per second. `oak-preview.json` reports the profile, measured rate, and fallback reason. Stereo depth runs at 640×400 and steps down from 60 to 30 to 15 fps if delivery falls below 90% of the requested rate or the profile fails to start. The host publishes depth previews at up to 30 fps as well. The service requests the fastest IMU profile through `--imu-rate max`. Standalone defaults are 1280×800 at 60 fps RGB, up to 30 fps previews, 5 fps depth when enabled, and 100 Hz IMU when enabled.
+- The OAK service requests 1280×800 RGB at 60 fps and encodes MJPEG on the device. A startup failure steps down to 1280×800 at 30 fps and then 640×400 at 30 fps. The host measures frames received and publishes at most 30 JPEGs per second. `oak-preview.json` reports the profile, measured rate, and fallback reason. Stereo depth runs at 640×400 and steps down from 60 through 30, 15, and 5 fps if delivery falls below 90% of the requested rate or the profile fails to start. The host publishes depth previews at up to 30 fps as well. The service requests the fastest IMU profile through `--imu-rate max`. Standalone defaults are 1280×800 at 60 fps RGB, up to 30 fps previews, 5 fps depth when enabled, and 100 Hz IMU when enabled.
 
 The Jetson port-443 unit redirects hotspot traffic to the existing HTTPS listener on 8443. To roll back, remove the redirect unit and alias drop-in, restore the hostname, `/etc/hosts` and TLS directory, and restart Avahi and Pilot. [Jetson setup and rollback](jetson-wifi.md#ground-control-easy-name)
 
@@ -87,10 +97,11 @@ The preview and release keep experiment recording independent of the pilot. Vali
 
 ## Optional hardware tools
 
-For the OAK provider, identify the camera on the PoE network first. The Jetson has an isolated DepthAI v3 environment and a verified copy of the provider script. Run it with the verified IPv4 address and camera device ID:
+For the OAK provider, identify the camera on the PoE network first. The Jetson has an isolated DepthAI v3 environment. Run the provider from the active release with the verified IPv4 address and camera device ID:
 
 ```bash
-~/roboat-gcs/hardware/oak-venv/bin/python ~/roboat-gcs/hardware/oak_preview.py \
+cd ~/roboat-gcs/current
+~/roboat-gcs/hardware/oak-venv/bin/python -m roboat.sensors.oak_preview \
   --ip <verified-camera-ip> --device-id <verified-device-id> --output <shared-jpeg> \
   --depth-output-dir <shared-depth-dir>
 ```

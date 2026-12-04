@@ -11,6 +11,8 @@ import threading
 import time
 from typing import NamedTuple
 
+from roboat.core.sensor_settings import ZED_PROFILES as ZED_EXACT_PROFILES, value_or
+
 
 _JPEG_MAX_BYTES = 2 * 1024 * 1024
 _STALE_AFTER_SECONDS = 2.0
@@ -27,6 +29,9 @@ class ZedMode(NamedTuple):
     width: int
     height: int
     fps: float
+
+    def key(self):
+        return f"{self.family.upper()}@{self.fps:g}"
 
     def label(self):
         return f"{self.family.upper()} {self.width}x{self.height}@{self.fps:g}"
@@ -70,7 +75,10 @@ def usb_link_speed(video_device, sysfs=Path("/sys/class/video4linux")):
 
 
 def zed_modes(profile, capture_fps, speed):
-    modes = [mode for mode in _ZED_MODES if profile in ("auto", mode.family)]
+    if profile in ZED_EXACT_PROFILES:
+        modes = list(_ZED_MODES[ZED_EXACT_PROFILES.index(profile):])
+    else:
+        modes = [mode for mode in _ZED_MODES if profile in ("auto", mode.family)]
     # Stereolabs limits USB 2 operation to VGA at 30 fps.
     if speed is not None and speed <= 480:
         modes = [mode for mode in modes if mode.family == "vga" and mode.fps <= 30]
@@ -206,23 +214,47 @@ class CameraPreview(_PreviewSource):
     """Capture one V4L2 stream and retain only its latest JPEG preview."""
 
     def __init__(self, cv, device, done, name=None, *, preview_fps=DEFAULT_PREVIEW_FPS,
-                 capture_fps=None, zed_profile="auto"):
+                 capture_fps=None, zed_profile="auto", settings=None):
         super().__init__(preview_fps)
         self._lock = threading.Condition()
-        self._capture_fps = None if capture_fps is None else frame_rate(capture_fps)
         if zed_profile not in ZED_PROFILES:
             raise ValueError(f"Unknown ZED profile: {zed_profile}")
-        self._zed_profile = zed_profile
+        self._defaults = (zed_profile, None if capture_fps is None else frame_rate(capture_fps), self.preview_fps)
+        self._config = self._defaults
+        self._reopen = threading.Event()
         self._mode = None
+        self._applied_preview_fps = None
+        self._fallback_reason = None
         self._usb_speed = None
         self._device = device
         self._done = done
         self._cv = cv
         self._status = _PreviewStatus(name or f"Camera {device}", str(device), "opencv-v4l2")
+        if settings is not None:
+            self.configure(settings)
         self._thread = threading.Thread(
             target=self._capture, name=f"{self._status.name} preview", daemon=True,
         )
         self._thread.start()
+
+    def configure(self, settings):
+        default_profile, default_cap, default_preview = self._defaults
+        profile = value_or(settings["profile"], default_profile)
+        cap = default_cap if settings["profile"] == "max" else None
+        preview = value_or(settings["preview_fps"], default_preview)
+        with self._lock:
+            config = (profile, cap, preview)
+            if config != self._config:
+                self._config = config
+                self.preview_fps = preview
+                self._reopen.set()
+                self._reopen = threading.Event()
+                self._frame = None
+                self._mode = None
+                self._applied_preview_fps = None
+                self._fallback_reason = None
+                self._status.online = False
+                self._lock.notify_all()
 
     def device_present(self):
         try:
@@ -241,7 +273,8 @@ class CameraPreview(_PreviewSource):
             frame = self._frame
             snapshot = self._status.status(frame, timestamp_source="host_receive")
             snapshot.update(capture_profile=self._mode.label() if self._mode else None,
-                            usb_speed_mbps=self._usb_speed)
+                            usb_speed_mbps=self._usb_speed, fallback_reason=self._fallback_reason,
+                            preview_limit_fps=self._applied_preview_fps)
             if self._mode is None:
                 snapshot["capture_fps"] = None
         return snapshot
@@ -249,31 +282,41 @@ class CameraPreview(_PreviewSource):
     def _capture(self):
         cv = self._cv
         while not self._done.is_set():
+            with self._lock:
+                profile, cap, preview = self._config
+                reopen = self._reopen
             try:
                 # V4L2 in OpenCV expects a /dev/video device, even when configured by USB port.
                 video_device = Path(self._device).resolve(strict=True)
                 speed = usb_link_speed(video_device)
                 with self._lock:
                     self._usb_speed = speed
-                modes = zed_modes(self._zed_profile, self._capture_fps, speed)
+                modes = zed_modes(profile, cap, speed)
                 if not modes:
                     self._failure("open_failures", "No ZED mode matches the profile, rate limit, and USB speed")
+                fallback = None
+                if modes and profile in ZED_EXACT_PROFILES and modes[0].key() != profile:
+                    fallback = f"{profile} is unavailable at this USB speed"
                 for mode in modes:
-                    if self._done.is_set():
+                    if self._done.is_set() or reopen.is_set():
                         break
-                    self._try_mode(cv, video_device, mode)
+                    self._try_mode(cv, video_device, mode, reopen, preview, cap,
+                                   profile in ZED_EXACT_PROFILES, fallback)
+                    with self._lock:
+                        fallback = self._status.last_error or f"{mode.key()} stopped streaming"
             except OSError as error:
                 with self._lock:
                     self._usb_speed = None
                 self._failure("open_failures", str(error))
-            self._done.wait(2)
+            if not self._done.is_set():
+                reopen.wait(2)
 
-    def _try_mode(self, cv, device, mode):
+    def _try_mode(self, cv, device, mode, reopen, preview, cap, exact, fallback):
         camera = cv.VideoCapture()
         try:
             if camera.open(str(device), cv.CAP_V4L2):
                 with ThreadPoolExecutor(max_workers=1, thread_name_prefix="zed-jpeg") as writer:
-                    self._read_frames(cv, camera, mode, writer)
+                    self._read_frames(cv, camera, mode, writer, reopen, preview, cap, exact, fallback)
             else:
                 self._failure("open_failures", "Camera could not be opened")
         except Exception as error:
@@ -282,6 +325,8 @@ class CameraPreview(_PreviewSource):
             camera.release()
             with self._lock:
                 self._mode = None
+                self._applied_preview_fps = None
+                self._fallback_reason = None
                 self._status.online = False
                 self._frame = None
                 self._status._capture_times.clear()
@@ -292,21 +337,22 @@ class CameraPreview(_PreviewSource):
             setattr(self._status, kind, getattr(self._status, kind) + 1)
             self._status.last_error = error or kind
 
-    def _read_frames(self, cv, camera, mode, writer):
+    def _read_frames(self, cv, camera, mode, writer, reopen, preview, cap, exact, fallback):
         camera.set(cv.CAP_PROP_FRAME_WIDTH, mode.width)
         camera.set(cv.CAP_PROP_FRAME_HEIGHT, mode.height)
         camera.set(cv.CAP_PROP_FPS, mode.fps)
         reported_fps = camera.get(cv.CAP_PROP_FPS)
         minimum_fps = mode.fps * _MIN_CAPTURE_RATE_FRACTION
+        maximum_fps = mode.fps if exact else cap
         if (0 < reported_fps < minimum_fps or
-                self._capture_fps is not None and reported_fps > self._capture_fps + 0.01):
+                maximum_fps is not None and reported_fps > maximum_fps + 0.01):
             self._failure("open_failures", f"{mode.label()} negotiated {reported_fps:g} fps")
             return
-        interval = 1.0 / self.preview_fps
+        interval = 1.0 / preview
         next_preview = None
         pending = None
         window_start, window_frames = None, 0
-        while not self._done.is_set():
+        while not (self._done.is_set() or reopen.is_set()):
             try:
                 ok, stereo = camera.read()
             except Exception as error:
@@ -335,9 +381,13 @@ class CameraPreview(_PreviewSource):
                     return
                 window_start, window_frames = monotonic, 0
                 with self._lock:
+                    if reopen.is_set():
+                        return
                     if self._mode is None:
                         self._status.last_error = None
                     self._mode = mode
+                    self._applied_preview_fps = preview
+                    self._fallback_reason = fallback
                     self._status.online = True
             if self._mode is None:
                 continue
@@ -347,9 +397,9 @@ class CameraPreview(_PreviewSource):
                     self._status.throttled_frames += 1
                 continue
             next_preview = monotonic + interval
-            pending = writer.submit(self._encode_preview, cv, stereo, monotonic, epoch)
+            pending = writer.submit(self._encode_preview, cv, stereo, monotonic, epoch, reopen)
 
-    def _encode_preview(self, cv, stereo, monotonic, epoch):
+    def _encode_preview(self, cv, stereo, monotonic, epoch, reopen):
         try:
             left = _left_eye(cv, stereo)
             ok, jpeg = cv.imencode(".jpg", left, [cv.IMWRITE_JPEG_QUALITY, 70])
@@ -362,6 +412,8 @@ class CameraPreview(_PreviewSource):
             self._failure("encode_failures", str(error))
             return
         with self._lock:
+            if reopen.is_set():
+                return
             self._frame = self._status.preview(monotonic, epoch, payload)
             self._status.last_error = None
             self._lock.notify_all()

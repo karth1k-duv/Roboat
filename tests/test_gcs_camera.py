@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from camera_preview import CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, _left_eye, usb_link_speed, zed_modes
+from roboat.core.sensor_settings import SensorSettingsStore, defaults
 from roboat.sensors.oak_preview import DEFAULT_FPS as OAK_RGB_FPS
-from server import Control, OAK_DEPTH_JPEG, OAK_DEPTH_JSON, PilotServer
+from server import Control, OAK_DEPTH_JPEG, OAK_DEPTH_JSON, PilotServer, SENSOR_SETTINGS_ROUTE
 
 
 JPEG = b"\xff\xd8mock-jpeg\xff\xd9"
@@ -202,6 +203,65 @@ class CameraPreviewTest(unittest.TestCase):
         self.assertEqual(rates("auto", 40, None), [("hd720", 30), ("vga", 30), ("vga", 15)])
         self.assertEqual(rates("vga", 70, 5000), [("vga", 60), ("vga", 30), ("vga", 15)])
         self.assertEqual(rates("hd720", None, 480), [])
+        self.assertEqual(rates("VGA@60", None, 5000), [("vga", 60), ("vga", 30), ("vga", 15)])
+        self.assertEqual(rates("HD720@30", None, 480), [("vga", 30), ("vga", 15)])
+
+    def test_save_reprofiles_only_the_changed_camera_off_the_http_thread(self):
+        with tempfile.TemporaryDirectory() as directory, patch("camera_preview._CAPTURE_CHECK_SECONDS", 0.16), \
+                patch("camera_preview.usb_link_speed", return_value=480):
+            root = Path(directory)
+            done = threading.Event()
+            release_allowed = threading.Event()
+            self.addCleanup(release_allowed.set)
+            providers = [_CV(done), _CV(done)]
+            previews = {}
+            for index, cv in enumerate(providers, 1):
+                device = root / f"video{index}"
+                device.touch()
+                previews[f"/api/camera/{index}.jpg"] = CameraPreview(cv, device, done)
+            control = Control(100, simulated=True, pilot_password="test-key", simulation_only=True)
+            store = SensorSettingsStore(root / "sensor-settings.json")
+            with PilotServer(("127.0.0.1", 0), control, previews, sensor_settings=store) as server:
+                worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+                worker.start()
+                first, second = previews.values()
+                try:
+                    self.wait_for(lambda: all(preview.status()["valid"] for preview in previews.values()))
+                    second_before = second.status()["sequence"]
+                    release = providers[0].cameras[0].release
+
+                    def delayed_release():
+                        release_allowed.wait(3)
+                        release()
+
+                    settings = defaults()
+                    settings["zed1"] = {"profile": "VGA@15", "preview_fps": 7}
+                    headers = {"Origin": f"http://127.0.0.1:{server.server_port}",
+                               "X-Pilot-Password": "test-key", "Content-Type": "application/json"}
+                    with patch.object(providers[0].cameras[0], "release", delayed_release):
+                        with closing(HTTPConnection("127.0.0.1", server.server_port, timeout=2)) as client:
+                            client.request("PUT", SENSOR_SETTINGS_ROUTE, headers=headers,
+                                           body=json.dumps({"version": 0, "settings": settings}))
+                            with client.getresponse() as response:
+                                self.assertEqual(response.status, 200)
+                                self.assertEqual(json.load(response)["applied"]["zed2"]["capture_profile"],
+                                                 "VGA 1344x376@30")
+                        self.assertEqual(len(providers[0].cameras), 1)
+                        release_allowed.set()
+                        self.wait_for(lambda: first.status()["valid"] and first.status()["preview_limit_fps"] == 7)
+                    self.assertEqual(first.status()["capture_profile"], "VGA 1344x376@15")
+                    self.assertIsNone(first.status()["fallback_reason"])
+                    self.assertGreater(second.status()["sequence"], second_before)
+                    self.assertEqual(len(providers[1].cameras), 1)
+                    self.assertEqual(providers[1].cameras[0].release_count, 0)
+                    self.assertEqual(providers[0].cameras[0].release_count, 1)
+                finally:
+                    release_allowed.set()
+                    done.set()
+                    server.shutdown()
+                    worker.join(2)
+                    for preview in previews.values():
+                        preview._thread.join(1)
 
     def test_reads_nearest_usb_speed_from_sysfs(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -14,6 +14,7 @@ from roboat.propulsion import lab
 from roboat.propulsion.acquisition import acquire_adapter, motor_sample, poll_motor, simulation_samples
 from roboat.propulsion.lab import make_server
 from roboat.propulsion.recording import TrialConflict, TrialRecorder, records_csv
+from roboat.sensors.gps import iter_gps
 from roboat.sensors.oak_imu import iter_oak_imu
 
 
@@ -299,6 +300,19 @@ class AcquisitionTests(unittest.TestCase):
 
 
 class LabSourceTests(unittest.TestCase):
+    def test_recorder_passes_shared_settings_to_the_gps_worker(self):
+        done = Event()
+        path = Path("sensor-settings.json")
+        args = SimpleNamespace(simulate=False, no_pilot=True, pilot_port=8080, gps_port="test-gps",
+                               gps_baud=38400, gps_rate_hz=10, sensor_settings=path,
+                               zed=False, zed_serial=None, oak_imu=None)
+        recorder = SimpleNamespace(idle_reasons={})
+        with patch.object(lab, "Thread") as thread:
+            lab.start_sources(recorder, args, done)
+        thread.assert_called_with(target=acquire_adapter,
+                                  args=(recorder, done, "gps", "usb-gnss", iter_gps, "test-gps"),
+                                  kwargs={"baud": 38400, "rate_hz": 10, "sensor_settings": path}, daemon=True)
+
     def test_oak_imu_starts_the_adapter_and_sets_idle_reasons(self):
         done = Event()
         path = Path("oak-imu.json")

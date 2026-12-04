@@ -25,6 +25,9 @@ import sys
 import tempfile
 from threading import Event
 import time
+from typing import NamedTuple
+
+from roboat.core.sensor_settings import OAK_DEPTH_RATES, OAK_IMU_RATES, SensorSettingsWatcher, value_or
 
 
 JPEG_MAX_BYTES = 2 * 1024 * 1024  # Matches the SharedJpegPreview read limit.
@@ -41,7 +44,7 @@ POLL_SECONDS = 0.005
 STALL_SECONDS = 5.0
 RETRY_SECONDS = 2.0
 IMU_WRITE_SECONDS = 0.05
-IMU_RATES = (25, 50, 100, 200, "max")
+IMU_RATES = (*reversed(OAK_IMU_RATES), "max")
 IMU_MAX_PROFILES = ((500, 400), (250, 200), (200, 200))
 RATE_CHECK_SECONDS = 2.0
 MIN_RATE_FRACTION = 0.90
@@ -59,6 +62,16 @@ class _ProfileError(RuntimeError):
     def __init__(self, stream, reason):
         super().__init__(str(reason))
         self.stream = stream
+
+
+class _Configuration(NamedTuple):
+    size: tuple[int, int]
+    fps: float
+    preview_fps: float
+    depth_fps: float
+    imu_rate: int | str
+    explicit_color: bool = False
+    explicit_imu: bool = False
 
 
 def parse_camera_ip(address):
@@ -181,7 +194,7 @@ class OakJpegPublisher:
                  quality=DEFAULT_QUALITY, expected_device_id=None, dai=None, cv=None,
                  monotonic=time.monotonic, rotate_180=False, imu_output=None, imu_rate=100,
                  wall_clock=time.time, depth_output_dir=None, depth_fps=DEFAULT_DEPTH_FPS,
-                 preview_fps=MAX_PREVIEW_FPS):
+                 preview_fps=MAX_PREVIEW_FPS, sensor_settings=None):
         self.camera_ip = parse_camera_ip(camera_ip)
         self.output_path = Path(output_path)
         fps = float(fps)
@@ -227,6 +240,10 @@ class OakJpegPublisher:
         self._cv = cv
         self._monotonic = monotonic
         self._wall_clock = wall_clock
+        self._settings = SensorSettingsWatcher(sensor_settings, monotonic=monotonic)
+        self._defaults = _Configuration(self.size, self.fps, self.preview_fps, self.depth_fps, self.imu_rate)
+        self._configuration = self._requested = self._defaults
+        self._last_settings = None
         self.status = {
             "camera_ip": self.camera_ip, "output": str(self.output_path), "state": "idle",
             "device_id": None, "published": 0, "throttled": 0, "encode_failures": 0,
@@ -235,7 +252,7 @@ class OakJpegPublisher:
             "imu_published": 0, "imu_last_error": None,
             "depth_state": "off" if self.depth_output_dir is None else "starting",
             "depth_published": 0, "depth_failures": 0, "depth_last_error": None,
-            "capture_profile": None, "capture_fps": None, "color_fallback_reason": None,
+            "capture_profile": None, "capture_fps": None, "preview_fps": None, "color_fallback_reason": None,
             "depth_fallback_reason": None, "imu_fallback_reason": None,
         }
 
@@ -459,8 +476,14 @@ class OakJpegPublisher:
             (*self.size, self.fps), (*self.size, slower_color),
             (min(640, self.size[0]), min(400, self.size[1]), slower_color),
         ]))
-        depth = [self.depth_fps, *(fps for fps in (30, 15) if fps < self.depth_fps)]
-        rates = IMU_MAX_PROFILES if self.imu_rate == "max" else ((self.imu_rate, self.imu_rate),)
+        depth = [self.depth_fps, *(fps for fps in OAK_DEPTH_RATES[1:] if fps < self.depth_fps)]
+        if self.imu_rate == "max":
+            rates = IMU_MAX_PROFILES
+        elif self._configuration.explicit_imu or self.imu_rate == 400:
+            rates = [pair for pair in (*IMU_MAX_PROFILES, (100, 100), (50, 50), (25, 25))
+                     if pair[1] <= self.imu_rate]
+        else:
+            rates = ((self.imu_rate, self.imu_rate),)
         raw = ("ACCELEROMETER_RAW", "GYROSCOPE_RAW")
         sensor = getattr(dai, "IMUSensor", None)
         accel = ("ACCELEROMETER_CALIBRATED" if hasattr(sensor, "ACCELEROMETER_CALIBRATED")
@@ -469,19 +492,49 @@ class OakJpegPublisher:
         report_pairs = [raw]
         if all(hasattr(sensor, report) for report in calibrated):
             report_pairs.insert(0, calibrated)
-        imu = [(pair, reports) for reports in report_pairs for pair in rates]
+        if self._configuration.explicit_imu:
+            imu = [(pair, reports) for pair in rates for reports in report_pairs]
+        else:
+            imu = [(pair, reports) for reports in report_pairs for pair in rates]
         return {
             "color": color,
             "depth": [*depth, None] if self.depth_output_dir is not None else [None],
             "imu": [*imu, None] if self.imu_output is not None else [None],
         }
 
+    def _requested_configuration(self):
+        settings = self._settings.poll()
+        if settings is self._last_settings:
+            return self._requested
+        self._last_settings = settings
+        color = settings["oak_color"]
+        profile = color["profile"]
+        size, fps = self._defaults.size, self._defaults.fps
+        if profile != "max":
+            resolution, rate = profile.split("@")
+            size = tuple(map(int, resolution.split("x")))
+            fps = float(rate)
+        imu_rate = settings["oak_imu"]["rate"]
+        self._requested = _Configuration(
+            size, fps, value_or(color["preview_fps"], self._defaults.preview_fps),
+            value_or(settings["oak_depth"]["fps"], self._defaults.depth_fps),
+            value_or(imu_rate, self._defaults.imu_rate), profile != "max", imu_rate != "max",
+        )
+        return self._requested
+
+    def _settings_changed(self):
+        return self._requested_configuration() != self._configuration
+
     def _write_color_status(self):
         payload = json.dumps({
             "schema_version": 1, "updated_seconds": self._wall_clock(),
             "capture_profile": self.status["capture_profile"],
             "capture_fps": self.status["capture_fps"],
+            "preview_fps": self.status["preview_fps"],
+            "preview_limit_fps": self.preview_fps,
             "fallback_reason": self.status["color_fallback_reason"],
+            "depth_fallback_reason": self.status["depth_fallback_reason"],
+            "imu_fallback_reason": self.status["imu_fallback_reason"],
             "state": self.status["state"],
             "last_error": self.status["last_error"],
         }, allow_nan=False).encode("utf-8")
@@ -493,14 +546,17 @@ class OakJpegPublisher:
 
     def run_once(self, shutdown):
         """Select profiles and publish until shutdown, stall, or loss."""
+        config = self._configuration = self._requested_configuration()
+        self.size, self.fps, self.preview_fps = config.size, config.fps, config.preview_fps
+        self.depth_fps, self.imu_rate = config.depth_fps, config.imu_rate
         dai, cv = self._modules()
         preferred = self._profiles(dai)
         profiles = {stream: options.copy() for stream, options in preferred.items()}
         requested = {stream: options[0] for stream, options in profiles.items()}
         reasons = dict.fromkeys(profiles)
         try:
-            while not shutdown.is_set():
-                self.status.update(state="opening", capture_profile=None, capture_fps=None,
+            while not shutdown.is_set() and not self._settings_changed():
+                self.status.update(state="opening", capture_profile=None, capture_fps=None, preview_fps=None,
                                    last_error=None, depth_last_error=None, imu_last_error=None)
                 color, depth, imu = (options[0] for options in profiles.values())
                 try:
@@ -521,7 +577,7 @@ class OakJpegPublisher:
                             reason if profiles[stream][0] != requested[stream] else None
                         )
                     try:
-                        return self._stream(shutdown, cv, resources, depth, imu,
+                        return self._stream(shutdown, cv, resources, fps, depth, imu,
                                             retry_color=len(profiles["color"]) > 1)
                     except _ProfileError as error:
                         failure = error
@@ -557,12 +613,13 @@ class OakJpegPublisher:
         finally:
             self._write_color_status()
 
-    def _stream(self, shutdown, cv, resources, depth_fps, imu_profile, *, retry_color):
+    def _stream(self, shutdown, cv, resources, color_fps, depth_fps, imu_profile, *, retry_color):
         device, pipeline, queue, imu_queue, depth_queue, host_rotate = resources
         interval = 1.0 / self.preview_fps
         started = self._monotonic()
         next_publish = next_status = next_depth = started
         rate_start = None
+        published_at_rate_start = self.status["published"]
         color_count = depth_count = 0
         imu_counts = [0, 0]
         last_reports = {}
@@ -578,7 +635,7 @@ class OakJpegPublisher:
                     depth_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="oak-depth")
                 except Exception as error:
                     self._depth_error(error)
-            while not shutdown.is_set() and pipeline.isRunning():
+            while not shutdown.is_set() and not self._settings_changed() and pipeline.isRunning():
                 frames = queue.tryGetAll()
                 now = self._monotonic()
                 color_count += len(frames)
@@ -593,7 +650,8 @@ class OakJpegPublisher:
                         try:
                             window.drain(imu_queue, last_reports)
                         except Exception as error:
-                            if self.imu_rate == "max" or imu_profile[1][0] != "ACCELEROMETER_RAW":
+                            if (self.imu_rate == "max" or self._configuration.explicit_imu
+                                    or imu_profile[1][0] != "ACCELEROMETER_RAW"):
                                 raise _ProfileError("imu", error) from error
                             raise
                         for index, count in enumerate(window.counts.values()):
@@ -624,18 +682,24 @@ class OakJpegPublisher:
                         )
                 if rate_start is None and frames:
                     rate_start = now
+                    published_at_rate_start = self.status["published"]
                     color_count = depth_count = 0
                     imu_counts = [0, 0]
                 elapsed = 0 if rate_start is None else now - rate_start
                 if elapsed >= RATE_CHECK_SECONDS and not shutdown.is_set():
-                    self.status["capture_fps"] = round(color_count / elapsed, 2)
+                    color_rate = self.status["capture_fps"] = round(color_count / elapsed, 2)
+                    published = self.status["published"]
+                    self.status["preview_fps"] = round((published - published_at_rate_start) / elapsed, 2)
+                    published_at_rate_start = published
+                    if retry_color and self._configuration.explicit_color and color_rate < MIN_RATE_FRACTION * color_fps:
+                        raise _ProfileError("color", f"received {color_rate:g} fps over {elapsed:.2f} s")
                     if depth_writer is not None:
                         measured = self.status["depth_capture_fps"] = round(depth_count / elapsed, 2)
                         if measured < MIN_RATE_FRACTION * depth_fps:
                             raise _ProfileError("depth", f"received {measured:g} fps over {elapsed:.2f} s")
                     if imu_queue is not None:
                         measured = tuple(round(count / elapsed, 2) for count in imu_counts)
-                        if self.imu_rate == "max" and any(
+                        if (self.imu_rate == "max" or self._configuration.explicit_imu) and any(
                             rate < target * MIN_RATE_FRACTION for rate, target in zip(measured, imu_profile[0])
                         ):
                             raise _ProfileError("imu", f"received accel/gyro {measured} Hz over {elapsed:.2f} s")
@@ -663,7 +727,7 @@ class OakJpegPublisher:
                 if now >= next_status:
                     self._write_color_status()
                     next_status = now + 1.0
-            if not shutdown.is_set():
+            if not shutdown.is_set() and not self._settings_changed():
                 if last_frame is None and retry_color:
                     raise _ProfileError("color", "Pipeline stopped before any color frame arrived")
                 self._error("disconnected", "Pipeline stopped running")
@@ -686,7 +750,7 @@ class OakJpegPublisher:
                         self._finish_imu_write(pending)
                     except Exception as error:
                         self._imu_error("failed", error)
-        if self.status["capture_fps"] is None and color_count and last_frame > rate_start:
+        if self.status["capture_fps"] is None and color_count and rate_start is not None and last_frame > rate_start:
             self.status["capture_fps"] = round(color_count / (last_frame - rate_start), 2)
         self.status["state"] = "stopped"
         return True
@@ -704,7 +768,10 @@ class OakJpegPublisher:
         """Publish until shutdown, reopening the same IP after recoverable loss."""
         done = Event() if shutdown is None else shutdown
         while not done.is_set():
-            if self.run_once(done):
+            stopped = self.run_once(done)
+            if self._settings_changed():
+                continue
+            if stopped:
                 return self.status
             done.wait(retry_seconds)
         self.status["state"] = "stopped"
@@ -744,13 +811,14 @@ def main(argv=None):
     parser.add_argument("--depth-output-dir", type=Path, help="publish oak-depth.jpg and oak-depth.json")
     parser.add_argument("--depth-fps", type=float, default=DEFAULT_DEPTH_FPS,
                         help=f"depth capture rate (default {DEFAULT_DEPTH_FPS:g}, capped at {MAX_DEPTH_FPS:g})")
+    parser.add_argument("--sensor-settings", type=Path, help="follow shared Ground Control sensor settings")
     args = parser.parse_args(argv)
     try:
         publisher = OakJpegPublisher(args.ip, args.output, args.fps, args.color_size, args.quality,
                                      args.device_id, rotate_180=args.rotate_180,
                                      imu_output=args.imu_output, imu_rate=args.imu_rate,
                                      depth_output_dir=args.depth_output_dir, depth_fps=args.depth_fps,
-                                     preview_fps=args.preview_fps)
+                                     preview_fps=args.preview_fps, sensor_settings=args.sensor_settings)
         if not args.output.parent.is_dir():
             raise ValueError(f"Output directory does not exist: {args.output.parent}")
         if args.imu_output is not None and not args.imu_output.parent.is_dir():

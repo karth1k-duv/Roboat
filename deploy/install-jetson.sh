@@ -11,12 +11,13 @@ hotspot_ip=10.42.43.1
 files=(
     server.py actuator.py gate.py camera_preview.py
     roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py
-    roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py
+    roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py roboat/core/sensor_settings.py
     roboat/sensors/oak_preview.py roboat/sensors/oak_imu.py roboat/sensors/zed_hid_imu.py
     roboat/simulation/virtual_vessel.py roboat/telemetry/gcs_sources.py
     config/sensor-mounts.json
     web/index.html web/app.js web/bindings.js web/dashboard.js web/style.css
     web/gcs-shell.js web/gcs-client.js web/gcs-testing.js web/gcs-sensors.js web/gcs-mounts.js web/gcs-automation.js
+    web/gcs-sensor-settings.js
     web/gcs-shell.css web/gcs-testing.css web/gcs-sensors.css web/gcs-mounts.css web/gcs-automation.css
     web/fonts/InterVariable.woff2 web/fonts/JetBrainsMono-Regular.woff2 web/fonts/JetBrainsMono-Medium.woff2
     web/fonts/JetBrainsMono-Bold.woff2 web/fonts/Inter-OFL.txt web/fonts/JetBrainsMono-OFL.txt

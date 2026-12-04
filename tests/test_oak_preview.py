@@ -15,6 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from camera_preview import SharedJpegPreview
+from roboat.core.sensor_settings import SensorSettingsStore
 from roboat.sensors import oak_preview
 from roboat.sensors.oak_preview import (
     OakDeviceMismatch, OakJpegPublisher, OakUnavailable, parse_camera_ip, write_jpeg_atomic,
@@ -270,7 +271,7 @@ class FakeDai:
 
 def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, rotate_180=False,
                    imu_output=None, imu_rate=100, depth_output_dir=None, depth_fps=5, preview_fps=None,
-                   size=(640, 400), **dai_options):
+                   size=(640, 400), sensor_settings=None, **dai_options):
     clock = FakeClock()
     shutdown = Event()
     dai = FakeDai(lambda: FakeQueue(script, clock, shutdown, step), **dai_options)
@@ -278,7 +279,8 @@ def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, rotate_180
                                  dai=dai, cv=cv or FakeCv(), monotonic=clock, rotate_180=rotate_180,
                                  imu_output=imu_output, imu_rate=imu_rate, wall_clock=lambda: 1234.5,
                                  depth_output_dir=depth_output_dir, depth_fps=depth_fps,
-                                 preview_fps=fps if preview_fps is None else preview_fps)
+                                 preview_fps=fps if preview_fps is None else preview_fps,
+                                 sensor_settings=sensor_settings)
     return publisher, dai, shutdown, clock
 
 
@@ -331,6 +333,61 @@ class AtomicWriteTest(unittest.TestCase):
 
 
 class PublisherTest(unittest.TestCase):
+    def test_shared_file_rebuilds_the_pipeline_and_max_recovers_cli_defaults(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = SensorSettingsStore(root / "sensor-settings.json")
+            store.save(store.load())
+            publisher, dai, shutdown, clock = make_publisher(
+                directory, [], fps=60, size=(1280, 800), preview_fps=30,
+                depth_output_dir=root / "depth", depth_fps=60,
+                imu_output=root / "oak-imu.json", imu_rate="max", sensor_settings=store.path,
+            )
+            selected = {"oak_color": {"profile": "640x400@30", "preview_fps": 8},
+                        "oak_depth": {"fps": 5}, "oak_imu": {"rate": 400}}
+            configs = []
+
+            def queue_factory():
+                configs.append((publisher.size, publisher.fps, publisher.preview_fps,
+                                publisher.depth_fps, publisher.imu_rate))
+                step = 1 / publisher.fps
+                queue = FakeQueue([FakeFrame()] * (int(publisher.fps) + 3), clock, shutdown, step)
+                index = len(configs)
+
+                def save_change():
+                    config = store.load()
+                    if index == 1:
+                        config["settings"].update(selected)
+                    else:
+                        for fields in config["settings"].values():
+                            fields.update(dict.fromkeys(fields, "max"))
+                    store.save(config)
+                    return FakeFrame()
+
+                if index < 3:
+                    original = queue.tryGet
+
+                    def read():
+                        frame = original()
+                        if queue.polls == 2:
+                            save_change()
+                        return frame
+
+                    queue.tryGet = read
+                return queue
+
+            dai.queue_factory = queue_factory
+            publisher.run(shutdown)
+            self.assertEqual(configs, [
+                ((1280, 800), 60, 30, 60, "max"),
+                ((640, 400), 30, 8, 5, 400),
+                ((1280, 800), 60, 30, 60, "max"),
+            ])
+            self.assertEqual(dai.stop_count, 3)
+            self.assertEqual(dai.close_count, 3)
+            self.assertEqual(publisher.status["imu_profile"][0], (500, 400))
+            self.assertEqual(publisher.status["depth_profile"], "640x400@60")
+
     def test_opens_only_requested_ip_and_one_bounded_cam_a_stream(self):
         with tempfile.TemporaryDirectory() as directory:
             publisher, dai, shutdown, _ = make_publisher(directory, [FakeFrame()])

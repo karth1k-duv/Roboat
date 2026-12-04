@@ -24,6 +24,8 @@ from tempfile import NamedTemporaryFile
 from threading import Event
 import time
 
+from roboat.core.sensor_settings import SensorSettingsWatcher, ZED_IMU_DEFAULT_HZ, value_or
+
 
 LOG = logging.getLogger(__name__)
 HID_ID = "0003:00002B03:0000F881"
@@ -31,7 +33,7 @@ HID_ID = "0003:00002B03:0000F881"
 # ports 2.1 and 4.1.1) and this HID interface on <hub>.2. Name cameras by the hub port.
 PILOT_PORTS = {"2": "zed1", "4.1": "zed2"}
 PILOT_CONTROLLER = "3610000.usb"
-WINDOW_SECONDS = 0.05
+WINDOW_SECONDS = 1 / ZED_IMU_DEFAULT_HZ
 KEEPALIVE_SECONDS = 1.0
 STREAM_TIMEOUT = 2.0
 RAW_DATA = Struct("<BBQ6hBBIhB3hBIBIBhIIhh")
@@ -139,6 +141,7 @@ class ImuWindow:
 
     def __init__(self, started):
         self.started = started
+        self.interval = WINDOW_SECONDS
         self.last_ticks = None
         self.samples = []
         self.diagnostics = {}
@@ -147,7 +150,7 @@ class ImuWindow:
 
     @property
     def deadline(self):
-        return self.started + WINDOW_SECONDS
+        return self.started + self.interval
 
     def add(self, report, received):
         self.diagnostics = {key: report[key] for key in (
@@ -212,7 +215,7 @@ def write_snapshot(path, sample):
 
 
 def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, monotonic=time.monotonic, clock=time.time,
-                    read=os.read, poll_factory=None):
+                    read=os.read, poll_factory=None, publish_rate=lambda: ZED_IMU_DEFAULT_HZ):
     """Drain input reports as they arrive, with separate publication and ping deadlines."""
     poll = (poll_factory or select.poll)()
     poll_in = 0x0001  # Linux POLLIN, also used by the offline fake poll.
@@ -223,9 +226,11 @@ def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, mono
     last_fresh = started
     while not shutdown.is_set():
         now = monotonic()
+        rate = publish_rate()
+        window.interval = 1 / rate
         sample = window.take(now)
         if sample is not None:
-            publish(sample)
+            publish({**sample, "publish_hz": rate})
         if now - last_fresh >= STREAM_TIMEOUT:
             status = bytearray([STREAM_STATUS]) + bytearray(64)
             detail = "stream status unavailable"
@@ -255,7 +260,7 @@ def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, mono
             last_fresh = monotonic()
 
 
-def read_device(device, shutdown, publish):
+def read_device(device, shutdown, publish, **options):
     from fcntl import ioctl
 
     fd = os.open(device.node, os.O_RDWR | os.O_NONBLOCK)
@@ -265,7 +270,7 @@ def read_device(device, shutdown, publish):
         request = feature_ioctl(2)
         ioctl(fd, request, bytes((STREAM_STATUS, 1)))
         try:
-            collect_windows(fd, shutdown, publish, ioctl, firmware_release=device.firmware_release)
+            collect_windows(fd, shutdown, publish, ioctl, firmware_release=device.firmware_release, **options)
         finally:
             with suppress(OSError):
                 ioctl(fd, request, bytes((STREAM_STATUS, 0)))
@@ -273,12 +278,16 @@ def read_device(device, shutdown, publish):
         os.close(fd)
 
 
-def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=read_device):
+def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=read_device, sensor_settings=None):
     """Discover once a second, with an independent reader for each connected ZED."""
     output_dir.mkdir(parents=True, exist_ok=True)
     workers = {}
     sequences = {}
     states = {}
+    watcher = SensorSettingsWatcher(sensor_settings)
+
+    def publish_rate():
+        return value_or(watcher.settings["zed_imu"]["publish_hz"], ZED_IMU_DEFAULT_HZ)
 
     def state(source, value, detail):
         if states.get(source) != value:
@@ -299,7 +308,8 @@ def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=rea
             state(device.source, "streaming", f"{device.node}, USB port {device.port}")
 
         try:
-            reader(device, shutdown, publish)
+            options = {"publish_rate": publish_rate} if sensor_settings is not None else {}
+            reader(device, shutdown, publish, **options)
         except OSError as error:
             if not shutdown.is_set():
                 state(device.source, "unavailable", str(error))
@@ -307,7 +317,10 @@ def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=rea
     with ThreadPoolExecutor(thread_name_prefix="zed-imu") as pool:
         try:
             while not shutdown.is_set():
+                watcher.poll()
                 devices = discover()
+                if shutdown.is_set():
+                    break
                 for source, worker in list(workers.items()):
                     if worker.done():
                         worker.result()
@@ -325,6 +338,7 @@ def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=rea
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, default=Path.home() / "roboat-gcs" / "hardware")
+    parser.add_argument("--sensor-settings", type=Path, help="follow shared Ground Control sensor settings")
     args = parser.parse_args()
     if not hasattr(select, "poll"):
         parser.error("ZED HID acquisition requires Linux hidraw")
@@ -332,7 +346,8 @@ def main():
     shutdown = Event()
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, lambda *_: shutdown.set())
-    run(args.output_dir, shutdown, revision=os.environ.get("ROBOAT_RELEASE", "unknown"))
+    run(args.output_dir, shutdown, revision=os.environ.get("ROBOAT_RELEASE", "unknown"),
+        sensor_settings=args.sensor_settings)
 
 
 if __name__ == "__main__":

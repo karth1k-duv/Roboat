@@ -1,7 +1,10 @@
 .gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth { display: flex; }
 .gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth form { grid-template-columns: auto minmax(0, 280px); }
 .gcs-shell main:has(#gcs-settings:not([hidden])) #arm { display: none; }
-.gcs-settings-grid > [aria-labelledby="gcs-mounts-title"] { grid-column: 1 / -1; min-width: 0; }
+.gcs-settings-grid > :is([aria-labelledby="gcs-mounts-title"], [aria-labelledby="gcs-sensor-settings-title"]) {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
 
 .gcs-mount-meta { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0 0 12px; }
 .gcs-mount-meta div { min-width: 0; }
@@ -63,8 +66,16 @@
 .gcs-mount-status { color: var(--text); }
 .gcs-mount-status:not(:empty) { margin-top: 8px; }
 
+.gcs-sensor-settings-row { display: grid; gap: 8px; align-items: start; }
+.gcs-sensor-settings-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.gcs-sensor-settings-controls .gcs-mount-field { flex: 1 1 115px; min-width: 0; }
+.gcs-sensor-settings-controls select { width: 100%; min-width: 0; }
+.gcs-sensor-settings-applied { margin: 0; }
+.gcs-sensor-settings-applied dd { margin: 0; }
+
 @media (min-width: 760px) {
   .gcs-mount-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .gcs-sensor-settings-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
 
 @media (max-width: 759px) {

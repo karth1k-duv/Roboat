@@ -230,7 +230,7 @@ def start_sources(recorder, args, shutdown):
         from roboat.sensors.gps import iter_gps
 
         worker(acquire_adapter, "gps", "usb-gnss", iter_gps, args.gps_port,
-               baud=args.gps_baud, rate_hz=args.gps_rate_hz)
+               baud=args.gps_baud, rate_hz=args.gps_rate_hz, sensor_settings=args.sensor_settings)
     if args.oak_imu:
         from roboat.sensors.oak_imu import iter_oak_imu
 
@@ -262,6 +262,7 @@ def main():
     parser.add_argument("--zed", action="store_true", help="Enable optional ZED SDK IMU acquisition.")
     parser.add_argument("--zed-serial", type=int, help="Select a ZED camera by serial number and enable its IMU.")
     parser.add_argument("--oak-imu", type=Path, help="Read the IMU JSON published by oak_preview --imu-output.")
+    parser.add_argument("--sensor-settings", type=Path, help="follow shared Ground Control GPS rate settings")
     args = parser.parse_args()
     if args.simulate and (args.gps_port or args.zed or args.zed_serial is not None or args.oak_imu):
         parser.error("Simulation cannot be combined with hardware sources.")
