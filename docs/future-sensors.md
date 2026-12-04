@@ -15,6 +15,13 @@ None of these are wired today. The part numbers are suggestions. Check each one 
 
 What we can't measure: battery voltage, battery current or energy, the current each motor draws, motor and driver temperatures, prop RPM, water in the hull, whether the E-stop is pressed, and true heading when the boat is stopped.
 
+## Wiring fixes to do first
+
+These two items aren't sensors, but they protect the boat while the sensors go in.
+
+- **Separate 5 V supply for the servo.** The DS3218MG servo currently runs from the Uno's 5 V pin. It can draw 2–3 A when it starts or stalls, while the Uno's USB-fed 5 V supplies only about 0.5 A. A hard move can reset the Uno, which drops the serial link, stops all motors mid-run and jerks the servo. Fit a 5–6 V UBEC rated at 3 A or more, powered from the battery: UBEC + to the servo's red wire, UBEC − to Uno GND, and the servo signal stays on D9. Until then, a 470–1000 µF capacitor across the servo's power wires near the servo reduces the sag.
+- **10 kΩ pull-downs on the MD30C PWM inputs.** Fit one resistor from PWM to signal GND at each MD30C input. The left driver's PWM comes from Uno D5 and the right driver's from D6. While the Uno resets or is unplugged, its pins float. The pull-down holds the command low so the Minn Kotas can't twitch. After fitting, check with the Uno unplugged that each PWM input reads 0 V.
+
 ## 2. What to add, in priority order
 
 ### Priority 1: battery voltage, current and energy
