@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "name": "makerspace-2026-12-04",
+  "name": "makerspace-2026-12-04-front-rear",
   "frame": {
     "origin": "top_deck_center",
     "axes": "X_forward_Y_left_Z_up",
@@ -9,28 +9,28 @@
     "description": "Origin: top deck center. X forward, Y left (port), Z up. Positions are the housing reference point, not the optical center."
   },
   "sensors": {
-    "zed_left": {
+    "zed_front": {
       "position_m": [
-        0.8509,
-        0.2032,
-        0.0762
+        0.8636,
+        0.0,
+        0.1016
       ],
       "rpy_deg": [
         0,
         0,
-        13
+        0
       ]
     },
-    "zed_right": {
+    "zed_rear": {
       "position_m": [
-        0.8509,
-        -0.1778,
+        -1.0541,
+        0.0,
         0.0762
       ],
       "rpy_deg": [
         0,
         0,
-        -18.4
+        180
       ]
     },
     "oak": {
@@ -47,9 +47,9 @@
     },
     "gps": {
       "position_m": [
-        0.889,
-        0,
-        0.0762
+        0.6604,
+        0.0,
+        -0.254
       ],
       "rpy_deg": [
         0,

@@ -18,7 +18,7 @@ import threading
 
 DEFAULT_ACTIVE_PATH = Path.home() / "roboat-gcs" / "config" / "sensor-mounts.json"
 REPO_DEFAULT = Path(__file__).resolve().parents[2] / "config" / "sensor-mounts.json"
-KNOWN_SENSORS = frozenset({"zed_left", "zed_right", "oak", "gps"})
+KNOWN_SENSORS = frozenset({"zed_front", "zed_rear", "oak", "gps"})
 SENSOR_ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 

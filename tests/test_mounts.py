@@ -51,7 +51,7 @@ class TransformTest(unittest.TestCase):
 
     def test_inverse_transform_round_trip(self):
         angles = tuple(map(degrees_to_radians, (30, -25, 120)))
-        mount = Mount("zed_left", (0.8, -0.3, 0.1), angles)
+        mount = Mount("zed_front", (0.8, -0.3, 0.1), angles)
         point = (1.2, -3.4, 5.6)
         boat_point = transform_point(mount, point)
         self.assertPointAlmostEqual(transform_point(inverse_transform_matrix(mount), boat_point), point)
