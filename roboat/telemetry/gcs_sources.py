@@ -17,7 +17,7 @@ CAMERA_FIELDS = (
     "encode_failures", "dropped_frames", "throttled_frames", "stale", "network_address",
     "kind", "depth_units", "min_m", "median_m", "max_m", "center_depth_m",
     "valid_fraction", "width", "height", "rotate_180",
-    "capture_profile", "usb_speed_mbps", "fallback_reason",
+    "capture_profile", "usb_speed_mbps", "fallback_reason", "preview_limit_fps",
 )
 
 
@@ -55,12 +55,16 @@ def zed_imu_status(directory, *, clock=time.time):
             continue
         age = max(0, now - capture)
         status.update(capture_seconds=capture, age_seconds=age)
-        if age > IMU_STALE_SECONDS:
+        publish_hz = data.get("publish_hz")
+        known_rate = type(publish_hz) is int and 1 <= publish_hz <= 50
+        if age > max(IMU_STALE_SECONDS, 2 / publish_hz if known_rate else 0):
             status["state"] = "stale"
         else:
             status.update(state="available", valid=True, measured_rate_hz=rate,
                           acceleration_magnitude_mps2=magnitude, angular_velocity_dps=gyro,
                           imu_temperature_c=temperature)
+            if known_rate:
+                status["publish_hz"] = publish_hz
     return records
 
 

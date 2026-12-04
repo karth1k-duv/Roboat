@@ -13,6 +13,7 @@ SYSTEMD = DEPLOY / "systemd"
 INSTALLER = (DEPLOY / "install-gcs.sh").read_text(encoding="utf-8")
 JETSON_INSTALLER = (DEPLOY / "install-jetson.sh").read_text(encoding="utf-8")
 EASY_NAME_INSTALLER = (DEPLOY / "network/install-easy-name.sh").read_text(encoding="utf-8")
+SENSOR_SETTINGS = "/var/lib/roboat-gcs/sensor-settings.json"
 
 
 class DeployUnitsTest(unittest.TestCase):
@@ -60,12 +61,30 @@ class DeployUnitsTest(unittest.TestCase):
         self.assertNotIn("--zed-profile", pilot)
         self.assertNotIn("--camera-capture-fps", pilot)
 
+    def test_sensor_services_follow_the_pilot_state_path_with_read_only_access(self):
+        for unit, dropin in (
+            ("roboat-oak-preview.service", "50-rotate-180.conf"),
+            ("roboat-zed-imu.service", None),
+            ("roboat-propulsion-lab.service", "99-gcs-current.conf"),
+        ):
+            with self.subTest(unit=unit):
+                base = (SYSTEMD / unit).read_text(encoding="utf-8")
+                self.assertIn("User=aimmvip", base)
+                active = (SYSTEMD / f"{unit}.d" / dropin).read_text(encoding="utf-8") if dropin else base
+                self.assertIn(f"--sensor-settings {SENSOR_SETTINGS}", active)
+                self.assertIn("ReadOnlyPaths=-/var/lib/roboat-gcs", active)
+                self.assertIn("WorkingDirectory=/home/aimmvip/roboat-gcs/current", active)
+        oak = (SYSTEMD / "roboat-oak-preview.service.d" / "50-rotate-180.conf").read_text(encoding="utf-8")
+        self.assertIn("-m roboat.sensors.oak_preview", oak)
+        self.assertIn("systemctl restart roboat-oak-preview", INSTALLER)
+
     def test_zed_imu_publishes_from_current_and_restarts_on_release_switch(self):
         unit = (SYSTEMD / "roboat-zed-imu.service").read_text(encoding="utf-8").splitlines()
         root = "/home/aimmvip/roboat-gcs"
         for setting in (
             "User=aimmvip", f"WorkingDirectory={root}/current", "Restart=on-failure",
-            f"ExecStart=/usr/bin/python3 -B -m roboat.sensors.zed_hid_imu --output-dir {root}/hardware",
+            f"ExecStart=/usr/bin/python3 -B -m roboat.sensors.zed_hid_imu --output-dir {root}/hardware"
+            f" --sensor-settings {SENSOR_SETTINGS}",
             f"ConditionPathExists={root}/current/roboat/sensors/zed_hid_imu.py",
             "EnvironmentFile=-/etc/roboat/release.env", "NoNewPrivileges=yes", "PrivateTmp=yes",
             f"ReadWritePaths={root}/hardware", "WantedBy=multi-user.target",

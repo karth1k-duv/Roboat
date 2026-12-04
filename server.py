@@ -4,6 +4,7 @@ import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv4Network
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -22,9 +23,14 @@ from camera_preview import (
 )
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
-from roboat.core.gcs_gateway import GcsGateway, host_alias, lab_route, listener_host, same_origin_browser
+from roboat.core.gcs_gateway import GcsGateway, finite, host_alias, lab_route, listener_host, mapping, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
 from roboat.core.mounts import DEFAULT_ACTIVE_PATH, REPO_DEFAULT, MountConflict, MountStore
+from roboat.core.sensor_settings import (
+    SensorSettingsStore, SettingsConflict, decode as decode_sensor_settings, default_path as sensor_settings_path,
+    defaults as sensor_defaults,
+)
+from roboat.sensors.oak_imu import IMU_STALE_SECONDS
 from roboat.simulation.virtual_vessel import AutomationRunner
 from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS, zed_imu_status
@@ -33,6 +39,11 @@ from roboat.telemetry.gcs_sources import CAMERA_FIELDS, zed_imu_status
 WEB = Path(__file__).resolve().parent / "web"
 OAK_DEPTH_JPEG = "/api/camera/oak-depth.jpg"
 OAK_DEPTH_JSON = "/api/camera/oak-depth.json"
+SENSOR_SETTINGS_ROUTE = "/api/gcs/sensor-settings"
+SETTINGS_CAMERAS = {
+    "zed1": "/api/camera/1.jpg", "zed2": "/api/camera/2.jpg",
+    "oak_color": "/api/camera/oak.jpg", "oak_depth": OAK_DEPTH_JPEG,
+}
 DEPTH_METADATA_LIMIT = 64 * 1024
 CAMERA_STREAM_TIMEOUT = 5.0
 ZED_DEPTH_REASON = "ZED depth needs the ZED SDK (not installed)"
@@ -53,6 +64,7 @@ PAGES = {
     "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
     "/gcs-automation.js": ("gcs-automation.js", "text/javascript"),
     "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
+    "/gcs-sensor-settings.js": ("gcs-sensor-settings.js", "text/javascript"),
     "/fonts/InterVariable.woff2": ("fonts/InterVariable.woff2", "font/woff2"),
     "/fonts/JetBrainsMono-Regular.woff2": ("fonts/JetBrainsMono-Regular.woff2", "font/woff2"),
     "/fonts/JetBrainsMono-Medium.woff2": ("fonts/JetBrainsMono-Medium.woff2", "font/woff2"),
@@ -764,7 +776,6 @@ class PilotHandler(BaseHTTPRequestHandler):
                 return
             self.close_connection = True
             stop = self.server.camera_stream_stop
-            interval = 1 / preview.preview_fps
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -784,6 +795,7 @@ class PilotHandler(BaseHTTPRequestHandler):
                     preview.stream_sent(client)
                     sequence = frame.sequence
                     deadline = started + CAMERA_STREAM_TIMEOUT
+                    interval = 1 / preview.preview_fps
                     if stop.wait(max(0, min(deadline, started + interval) - time.monotonic())):
                         return
                     while not stop.is_set():
@@ -836,7 +848,7 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(200, result)
 
     def do_PUT(self):
-        if self.path != "/api/gcs/mounts":
+        if self.path not in ("/api/gcs/mounts", SENSOR_SETTINGS_ROUTE):
             self.reply(404, {"error": "Page not found."})
             return
         try:
@@ -854,6 +866,14 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(401, {"error": "Check the pilot password."})
             return
         if not self.gcs_browser_write():
+            return
+        if self.path == SENSOR_SETTINGS_ROUTE:
+            try:
+                config = decode_sensor_settings(data)
+            except ValueError as error:
+                self.reply(400, {"error": str(error)})
+            else:
+                self.gcs_sensor_settings(config)
             return
         try:
             config = json.loads(data)
@@ -948,6 +968,10 @@ class PilotHandler(BaseHTTPRequestHandler):
         return True
 
     def gcs_get(self):
+        if self.path == SENSOR_SETTINGS_ROUTE:
+            if self.gcs_host() is not None:
+                self.gcs_sensor_settings()
+            return
         if self.path == "/api/gcs/mounts":
             if self.gcs_host() is None:
                 return
@@ -996,6 +1020,20 @@ class PilotHandler(BaseHTTPRequestHandler):
                 self.reply(200, data, "image/png")
         else:
             self.gcs_lab("GET")
+
+    def gcs_sensor_settings(self, config=None):
+        store = self.server.sensor_settings
+        if store is None:
+            self.reply(503, {"error": "Sensor settings storage is unavailable."})
+            return
+        try:
+            result = store.load() if config is None else store.save(config, apply=self.server.configure_zeds)
+        except SettingsConflict as error:
+            self.reply(409, {"error": str(error)})
+        except (OSError, ValueError):
+            self.reply(500, {"error": "Could not load or save sensor settings."})
+        else:
+            self.reply(200, {**result, "applied": self.server.applied_sensor_settings()})
 
     def gcs_prefetch(self, *, write=False):
         if write:
@@ -1096,9 +1134,10 @@ def _capture_metadata(record):
         value = record.get(key)
         if isinstance(value, str) and len(value) <= 4096:
             fields[key] = value
-    fps = record.get("capture_fps")
-    if type(fps) in (int, float) and 0 <= fps <= 120:
-        fields["capture_fps"] = fps
+    for key in ("capture_fps", "preview_fps", "preview_limit_fps"):
+        fps = record.get(key)
+        if type(fps) in (int, float) and 0 <= fps <= 120:
+            fields[key] = fps
     return fields
 
 
@@ -1131,12 +1170,14 @@ class PilotServer(ThreadingHTTPServer):
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
                  oak_depth_path=None, oak_color_status_path=None, mounts=None, automation=None, host_aliases=(),
-                 zed_imu_dir=None):
+                 zed_imu_dir=None, sensor_settings=None, oak_imu_path=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
         self.oak_color_status_path = oak_color_status_path
         self.zed_imu_dir = zed_imu_dir
+        self.oak_imu_path = oak_imu_path
+        self.sensor_settings = sensor_settings
         self.camera_stream_stop = threading.Event()
         self.tls = tls
         self.host_aliases = tuple(host_aliases)
@@ -1172,6 +1213,54 @@ class PilotServer(ThreadingHTTPServer):
                     status.update(_capture_metadata(metadata))
             cameras.append(status)
         return cameras
+
+    def configure_zeds(self, settings):
+        for key in ("zed1", "zed2"):
+            preview = self.camera_previews.get(SETTINGS_CAMERAS[key])
+            if preview is not None:
+                preview.configure(settings[key])
+
+    def applied_sensor_settings(self):
+        applied = dict.fromkeys(sensor_defaults())
+        cameras = {camera["url"]: camera for camera in self.camera_status()}
+        for key, url in SETTINGS_CAMERAS.items():
+            camera = cameras.get(url, {})
+            if camera.get("valid") is True:
+                applied[key] = {field: camera[field] for field in (
+                    "capture_profile", "capture_fps", "preview_fps", "preview_limit_fps",
+                    "usb_speed_mbps", "fallback_reason",
+                ) if camera.get(field) is not None}
+
+        oak_status = _read_camera_metadata(self.oak_color_status_path, "updated_seconds") or {}
+        imu = _read_camera_metadata(self.oak_imu_path, "capture_seconds")
+        if imu is not None and time.time() - imu["capture_seconds"] <= IMU_STALE_SECONDS:
+            applied["oak_imu"] = {key: imu[key] for key in (
+                "requested_rate_hz", "measured_rate_hz", "fallback_reason",
+            ) if imu.get(key) is not None}
+        for key, field in (("oak_color", "fallback_reason"), ("oak_depth", "depth_fallback_reason"),
+                           ("oak_imu", "imu_fallback_reason")):
+            reason = oak_status.get(field)
+            if isinstance(reason, str):
+                applied[key] = {"fallback_reason": reason, **(applied[key] or {})}
+
+        zeds = [imu for imu in zed_imu_status(self.zed_imu_dir) if imu["valid"]]
+        if zeds:
+            applied["zed_imu"] = {"devices": [{key: imu[key] for key in (
+                "name", "publish_hz", "measured_rate_hz",
+            ) if key in imu} for imu in zeds]}
+
+        lab = mapping(self.gcs.overview().get("lab")) if self.gcs is not None else {}
+        gps = mapping(mapping(lab.get("latest")).get("gps"))
+        capture = gps.get("capture_seconds")
+        if not lab.get("simulated") and finite(capture) and 0 <= time.time() - capture <= 3:
+            data = mapping(gps.get("data"))
+            if data.get("status") in ("fix", "no_fix"):
+                live = {"rate_hz": data.get("configured_rate_hz"),
+                        "observed_rate_hz": data.get("observed_rate_hz", gps.get("rate_hz"))}
+                applied["gps"] = {key: value for key, value in live.items() if finite(value)}
+                if isinstance(data.get("rate_fallback_reason"), str):
+                    applied["gps"]["fallback_reason"] = data["rate_fallback_reason"]
+        return applied
 
     def shutdown(self):
         self.camera_stream_stop.set()
@@ -1251,6 +1340,8 @@ def main():
     parser.add_argument("--gcs-lab-port", type=int, default=8084, help="independent loopback experiment recorder port")
     parser.add_argument("--mounts", type=Path, default=os.environ.get("ROBOAT_MOUNTS", mounts_path),
                         help="active sensor mounting configuration JSON file (also ROBOAT_MOUNTS)")
+    parser.add_argument("--sensor-settings", type=Path, default=sensor_settings_path(),
+                        help="active camera and sampling settings JSON file")
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
     parser.add_argument("--tile-cache", type=Path, default=os.environ.get("ROBOAT_TILE_CACHE", tile_cache_path),
                         help="satellite tile cache directory (also ROBOAT_TILE_CACHE)")
@@ -1383,10 +1474,17 @@ def main():
         pilot_password=pilot_password, simulation_only=args.simulation_only,
     )
     done = threading.Event()
+    sensor_settings = SensorSettingsStore(args.sensor_settings)
+    try:
+        starting_settings = sensor_settings.load()["settings"]
+    except (OSError, ValueError) as error:
+        logging.getLogger(__name__).warning("Using default sensor settings (%s)", error)
+        starting_settings = sensor_defaults()
     camera_previews = {
         f"/api/camera/{index}.jpg": CameraPreview(
             cv2, device, done, name=f"ZED {index}", preview_fps=args.camera_preview_fps,
             capture_fps=args.camera_capture_fps, zed_profile=args.zed_profile,
+            settings=starting_settings.get(f"zed{index}"),
         )
         for index, device in enumerate(args.camera, start=1)
     }
@@ -1416,9 +1514,11 @@ def main():
     if zed_imu_dir is None and not args.simulation_only:
         zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
-               "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir}
+               "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir,
+               "sensor_settings": sensor_settings}
     if args.oak_preview is not None:
         options["oak_color_status_path"] = args.oak_preview.with_suffix(".json")
+        options["oak_imu_path"] = args.oak_preview.with_name("oak-imu.json")
     with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)

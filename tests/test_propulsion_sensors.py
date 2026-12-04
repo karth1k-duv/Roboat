@@ -9,6 +9,7 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
+from roboat.core.sensor_settings import SensorSettingsStore, SensorSettingsWatcher
 from roboat.sensors import gps, oak_imu, zed_imu
 
 
@@ -54,6 +55,38 @@ class GpsTest(unittest.TestCase):
                 samples.close()
         port.write.assert_called_once_with(gps.ubx_cfg_rate(5))
         self.assertEqual(port.read_until.call_count, 3)
+
+    def test_active_port_reapplies_file_setting_and_reports_receiver_fallback(self):
+        with TemporaryDirectory() as directory:
+            store = SensorSettingsStore(Path(directory) / "sensor-settings.json")
+            store.save(store.load())
+            now = 20
+            watcher = SensorSettingsWatcher(store.path, monotonic=lambda: now)
+            serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
+            port = serial.Serial.return_value.__enter__.return_value
+            port.write.side_effect = len
+            ack = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
+            nak = bytes.fromhex("b5 62 05 00 02 00 06 08 15 3a")
+            port.read_until.side_effect = [ack + sentence(NO_FIX), nak, ack + sentence(NO_FIX)]
+            with patch.dict(sys.modules, {"serial": serial}), patch.object(
+                gps, "SensorSettingsWatcher", return_value=watcher,
+            ):
+                samples = gps.iter_gps("test-gps", rate_hz=10, sensor_settings=store.path)
+                try:
+                    self.assertEqual(next(samples)[2]["configured_rate_hz"], 10)
+                    config = store.load()
+                    config["settings"]["gps"]["rate_hz"] = 5
+                    store.save(config)
+                    now += 1
+                    _, valid, data = next(samples)
+                    self.assertFalse(valid)
+                    self.assertEqual(data["configured_rate_hz"], 2)
+                    self.assertEqual(data["rate_fallback_reason"], "Receiver rejected 5 Hz")
+                finally:
+                    samples.close()
+            self.assertEqual([call.args[0] for call in port.write.call_args_list],
+                             [gps.ubx_cfg_rate(rate) for rate in (10, 5, 2)])
+            serial.Serial.assert_called_once()
 
     def test_valid_fix_uses_receiver_ground_speed_and_utc(self):
         capture, valid, data = gps.decode_rmc(sentence(FIX), GNSS_CAPTURE_TIME + 0.2)

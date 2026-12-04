@@ -37,6 +37,9 @@ class ServerMainTest(unittest.TestCase):
         self.components.MountStore.assert_called_once_with(mounts, server.REPO_DEFAULT)
         self.components.TileCache.assert_called_once_with(tiles, server.DEFAULT_URL)
 
+    def assert_sensor_path(self, path):
+        self.assertEqual(self.components.PilotServer.call_args.kwargs["sensor_settings"].path, path)
+
     @property
     def service_environment(self):
         return {"STATE_DIRECTORY": str(self.directory / "state"), "CACHE_DIRECTORY": str(self.directory / "cache")}
@@ -44,6 +47,7 @@ class ServerMainTest(unittest.TestCase):
     def test_uses_home_defaults_without_service_directories(self):
         self.run_main()
         self.assert_paths(server.DEFAULT_ACTIVE_PATH, self.directory / "home/roboat-gcs/tiles/sat")
+        self.assert_sensor_path(self.directory / "home/roboat-gcs/config/sensor-settings.json")
 
     def test_camera_rate_options_reach_the_preview_provider(self):
         cv2 = MagicMock()
@@ -64,6 +68,12 @@ class ServerMainTest(unittest.TestCase):
     def test_uses_systemd_state_and_cache_directories(self):
         self.run_main(self.service_environment)
         self.assert_paths(self.directory / "state/sensor-mounts.json", self.directory / "cache/tiles/sat")
+        self.assert_sensor_path(self.directory / "state/sensor-settings.json")
+
+    def test_explicit_sensor_settings_path_overrides_systemd_state_directory(self):
+        settings = self.directory / "custom-sensor-settings.json"
+        self.run_main(self.service_environment, "--sensor-settings", str(settings))
+        self.assert_sensor_path(settings)
 
     def test_explicit_environment_paths_override_systemd_directories(self):
         mounts, tiles = self.directory / "mounts.json", self.directory / "satellite"

@@ -4,7 +4,7 @@
 
 ## Run it
 
-On the Jetson, use the isolated DepthAI environment. The file has no package imports, so a standalone copy beside `oak_preview.py` works the same as the module form.
+On the Jetson, use the isolated DepthAI environment. The discovery helper has no package imports and can run as a standalone file.
 
 ```bash
 ~/roboat-gcs/hardware/oak-venv/bin/python ~/roboat-gcs/hardware/oak_discovery.py
@@ -13,7 +13,7 @@ On the Jetson, use the isolated DepthAI environment. The file has no package imp
 
 From a repository checkout: `python -m roboat.sensors.oak_discovery [--json] [--timeout SECONDS]`.
 
-The helper is installed beside the preview provider on the Jetson.
+The standalone helper is in the Jetson's hardware directory. The preview service runs its provider from the active release.
 
 | Exit | Meaning |
 | --- | --- |
@@ -27,7 +27,8 @@ Rows are deduplicated by address and device ID and sorted by address. Each disti
 After you match the device ID to the camera label, pass both values explicitly:
 
 ```bash
-~/roboat-gcs/hardware/oak-venv/bin/python ~/roboat-gcs/hardware/oak_preview.py \
+cd ~/roboat-gcs/current
+~/roboat-gcs/hardware/oak-venv/bin/python -m roboat.sensors.oak_preview \
   --ip <IP> --device-id <DEVICE ID> --output <shared-jpeg>
 ```
 

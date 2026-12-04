@@ -16,6 +16,7 @@
     <script src="/gcs-testing.js" type="module"></script>
     <script src="/gcs-sensors.js" type="module"></script>
     <script src="/gcs-mounts.js" type="module"></script>
+    <script src="/gcs-sensor-settings.js" type="module"></script>
     <script src="/gcs-automation.js" type="module"></script>
   </head>
   <body class="gcs-shell">
@@ -95,6 +96,10 @@
       <section id="gcs-automation" role="tabpanel" aria-labelledby="gcs-tab-automation" hidden></section>
       <section id="gcs-logs" role="tabpanel" aria-labelledby="gcs-tab-logs" hidden><div id="gcs-log-status" role="status">Waiting for recorder status.</div><div id="gcs-log-content"></div><div class="gcs-module" data-gcs-logs></div></section>
       <section id="gcs-settings" role="tabpanel" aria-labelledby="gcs-tab-settings" hidden><div class="gcs-page-heading"><h2>Settings</h2></div><div class="gcs-settings-grid"><section class="panel gcs-module" aria-labelledby="gcs-display-title"><h3 id="gcs-display-title">Display and station</h3><div id="gcs-settings-extra"></div></section><section class="panel gcs-module gcs-settings-panel gcs-pilot-only" aria-labelledby="gcs-bindings-title"><h3 id="gcs-bindings-title">Control bindings</h3><p>Keyboard and Xbox bindings are edited in the Pilot settings view.</p><button type="button" class="binding-control" id="gcs-open-bindings">Open Pilot control bindings</button></section>
+        <section class="panel gcs-module" aria-labelledby="gcs-sensor-settings-title">
+          <h3 id="gcs-sensor-settings-title">Cameras and sampling</h3>
+          <div id="gcs-sensor-settings"></div>
+        </section>
         <section class="panel gcs-module" aria-labelledby="gcs-mounts-title">
           <h3 id="gcs-mounts-title">Sensor positions</h3>
           <div id="gcs-mounts"></div>

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from roboat.core.sensor_settings import SensorSettingsStore, SensorSettingsWatcher
 from roboat.sensors import zed_hid_imu as zed
 
 
@@ -177,6 +178,76 @@ class ZedHidImuTest(unittest.TestCase):
         self.assertAlmostEqual(sum(w["sample_count"] for w in windows) / sum(w["window_seconds"] for w in windows),
                                400, delta=1)
         ioctl.assert_called_once_with(5, 0xC0024806, b"\x21\xf2")
+
+    def test_window_rate_changes_without_changing_hid_stream(self):
+        clock = SimpleNamespace(now=0.0, samples=0)
+        shutdown = Event()
+        poll = Mock()
+        ioctl = Mock()
+        windows = []
+
+        def reports(_timeout_ms):
+            clock.samples += 1
+            clock.now = clock.samples / 400
+            if clock.samples >= 240:
+                shutdown.set()
+            return [(5, 1)]
+
+        poll.poll.side_effect = reports
+        zed.collect_windows(
+            5, shutdown, windows.append, ioctl, monotonic=lambda: clock.now,
+            clock=lambda: 1000 + clock.now, poll_factory=lambda: poll,
+            publish_rate=lambda: 20 if clock.now < 0.2 else 5,
+            read=lambda fd, size: raw_report(clock.samples * 64),
+        )
+        self.assertEqual({sample["publish_hz"] for sample in windows}, {20, 5})
+        self.assertAlmostEqual(windows[-1]["window_seconds"], 0.2, delta=0.003)
+        self.assertAlmostEqual(windows[-1]["measured_rate_hz"], 400, delta=6)
+        ioctl.assert_not_called()
+
+    def test_service_updates_running_readers_after_file_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            store = SensorSettingsStore(root / "sensor-settings.json")
+            store.save(store.load())
+            now = 0
+            watcher = SensorSettingsWatcher(store.path, monotonic=lambda: now)
+            done = Event()
+            reader_ready, updated = Event(), Event()
+            rates = []
+            device = zed.Device("zed1", root / "hid", root, root, "1-2.1", "2.1", None)
+            discovers = 0
+            original_wait = done.wait
+
+            def discover():
+                nonlocal discovers
+                discovers += 1
+                if discovers == 2:
+                    updated.set()
+                    original_wait(2)
+                return {"zed1": device}
+
+            def reader(_device, _shutdown, _publish, *, publish_rate):
+                rates.append(publish_rate())
+                reader_ready.set()
+                updated.wait(2)
+                rates.append(publish_rate())
+                done.set()
+
+            def wait(_seconds):
+                nonlocal now
+                if now == 0:
+                    self.assertTrue(reader_ready.wait(2))
+                    config = store.load()
+                    config["settings"]["zed_imu"]["publish_hz"] = 5
+                    store.save(config)
+                    now = 1
+                return done.is_set()
+
+            with patch.object(zed, "SensorSettingsWatcher", return_value=watcher), patch.object(done, "wait", wait):
+                zed.run(root, done, revision="test", discover=discover, reader=reader,
+                        sensor_settings=store.path)
+            self.assertEqual(rates, [20, 5])
 
     def test_stalled_reader_checks_feature_status_and_fails_for_retry(self):
         poll = Mock()

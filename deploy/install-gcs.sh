@@ -4,7 +4,7 @@
 #   install-gcs.sh RELEASE.tgz COMMIT   install a `git archive` of COMMIT
 #   install-gcs.sh --rollback           switch back to the previous release
 #
-# Pilot, the recorder, and the ZED IMU publisher run from ~/roboat-gcs/current (a symlink into
+# Pilot, the recorder, OAK, and the ZED IMU publisher run from ~/roboat-gcs/current (a symlink into
 # ~/roboat-gcs/releases). The script refuses to restart anything while Pilot
 # or the actuator is armed or a recording is active, verifies the result over
 # HTTPS, and switches back automatically if the checks fail. It never arms,
@@ -61,11 +61,23 @@ sys.exit(0 if d.get("simulated") is True and not d.get("armed") and d.get("left"
 
 switch_to() {
     # Point current at a release directory and record its commit for the units.
-    local target=$1
+    local target=$1 sensor_unit
+    # Older releases need their own service arguments when rolling back.
+    for sensor_unit in roboat-propulsion-lab.service.d/99-gcs-current.conf \
+                       roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service; do
+        if [[ -f "$target/deploy/systemd/$sensor_unit" ]]; then
+            install_file "$target/deploy/systemd/$sensor_unit" "$units/$sensor_unit"
+        fi
+    done
+    if [[ ! -f "$target/roboat/core/sensor_settings.py" && -f "$target/roboat/sensors/oak_preview.py" ]]; then
+        # The earlier OAK unit launched a standalone copy beside the DepthAI venv.
+        install_file "$target/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py"
+    fi
     ln -sfn "$target" "$base/current"
     printf 'ROBOAT_RELEASE=%s\n' "$(basename "$target")" | sudo tee /etc/roboat/release.env >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl restart roboat-propulsion-lab roboat-live
+    sudo systemctl restart roboat-oak-preview
     if [[ -f "$units/roboat-zed-imu.service" ]]; then
         if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then
             sudo systemctl restart roboat-zed-imu
@@ -79,7 +91,7 @@ install_file() {
     # Copy a repository file into place only when it differs; report changes.
     local source=$1 target=$2
     if ! sudo cmp -s "$source" "$target" 2>/dev/null; then
-        if sudo test -f "$target"; then
+        if sudo test -f "$target" && ! sudo test -f "$backup${target}"; then
             sudo install -D -m 0644 "$target" "$backup${target}"
         fi
         sudo install -D -m 0644 "$source" "$target"
@@ -127,7 +139,7 @@ mkdir -p "$releases" "$hardware" "$backup"
 if [[ ! -d $release ]]; then
     staging=$(mktemp -d "$releases/.staging.XXXXXX")
     tar -xzmf "$archive" -C "$staging"
-    (cd "$staging" && python3 -B -c 'import server, roboat.propulsion.lab, roboat.sensors.zed_hid_imu')
+    (cd "$staging" && python3 -B -c 'import server, roboat.propulsion.lab, roboat.sensors.oak_preview, roboat.sensors.zed_hid_imu')
     mv "$staging" "$release"
 fi
 
@@ -151,13 +163,6 @@ done
 migrate_legacy
 sudo systemctl daemon-reload
 sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks >/dev/null 2>&1
-
-if ! cmp -s "$release/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py"; then
-    [[ -f $hardware/oak_preview.py ]] && cp -p "$hardware/oak_preview.py" "$backup/oak_preview.py"
-    install -m 0644 "$release/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py"
-    sudo systemctl restart roboat-oak-preview
-    say "updated the OAK preview script"
-fi
 
 [[ -n $current && -d $current && $current != "$release" ]] && ln -sfn "$current" "$base/previous"
 switch_to "$release"

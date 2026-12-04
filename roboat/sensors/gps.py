@@ -1,6 +1,7 @@
 """Read u-blox GNSS measurements from an explicitly selected NMEA serial port."""
 
 import argparse
+from collections import deque
 from datetime import datetime, timezone
 import json
 import math
@@ -9,6 +10,8 @@ import re
 import struct
 from threading import Event, Timer
 import time
+
+from roboat.core.sensor_settings import GPS_RATES, SensorSettingsWatcher, value_or
 
 
 READ_TIMEOUT_SECONDS = 0.25
@@ -21,6 +24,9 @@ _NON_GNSS_MODES = {"E", "M", "N", "S"}
 GPS_RATE_CHOICES = range(1, 11)
 _UBX_SYNC = b"\xb5\x62"
 _SERIAL_MARKER = re.compile(rb"\$|\xb5\x62")
+_RATE_ACK = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
+_RATE_NAK = bytes.fromhex("b5 62 05 00 02 00 06 08 15 3a")
+_RATE_ACK_SECONDS = 2.0
 
 
 def ubx_cfg_rate(rate_hz):
@@ -35,8 +41,8 @@ def ubx_cfg_rate(rate_hz):
     return _UBX_SYNC + body + bytes((ck_a, ck_b))
 
 
-def _nmea_sentences(pending, chunk):
-    """Extract NMEA sentences from chunks that may also contain UBX frames."""
+def _serial_messages(pending, chunk):
+    """Extract NMEA sentences and CFG-RATE replies from the same byte stream."""
     pending.extend(chunk)
     while pending:
         marker = _SERIAL_MARKER.search(pending)
@@ -51,7 +57,10 @@ def _nmea_sentences(pending, chunk):
             size = 8 + int.from_bytes(pending[4:6], "little")
             if len(pending) < size:
                 return
+            frame = bytes(pending[:size])
             del pending[:size]
+            if frame in (_RATE_ACK, _RATE_NAK):
+                yield frame
             continue
 
         end = pending.find(b"\n") + 1
@@ -251,7 +260,55 @@ def _is_actuator_serial(device):
     return False
 
 
-def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None):
+class _RateControl:
+    """One volatile command at a time on the recorder's existing GPS port."""
+
+    def __init__(self):
+        self.requested = self.pending = self.applied = self.reason = None
+        self.deadline = 0
+        self.candidates = ()
+        self.arrivals = deque(maxlen=16)
+
+    def update(self, port, desired, now):
+        if self.pending is not None:
+            if now < self.deadline:
+                return
+            self.reason = f"No receiver acknowledgement for {self.pending} Hz"
+            self.pending = self.applied = None
+            self.candidates = ()
+        if desired != self.requested:
+            self.requested = desired
+            self.reason = None
+            self.candidates = (desired, *(rate for rate in GPS_RATES if rate < desired))
+        if self.candidates:
+            self.pending, *self.candidates = self.candidates
+            command = ubx_cfg_rate(self.pending)
+            if port.write(command) != len(command):
+                raise OSError("Incomplete GPS rate command.")
+            self.deadline = now + _RATE_ACK_SECONDS
+            self.arrivals.clear()
+
+    def reply(self, message):
+        if self.pending is None:
+            return
+        if message == _RATE_ACK:
+            self.applied = self.pending
+            self.candidates = ()
+        else:
+            self.reason = self.reason or f"Receiver rejected {self.pending} Hz"
+        self.pending = None
+
+    def diagnostics(self, now):
+        self.arrivals.append(now)
+        elapsed = self.arrivals[-1] - self.arrivals[0]
+        return {
+            "configured_rate_hz": self.applied,
+            "observed_rate_hz": round((len(self.arrivals) - 1) / elapsed, 2) if elapsed >= 1 else None,
+            "rate_fallback_reason": self.reason,
+        }
+
+
+def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings=None):
     """Yield (capture_seconds, valid, data). Stop when shutdown is set."""
     done = Event() if shutdown is None else shutdown
     if done.is_set():
@@ -263,29 +320,36 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None):
         return
 
     options = {"exclusive": True} if os.name == "posix" else {}
-    rate_command = ubx_cfg_rate(rate_hz) if rate_hz is not None else None
-    if rate_command is not None:
+    if rate_hz is not None:
+        ubx_cfg_rate(rate_hz)
+    configure_rate = rate_hz is not None or sensor_settings is not None
+    if configure_rate:
         options["write_timeout"] = READ_TIMEOUT_SECONDS
+    watcher = SensorSettingsWatcher(sensor_settings)
     while not done.is_set():
         try:
             if _is_actuator_serial(device):
                 yield _unavailable("controller_serial_rejected", time.time())
                 return
             with serial.Serial(device, baudrate=baud, timeout=READ_TIMEOUT_SECONDS, **options) as port:
-                if rate_command is not None and not done.is_set():
-                    if port.write(rate_command) != len(rate_command):
-                        raise OSError("Incomplete GPS rate command.")
+                rate_control = _RateControl()
                 last_rmc = time.monotonic()
                 stale = False
                 pending = bytearray()
                 quality = {}
                 views = {}
                 while not done.is_set():
+                    if configure_rate:
+                        desired = value_or(watcher.poll()["gps"]["rate_hz"], rate_hz or GPS_RATES[0])
+                        rate_control.update(port, desired, time.monotonic())
                     chunk = port.read_until(size=MAX_NMEA_BYTES)
                     if done.is_set():
                         break
                     now = time.monotonic()
-                    for sentence in _nmea_sentences(pending, chunk):
+                    for sentence in _serial_messages(pending, chunk):
+                        if sentence.startswith(_UBX_SYNC):
+                            rate_control.reply(sentence)
+                            continue
                         fields = _nmea_fields(sentence)
                         message = fields[0][-3:] if fields else ""
                         if message in ("GGA", "GST"):
@@ -299,6 +363,8 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None):
                             if sample is not None:
                                 last_rmc, stale = now, False
                                 _enrich(sample, quality, views, now)
+                                if configure_rate:
+                                    sample[2].update(rate_control.diagnostics(now))
                                 yield sample
                     if not stale and now - last_rmc >= STALE_SECONDS:
                         stale = True
