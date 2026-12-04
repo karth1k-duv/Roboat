@@ -45,28 +45,22 @@ python server.py --simulate --pilot-password-file PATH
 
 ## Deploy to the Jetson
 
-The live Pilot runs from release directories under `~/roboat-gcs/releases/` that systemd drop-ins select. [HANDOFF_STATUS.md](HANDOFF_STATUS.md) lists the current ones and how to roll back. The script below installs the older `roboat-sim.service` flow; replacing it with one installer for the live services is task T2 in [MERGE_PLAN.md](MERGE_PLAN.md).
-
-Connect the Windows laptop to **Roboat-Pilot**. From the Roboat checkout in PowerShell, run the deployment script.
-
-```powershell
-.\deploy\jetson.cmd
-```
-
-Enter any SSH or sudo password in the terminal. At the installer’s **Pilot password** prompt, press Enter to keep the installed password. Set a password on the first install. The installer backs up the current application, restarts the service, checks the dashboard over HTTPS, and enables the service at boot.
-
-After deployment, run these checks on the Jetson. Expect `active` and `enabled`.
+Pilot and the recorder run the release that `~/roboat-gcs/current` points to on the Jetson. [`deploy/install-gcs.sh`](deploy/install-gcs.sh) installs a committed release: it refuses while anything is armed or recording, keeps the previous release, checks HTTPS, the password gate, Simulation and zero PWM, and switches back on failure. The agents (Claude or Codex) normally run it; from a laptop on the Roboat Wi-Fi it is:
 
 ```sh
-systemctl is-active roboat-sim.service
-systemctl is-enabled roboat-sim.service
+rev=$(git rev-parse HEAD)
+git archive --format=tar.gz -o roboat-$rev.tgz $rev
+scp roboat-$rev.tgz aimmvip@10.42.43.1:
+ssh -t aimmvip@10.42.43.1 "tar -xzf roboat-$rev.tgz deploy/install-gcs.sh -O > /tmp/install-gcs.sh && bash /tmp/install-gcs.sh ~/roboat-$rev.tgz $rev"
 ```
+
+Roll back with `ssh -t aimmvip@10.42.43.1 'bash ~/roboat-gcs/current/deploy/install-gcs.sh --rollback'`. Boat-specific device paths (Uno, ZEDs, GPS, OAK, Tailscale address) live in `/etc/roboat/hardware.env` on the Jetson. Ground Control is also served on the Jetson's Tailscale address, `https://100.107.197.0:8443/`, with the same pilot password; the browser will warn that the certificate doesn't name that address.
 
 If the hotspot is down after a reboot, run `sudo nmcli connection up id Roboat-Pilot` on the Jetson.
 
 ### Use an Xbox controller
 
-On Windows, trust the public certificate copied by the installer. Then open the HTTPS pilot dashboard in Edge or Chrome, select **Use Xbox controller**, and press a controller button so the browser detects it.
+On Windows, copy the public certificate with `scp aimmvip@10.42.43.1:/etc/roboat/tls/roboat-pilot-ca.crt $env:TEMP` and trust it. Then open the HTTPS pilot dashboard in Edge or Chrome, select **Use Xbox controller**, and press a controller button so the browser detects it.
 
 ```powershell
 certutil -user -addstore Root "$env:TEMP\roboat-pilot-ca.crt"
