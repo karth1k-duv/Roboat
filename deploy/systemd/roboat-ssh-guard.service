@@ -1,0 +1,13 @@
+[Unit]
+Description=Roboat: allow SSH only on the hotspot, Tailscale and loopback
+After=network-pre.target
+Before=network.target ssh.socket ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'for t in iptables ip6tables; do /usr/sbin/$t -w -N roboat-ssh 2>/dev/null || /usr/sbin/$t -w -F roboat-ssh; for i in lo end0 tailscale0; do /usr/sbin/$t -w -A roboat-ssh -i $i -j ACCEPT; done; /usr/sbin/$t -w -A roboat-ssh -j DROP; /usr/sbin/$t -w -C INPUT -p tcp --dport 22 -j roboat-ssh 2>/dev/null || /usr/sbin/$t -w -I INPUT 1 -p tcp --dport 22 -j roboat-ssh; done'
+ExecStop=/bin/sh -ec 'for t in iptables ip6tables; do while /usr/sbin/$t -w -C INPUT -p tcp --dport 22 -j roboat-ssh 2>/dev/null; do /usr/sbin/$t -w -D INPUT -p tcp --dport 22 -j roboat-ssh; done; /usr/sbin/$t -w -F roboat-ssh 2>/dev/null || true; /usr/sbin/$t -w -X roboat-ssh 2>/dev/null || true; done'
+
+[Install]
+WantedBy=multi-user.target
