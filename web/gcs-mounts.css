@@ -1,0 +1,69 @@
+.gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth { display: flex; }
+.gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth form { grid-template-columns: auto minmax(0, 280px); }
+.gcs-shell main:has(#gcs-settings:not([hidden])) #arm { display: none; }
+.gcs-settings-grid > [aria-labelledby="gcs-mounts-title"] { grid-column: 1 / -1; min-width: 0; }
+
+.gcs-mount-meta { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0 0 12px; }
+.gcs-mount-meta div { min-width: 0; }
+.gcs-mount-meta dt, .gcs-mount-field small { color: var(--muted); font-size: .8rem; }
+.gcs-mount-meta dd { margin: 0; overflow-wrap: anywhere; }
+
+.gcs-mount-form { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.gcs-mount-units { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gcs-mount-units select { min-height: 44px; }
+.gcs-mount-layout { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 12px; }
+.gcs-mount-sketch {
+  display: block;
+  width: 100%;
+  max-width: 460px;
+  margin-inline: auto;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.gcs-mount-sketch text { fill: var(--text); font-size: 13px; }
+.gcs-mount-hull { fill: var(--surface-raised); stroke: var(--border-strong); stroke-width: 2; }
+.gcs-mount-origin, .gcs-mount-leader { stroke: var(--muted); }
+.gcs-mount-dot { fill: var(--accent); }
+.gcs-mount-heading { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; }
+
+.gcs-mount-editor { display: grid; gap: 10px; min-width: 0; }
+.gcs-mount-editor fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 6px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.gcs-mount-editor legend { max-width: 100%; padding: 0 4px; font-weight: 650; overflow-wrap: anywhere; }
+.gcs-mount-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.gcs-mount-field label { display: grid; gap: 3px; }
+.gcs-mount-field input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 7px;
+  background: var(--surface-inset);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  font: inherit;
+  font-size: 1rem;
+  appearance: textfield;
+}
+.gcs-mount-field input::-webkit-inner-spin-button { appearance: none; }
+.gcs-mount-field input[aria-invalid="true"] { border-color: var(--alert); }
+.gcs-mount-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.gcs-mount-actions button { min-height: 44px; margin: 0; }
+.gcs-mount-actions button[type="submit"] { background: var(--accent); color: var(--on-accent); }
+.gcs-mount-actions button:disabled { background: var(--surface-inset); color: var(--muted); }
+.gcs-mount-status { color: var(--text); font-size: .86rem; }
+.gcs-mount-status:not(:empty) { margin-top: 8px; }
+
+@media (min-width: 760px) {
+  .gcs-mount-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}
+
+@media (max-width: 759px) {
+  .gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth form { grid-template-columns: minmax(0, 1fr); }
+}
