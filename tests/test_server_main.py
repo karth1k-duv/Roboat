@@ -47,9 +47,11 @@ class ServerMainTest(unittest.TestCase):
 
     def test_camera_rate_options_reach_the_preview_provider(self):
         cv2 = MagicMock()
-        for flags, capture, preview in (((), 30, 30),
-                                        (("--camera-capture-fps", "45", "--camera-preview-fps", "12"), 45, 12),
-                                        (("--camera-preview-fps", "60"), 30, 30)):
+        for flags, capture, preview, profile in (
+            ((), None, 30, "auto"),
+            (("--camera-capture-fps", "45", "--camera-preview-fps", "12", "--zed-profile", "vga"), 45, 12, "vga"),
+            (("--camera-preview-fps", "60"), None, 30, "auto"),
+        ):
             with (self.subTest(flags=flags), patch.dict(sys.modules, {"cv2": cv2}),
                   patch.object(server, "CameraPreview") as camera):
                 self.run_main(None, "--camera", "fake-camera", *flags, simulation_only=False)
@@ -57,6 +59,7 @@ class ServerMainTest(unittest.TestCase):
                 self.assertIs(camera.call_args.args[0], cv2)
                 self.assertEqual(camera.call_args.kwargs["capture_fps"], capture)
                 self.assertEqual(camera.call_args.kwargs["preview_fps"], preview)
+                self.assertEqual(camera.call_args.kwargs["zed_profile"], profile)
 
     def test_uses_systemd_state_and_cache_directories(self):
         self.run_main(self.service_environment)

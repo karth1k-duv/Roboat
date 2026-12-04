@@ -50,9 +50,15 @@ class DeployUnitsTest(unittest.TestCase):
     def test_camera_and_gps_drop_ins_request_fast_sensor_rates(self):
         oak = (SYSTEMD / "roboat-oak-preview.service.d" / "50-rotate-180.conf").read_text(encoding="utf-8")
         recorder = (SYSTEMD / "roboat-propulsion-lab.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
-        for flag, rate in (("--fps", "30"), ("--depth-fps", "15"), ("--imu-rate", "200")):
-            self.assertIn(f"{flag} {rate}", oak)
-        self.assertIn("--gps-rate-hz 5", recorder)
+        pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
+        for flag, value in (("--color-size", "1280x800"), ("--fps", "60"), ("--preview-fps", "30"),
+                            ("--depth-fps", "60"), ("--imu-rate", "max")):
+            self.assertIn(f"{flag} {value} ", oak.replace("\n", " "))
+        self.assertIn("--rotate-180", oak)
+        self.assertIn("--gps-rate-hz 10", recorder)
+        self.assertIn("--camera ${ROBOAT_ZED1} --camera ${ROBOAT_ZED2}", pilot)
+        self.assertNotIn("--zed-profile", pilot)
+        self.assertNotIn("--camera-capture-fps", pilot)
 
     def test_zed_imu_publishes_from_current_and_restarts_on_release_switch(self):
         unit = (SYSTEMD / "roboat-zed-imu.service").read_text(encoding="utf-8").splitlines()

@@ -17,6 +17,7 @@ CAMERA_FIELDS = (
     "encode_failures", "dropped_frames", "throttled_frames", "stale", "network_address",
     "kind", "depth_units", "min_m", "median_m", "max_m", "center_depth_m",
     "valid_fraction", "width", "height", "rotate_180",
+    "capture_profile", "usb_speed_mbps", "fallback_reason",
 )
 
 

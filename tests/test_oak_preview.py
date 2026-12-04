@@ -2,6 +2,7 @@
 
 import json
 import math
+from datetime import timedelta
 from pathlib import Path
 from statistics import median
 import sys
@@ -53,15 +54,19 @@ class FakeQueue:
             raise item
         return item
 
+    def tryGetAll(self):
+        item = self.tryGet()
+        return [] if item is None else [item]
+
 
 class FakeFrame:
-    def __init__(self, image="image"):
-        self.image = image
+    def __init__(self, data=JPEG):
+        self.data = data
 
-    def getCvFrame(self):
-        if isinstance(self.image, Exception):
-            raise self.image
-        return self.image
+    def getData(self):
+        if isinstance(self.data, Exception):
+            raise self.data
+        return self.data
 
 
 class FakeEncoded:
@@ -74,10 +79,14 @@ class FakeEncoded:
 
 class FakeCv:
     IMWRITE_JPEG_QUALITY = 1
+    IMREAD_COLOR = 1
     ROTATE_180 = 180
 
     def rotate(self, image, code):
         return ("rotated", code, image)
+
+    def imdecode(self, _payload, _mode):
+        return "image"
 
     def __init__(self, payload=JPEG):
         self.payload = payload
@@ -93,7 +102,8 @@ class FakeDai:
 
     def __init__(self, queue_factory, device_name=CAMERA_IP, device_id="ID-A",
                  open_error=None, running=True, imu_script=(), imu_error=None, start_errors=(),
-                 depth_script=(), depth_errors=()):
+                 depth_script=(), depth_errors=(), calibrated=False, rejected_imu_rates=(),
+                 orientation_error=False, reject_calibrated=False):
         self.calls = []
         self.queue_factory = queue_factory
         self.queue = None
@@ -141,9 +151,24 @@ class FakeDai:
                 fake.calls.append(("build", socket))
                 return self
 
+            def setImageOrientation(self, orientation):
+                if orientation_error:
+                    raise RuntimeError("orientation unsupported")
+                fake.calls.append(("orientation", orientation))
+
             def requestOutput(self, size, type, fps):
                 fake.calls.append(("requestOutput", size, type, fps))
                 return Output()
+
+        class Encoder:
+            input = "encoder_input"
+            bitstream = Output()
+
+            def setDefaultProfilePreset(self, fps, profile):
+                fake.calls.append(("preset", fps, profile))
+
+            def setQuality(self, quality):
+                fake.calls.append(("quality", quality))
 
         class ImuQueue:
             def __init__(self):
@@ -165,6 +190,10 @@ class FakeDai:
 
             def enableIMUSensor(self, sensors, rate):
                 fake.calls.append(("enableIMUSensor", sensors, rate))
+                if rate in rejected_imu_rates:
+                    raise RuntimeError(f"{rate} Hz rejected")
+                if reject_calibrated and sensors.startswith("calibrated"):
+                    raise RuntimeError("calibrated report unavailable")
 
             def setBatchReportThreshold(self, threshold):
                 fake.calls.append(("setBatchReportThreshold", threshold))
@@ -176,11 +205,11 @@ class FakeDai:
             def __init__(self):
                 self.script = iter(depth_script)
 
-            def tryGet(self):
+            def tryGetAll(self):
                 item = next(self.script, None)
                 if isinstance(item, Exception):
                     raise item
-                return item
+                return [] if item is None else [item]
 
         class StereoNode:
             left = "left"
@@ -208,6 +237,8 @@ class FakeDai:
                     if error is not None:
                         raise error
                     return StereoNode()
+                if node == "Encoder":
+                    return Encoder()
                 return CameraNode()
 
             def start(self):
@@ -226,21 +257,28 @@ class FakeDai:
         self.DeviceInfo = DeviceInfo
         self.Device = Device
         self.Pipeline = Pipeline
-        self.node = SimpleNamespace(Camera="CameraNode", IMU="ImuNode", StereoDepth="StereoNode")
+        self.node = SimpleNamespace(Camera="CameraNode", IMU="ImuNode", StereoDepth="StereoNode", VideoEncoder="Encoder")
         self.IMUSensor = SimpleNamespace(ACCELEROMETER_RAW="accelerometer", GYROSCOPE_RAW="gyroscope")
+        if calibrated:
+            self.IMUSensor.ACCELEROMETER = "calibrated accelerometer"
+            self.IMUSensor.GYROSCOPE_CALIBRATED = "calibrated gyroscope"
         self.CameraBoardSocket = SimpleNamespace(CAM_A="CAM_A", CAM_B="CAM_B", CAM_C="CAM_C")
-        self.ImgFrame = SimpleNamespace(Type=SimpleNamespace(BGR888p="BGR888p", GRAY8="GRAY8"))
+        self.CameraImageOrientation = SimpleNamespace(ROTATE_180_DEG="rotate 180")
+        self.ImgFrame = SimpleNamespace(Type=SimpleNamespace(NV12="NV12", GRAY8="GRAY8"))
+        self.VideoEncoderProperties = SimpleNamespace(Profile=SimpleNamespace(MJPEG="MJPEG"))
 
 
 def make_publisher(directory, script, fps=5.0, cv=None, *, step=0.05, rotate_180=False,
-                   imu_output=None, imu_rate=100, depth_output_dir=None, depth_fps=5, **dai_options):
+                   imu_output=None, imu_rate=100, depth_output_dir=None, depth_fps=5, preview_fps=None,
+                   size=(640, 400), **dai_options):
     clock = FakeClock()
     shutdown = Event()
     dai = FakeDai(lambda: FakeQueue(script, clock, shutdown, step), **dai_options)
-    publisher = OakJpegPublisher(CAMERA_IP, Path(directory) / "oak-preview.jpg", fps=fps,
+    publisher = OakJpegPublisher(CAMERA_IP, Path(directory) / "oak-preview.jpg", fps=fps, size=size,
                                  dai=dai, cv=cv or FakeCv(), monotonic=clock, rotate_180=rotate_180,
                                  imu_output=imu_output, imu_rate=imu_rate, wall_clock=lambda: 1234.5,
-                                 depth_output_dir=depth_output_dir, depth_fps=depth_fps)
+                                 depth_output_dir=depth_output_dir, depth_fps=depth_fps,
+                                 preview_fps=fps if preview_fps is None else preview_fps)
     return publisher, dai, shutdown, clock
 
 
@@ -256,7 +294,8 @@ class AddressTest(unittest.TestCase):
     def test_rejects_out_of_range_settings(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "oak.jpg"
-            for options in ({"fps": 0}, {"fps": 31}, {"size": (4000, 3000)}, {"quality": 0}):
+            for options in ({"fps": 0}, {"fps": 61}, {"size": (4000, 3000)}, {"size": (300, 400)},
+                            {"size": (640, 401)}, {"quality": 0}, {"preview_fps": 0}):
                 with self.subTest(options=options), self.assertRaises(ValueError):
                     OakJpegPublisher(CAMERA_IP, path, dai=object(), cv=object(), **options)
 
@@ -299,8 +338,9 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(dai.calls, [
                 ("DeviceInfo", CAMERA_IP), ("Device", CAMERA_IP), ("Pipeline", "Device"),
                 ("create", "CameraNode"), ("build", "CAM_A"),
-                ("requestOutput", (640, 400), "BGR888p", 5.0),
-                ("createOutputQueue", 1, False), ("start",),
+                ("requestOutput", (640, 400), "NV12", 5.0),
+                ("create", "Encoder"), ("preset", 5.0, "MJPEG"), ("quality", 70),
+                ("link", "encoder_input"), ("createOutputQueue", 16, False), ("start",),
             ])
             self.assertEqual((Path(directory) / "oak-preview.jpg").read_bytes(), JPEG)
             self.assertEqual(publisher.status["published"], 1)
@@ -309,13 +349,25 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(publisher.status["imu_state"], "off")
             self.assertTrue(dai.stopped and dai.closed)
 
-    def test_rotate_180_turns_each_frame_before_encoding(self):
-        for rotate, expected in ((False, "image"), (True, ("rotated", 180, "image"))):
-            with self.subTest(rotate=rotate), tempfile.TemporaryDirectory() as directory:
-                cv = FakeCv()
-                publisher, _, shutdown, _ = make_publisher(directory, [FakeFrame()], cv=cv, rotate_180=rotate)
-                publisher.run_once(shutdown)
-                self.assertEqual(cv.calls[0][1], expected)
+    def test_rotate_180_uses_camera_orientation_with_no_host_encoding(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cv = FakeCv()
+            publisher, dai, shutdown, _ = make_publisher(directory, [FakeFrame()], cv=cv, rotate_180=True)
+            self.assertTrue(publisher.run_once(shutdown))
+            self.assertIn(("orientation", "rotate 180"), dai.calls)
+            self.assertEqual(cv.calls, [])
+            self.assertEqual(publisher.output_path.read_bytes(), JPEG)
+
+    def test_host_rotation_only_decodes_published_previews(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cv = FakeCv()
+            publisher, _, shutdown, _ = make_publisher(
+                directory, [FakeFrame()] * 6, fps=60, step=1 / 60, cv=cv, rotate_180=True, orientation_error=True,
+            )
+            numpy = SimpleNamespace(frombuffer=lambda payload, dtype: payload, uint8="uint8")
+            with patch.dict(sys.modules, {"numpy": numpy}):
+                self.assertTrue(publisher.run_once(shutdown))
+            self.assertEqual([call[1] for call in cv.calls], [("rotated", 180, "image")] * 3)
 
     def test_caps_publish_rate_with_nonblocking_polls(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -327,12 +379,66 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(publisher.status["throttled"], 16)
             self.assertGreater(dai.queue.polls, 40)
 
-    def test_preview_keeps_frames_that_arrive_slightly_early(self):
+    def test_sixty_fps_capture_is_counted_with_preview_capped_at_thirty(self):
         with tempfile.TemporaryDirectory() as directory:
             publisher, _, shutdown, _ = make_publisher(
-                directory, [FakeFrame() for _ in range(5)], step=0.195)
+                directory, [FakeFrame() for _ in range(120)], fps=60, preview_fps=120, step=1 / 60,
+                size=(1280, 800),
+            )
             self.assertTrue(publisher.run_once(shutdown))
-            self.assertEqual(publisher.status["published"], 5)
+            self.assertEqual(publisher.status["published"], 60)
+            self.assertEqual(publisher.status["throttled"], 60)
+            status = json.loads(publisher.color_status_path.read_bytes())
+            self.assertEqual(status["capture_profile"], "1280x800@60 MJPEG")
+            self.assertAlmostEqual(status["capture_fps"], 60, delta=0.5)
+
+    def test_color_start_fallback_reduces_fps_then_resolution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            publisher, dai, shutdown, _ = make_publisher(
+                directory, [FakeFrame()], fps=60, size=(1280, 800),
+                start_errors=[RuntimeError("60 fps failed"), RuntimeError("800p failed")],
+            )
+            self.assertTrue(publisher.run_once(shutdown))
+            self.assertEqual([call for call in dai.calls if call[0] == "requestOutput"], [
+                ("requestOutput", (1280, 800), "NV12", 60),
+                ("requestOutput", (1280, 800), "NV12", 30),
+                ("requestOutput", (640, 400), "NV12", 30),
+            ])
+            status = json.loads(publisher.color_status_path.read_bytes())
+            self.assertEqual(status["capture_profile"], "640x400@30 MJPEG")
+            self.assertIn("60 fps failed", status["fallback_reason"])
+            self.assertIn("800p failed", status["fallback_reason"])
+            self.assertEqual(dai.close_count, 3)
+
+    def test_depth_retries_slow_profiles_and_preserves_color(self):
+        with tempfile.TemporaryDirectory() as directory:
+            publisher, dai, shutdown, _ = make_publisher(
+                directory, [FakeFrame()] * 60, fps=60, step=1 / 15, size=(1280, 800),
+                depth_output_dir=Path(directory) / "depth", depth_fps=60,
+                depth_script=[FakeFrame()] * 60,
+            )
+            with patch.object(publisher, "_write_depth"):
+                self.assertTrue(publisher.run_once(shutdown))
+            rates = [call[-1] for call in dai.calls if call[0] == "requestOutput" and call[2] == "GRAY8"]
+            self.assertEqual(rates, [60, 60, 30, 30, 15, 15])
+            self.assertEqual(publisher.status["capture_profile"], "1280x800@60 MJPEG")
+            self.assertEqual(publisher.status["depth_profile"], "640x400@15")
+            self.assertAlmostEqual(publisher.status["depth_capture_fps"], 15, delta=1)
+            self.assertIn("received 15 fps", publisher.status["depth_fallback_reason"])
+
+    def test_start_retries_preferred_color_when_lowering_depth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            publisher, dai, shutdown, _ = make_publisher(
+                directory, [FakeFrame()], fps=60, size=(1280, 800),
+                depth_output_dir=Path(directory) / "depth", depth_fps=60,
+                start_errors=[RuntimeError("combined pipeline failed")] * 3,
+            )
+            self.assertTrue(publisher.run_once(shutdown))
+            self.assertEqual(dai.close_count, 4)
+            self.assertEqual(publisher.status["capture_profile"], "1280x800@60 MJPEG")
+            self.assertIsNone(publisher.status["color_fallback_reason"])
+            self.assertEqual(publisher.status["depth_profile"], "640x400@30")
+            self.assertIn("combined pipeline failed", publisher.status["depth_fallback_reason"])
 
     def test_bad_frames_count_failures_and_keep_last_good_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -345,7 +451,7 @@ class PublisherTest(unittest.TestCase):
             self.assertEqual(path.read_bytes(), JPEG)
 
             publisher, _, shutdown, _ = make_publisher(
-                directory, [FakeFrame()], cv=FakeCv(b"not jpeg"))
+                directory, [FakeFrame(b"not jpeg")], cv=FakeCv(b"not jpeg"))
             publisher.run_once(shutdown)
             self.assertEqual(publisher.status["encode_failures"], 1)
             self.assertIn("invalid JPEG", publisher.status["last_error"])
@@ -371,7 +477,7 @@ class PublisherTest(unittest.TestCase):
             publisher.run_once = counted
             publisher.run(Event(), retry_seconds=0)
             self.assertEqual(len(attempts), 3)
-            self.assertEqual(publisher.status["open_failures"], 4)
+            self.assertEqual(publisher.status["open_failures"], 3)
 
     def test_wrong_device_is_refused_and_not_retried(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -432,28 +538,35 @@ class ImuPublisherTest(unittest.TestCase):
             )
             self.assertTrue(publisher.run_once(shutdown))
             self.assertEqual(dai.calls[-6:], [
-                ("create", "ImuNode"), ("enableIMUSensor", ["accelerometer", "gyroscope"], 200),
-                ("setBatchReportThreshold", 1), ("setMaxBatchReports", 10), ("imu_queue", 50, False), ("start",),
+                ("enableIMUSensor", "accelerometer", 200), ("enableIMUSensor", "gyroscope", 200),
+                ("setBatchReportThreshold", 5), ("setMaxBatchReports", 20), ("imu_queue", 50, False), ("start",),
             ])
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(data, {
                 "schema_version": 1, "source": "OAK-D Pro W IMU", "device_id": "ID-A", "camera_ip": CAMERA_IP,
                 "capture_seconds": 1234.5, "time_source": "host_receive", "window_seconds": 0.125,
                 "sample_count": {"accelerometer": 2, "gyroscope": 2}, "rate_hz": 200,
+                "requested_rate_hz": {"accelerometer": 200, "gyroscope": 200},
+                "measured_rate_hz": {"accelerometer": 16, "gyroscope": 16},
+                "report_types": {"accelerometer": "ACCELEROMETER_RAW", "gyroscope": "GYROSCOPE_RAW"},
+                "fallback_reason": None,
                 "acceleration_mps2": [0, 0, -10], "angular_velocity_dps": [90, 0, -135],
+                "acceleration_magnitude_mps2": 10,
                 "frame": "oak_imu_sensor", "mount_rotation_deg": 180,
-                "axes_note": "Vectors are in the IMU chip frame and are not rotated into the boat body frame.",
+                "axes_note": "Apply the IMU mount transform to express these vectors in the boat body frame.",
+                "axes_note": "Apply the IMU mount transform to express these vectors in the boat body frame.",
                 "acceleration_includes_gravity": True, "yaw_rate_dps": 135, "yaw_reference": "gravity_aligned_up",
             })
-            self.assertEqual({p.name for p in Path(directory).iterdir()}, {"oak-imu.json", "oak-preview.jpg"})
+            self.assertEqual({p.name for p in Path(directory).iterdir()},
+                             {"oak-imu.json", "oak-preview.jpg", "oak-preview.json"})
             self.assertEqual(publisher.status["imu_state"], "streaming")
             self.assertEqual(publisher.status["imu_published"], 1)
             self.assertEqual(publisher.status["published"], 2)
 
     def test_imu_creation_and_queue_errors_leave_preview_running(self):
-        for failure, options in (
-            ("creation failed", {"imu_error": RuntimeError("creation failed")}),
-            ("queue failed", {"imu_script": [RuntimeError("queue failed")]}),
+        for failure, state, field, options in (
+            ("creation failed", "disabled", "imu_fallback_reason", {"imu_error": RuntimeError("creation failed")}),
+            ("queue failed", "failed", "imu_last_error", {"imu_script": [RuntimeError("queue failed")]}),
         ):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "oak-imu.json"
@@ -462,11 +575,11 @@ class ImuPublisherTest(unittest.TestCase):
                 )
                 self.assertTrue(publisher.run_once(shutdown))
                 self.assertEqual(publisher.status["published"], 2)
-                self.assertEqual(publisher.status["imu_state"], "failed")
-                self.assertEqual(publisher.status["imu_last_error"], failure)
+                self.assertEqual(publisher.status["imu_state"], state)
+                self.assertIn(failure, publisher.status[field])
                 self.assertFalse(path.exists())
 
-    def test_start_failure_reopens_without_imu_and_keeps_it_disabled(self):
+    def test_start_failure_reopens_without_imu_and_retries_it_on_reconnect(self):
         with tempfile.TemporaryDirectory() as directory:
             publisher, dai, shutdown, _ = make_publisher(
                 directory, [FakeFrame()], imu_output=Path(directory) / "oak-imu.json",
@@ -477,11 +590,11 @@ class ImuPublisherTest(unittest.TestCase):
             self.assertEqual(dai.stop_count, 2)
             self.assertEqual(dai.close_count, 2)
             self.assertEqual(publisher.status["imu_state"], "disabled")
-            self.assertEqual(publisher.status["imu_last_error"], "IMU start failed")
+            self.assertIn("IMU start failed", publisher.status["imu_fallback_reason"])
             self.assertEqual(publisher.status["open_failures"], 0)
             shutdown.clear()
             self.assertTrue(publisher.run_once(shutdown))
-            self.assertEqual(dai.calls.count(("create", "ImuNode")), 1)
+            self.assertEqual(dai.calls.count(("create", "ImuNode")), 2)
             self.assertEqual(publisher.status["published"], 2)
 
     def test_failed_fallback_allows_imu_on_next_open(self):
@@ -509,6 +622,73 @@ class ImuPublisherTest(unittest.TestCase):
             self.assertFalse(path.exists())
             self.assertEqual(publisher.status["imu_published"], 0)
             self.assertEqual(publisher.status["published"], 2)
+
+    def test_imu_max_rate_negotiation_and_calibrated_gravity(self):
+        for rejected, expected in (((), (500, 400)), ((500,), (250, 200)), ((500, 250), (200, 200))):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "oak-imu.json"
+                samples = [imu_message(((0, 0, 9.81), (0, 0, math.pi)))]
+                publisher, dai, shutdown, _ = make_publisher(
+                    directory, [FakeFrame()], step=0.1, imu_output=path, imu_rate="max",
+                    calibrated=True, rejected_imu_rates=rejected, imu_script=[samples],
+                )
+                self.assertTrue(publisher.run_once(shutdown))
+                requests = [call[1:] for call in dai.calls if call[0] == "enableIMUSensor"]
+                self.assertEqual(requests, [
+                    *(("calibrated accelerometer", rate) for rate in rejected),
+                    ("calibrated accelerometer", expected[0]), ("calibrated gyroscope", expected[1]),
+                ])
+                data = json.loads(path.read_bytes())
+                self.assertEqual(data["requested_rate_hz"], dict(zip(("accelerometer", "gyroscope"), expected)))
+                self.assertEqual(data["measured_rate_hz"], {"accelerometer": 10, "gyroscope": 10})
+                self.assertAlmostEqual(data["acceleration_magnitude_mps2"], 9.81)
+                self.assertEqual(data["angular_velocity_dps"], [0, 0, 180])
+                self.assertEqual(data["frame"], "oak_imu_rdf")
+
+    def test_imu_measured_rate_falls_back_when_firmware_accepts_but_delivers_less(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oak-imu.json"
+            message = imu_message(*[((0, 0, 9.81), (0, 0, 0))] * 25)
+            publisher, dai, shutdown, _ = make_publisher(
+                directory, [FakeFrame()] * 45, step=0.1, imu_output=path, imu_rate="max",
+                calibrated=True, imu_script=[[message]] * 50,
+            )
+            self.assertTrue(publisher.run_once(shutdown))
+            self.assertEqual(dai.close_count, 2)
+            self.assertEqual(publisher.status["imu_profile"][0], (250, 200))
+            self.assertIn("received accel/gyro", publisher.status["imu_fallback_reason"])
+
+    def test_raw_fallback_retains_measured_acceleration_without_rescaling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "oak-imu.json"
+            publisher, _, shutdown, _ = make_publisher(
+                directory, [FakeFrame()], step=0.1, imu_output=path, imu_rate=200,
+                calibrated=True, reject_calibrated=True,
+                imu_script=[[imu_message(((0, 0, 7.97), (0, 0, -math.pi / 2)))]],
+            )
+            self.assertTrue(publisher.run_once(shutdown))
+            data = json.loads(path.read_bytes())
+            self.assertEqual(data["frame"], "oak_imu_sensor")
+            self.assertEqual(data["acceleration_magnitude_mps2"], 7.97)
+            self.assertEqual(data["angular_velocity_dps"], [0, 0, -90])
+            self.assertIn("calibrated report unavailable", data["fallback_reason"])
+
+    def test_imu_counts_distinct_nonempty_reports_across_windows(self):
+        def report(time_ms, z):
+            return SimpleNamespace(x=0, y=0, z=z, getTimestampDevice=lambda: timedelta(milliseconds=time_ms))
+
+        accel = report(10, 9.81)
+        packets = [
+            SimpleNamespace(acceleroMeter=accel, gyroscope=report(0, 0)),
+            SimpleNamespace(acceleroMeter=accel, gyroscope=report(12, math.pi)),
+        ]
+        last_reports = {}
+        first = oak_preview._ImuWindow(0)
+        first.drain(SimpleNamespace(tryGetAll=lambda: [SimpleNamespace(packets=packets)]), last_reports)
+        self.assertEqual(first.counts, {"accelerometer": 1, "gyroscope": 1})
+        second = oak_preview._ImuWindow(0.1)
+        second.drain(SimpleNamespace(tryGetAll=lambda: [SimpleNamespace(packets=packets[-1:])]), last_reports)
+        self.assertEqual(second.counts, {"accelerometer": 0, "gyroscope": 0})
 
     def test_preview_keeps_publishing_while_an_imu_write_is_pending(self):
         with tempfile.TemporaryDirectory() as directory:

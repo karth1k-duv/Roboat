@@ -18,7 +18,7 @@ import time
 
 from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import (
-    CameraPreview, DEFAULT_CAPTURE_FPS, DEFAULT_PREVIEW_FPS, SharedJpegPreview, frame_rate, preview_rate,
+    CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, ZED_PROFILES, frame_rate, preview_rate,
 )
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
@@ -1066,7 +1066,7 @@ class PilotHandler(BaseHTTPRequestHandler):
         self.reply(code, payload, content_type)
 
 
-def read_depth_metadata(path):
+def _read_camera_metadata(path, time_field):
     if path is None:
         return None
     try:
@@ -1078,12 +1078,36 @@ def read_depth_metadata(path):
         if len(payload) > DEPTH_METADATA_LIMIT:
             return None
         record = json.loads(payload)
-        if not isinstance(record, dict) or type(record.get("schema_version")) is not int:
+        if (not isinstance(record, dict) or type(record.get("schema_version")) is not int
+                or record["schema_version"] != 1):
             return None
-        capture = record.get("capture_seconds")
-        if (record["schema_version"] != 1 or record.get("depth_units") != "meters"
-                or record.get("time_source") != "host_receive"
-                or type(capture) not in (float, int) or not 0 <= time.time() - capture <= 5
+        timestamp = record.get(time_field)
+        if type(timestamp) not in (float, int) or not 0 <= time.time() - timestamp <= 5:
+            return None
+        json.dumps(record, allow_nan=False)
+        return record
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return None
+
+
+def _capture_metadata(record):
+    fields = {}
+    for key in ("capture_profile", "fallback_reason"):
+        value = record.get(key)
+        if isinstance(value, str) and len(value) <= 4096:
+            fields[key] = value
+    fps = record.get("capture_fps")
+    if type(fps) in (int, float) and 0 <= fps <= 120:
+        fields["capture_fps"] = fps
+    return fields
+
+
+def read_depth_metadata(path):
+    record = _read_camera_metadata(path, "capture_seconds")
+    if record is None:
+        return None
+    try:
+        if (record.get("depth_units") != "meters" or record.get("time_source") != "host_receive"
                 or type(record.get("rotate_180")) is not bool
                 or any(type(record.get(key)) is not int or record[key] <= 0 for key in ("width", "height"))):
             return None
@@ -1095,11 +1119,9 @@ def read_depth_metadata(path):
             value = record[key]
             if value is not None and (type(value) not in (float, int) or not math.isfinite(value) or value <= 0):
                 return None
-        # Reject nonstandard NaN/Infinity values even in extra fields.
-        json.dumps(record, allow_nan=False)
         fields = ("schema_version", "capture_seconds", "time_source", "depth_units",
                   "width", "height", "rotate_180", "valid_fraction", *distances)
-        return {key: record[key] for key in fields}
+        return {**{key: record[key] for key in fields}, **_capture_metadata(record)}
     except (OSError, ValueError, KeyError, OverflowError, RecursionError):
         return None
 
@@ -1108,10 +1130,12 @@ class PilotServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
-                 oak_depth_path=None, mounts=None, automation=None, host_aliases=(), zed_imu_dir=None):
+                 oak_depth_path=None, oak_color_status_path=None, mounts=None, automation=None, host_aliases=(),
+                 zed_imu_dir=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
+        self.oak_color_status_path = oak_color_status_path
         self.zed_imu_dir = zed_imu_dir
         self.camera_stream_stop = threading.Event()
         self.tls = tls
@@ -1133,12 +1157,19 @@ class PilotServer(ThreadingHTTPServer):
                 status["depth"] = {"available": False, "reason": ZED_DEPTH_REASON}
             elif url == OAK_DEPTH_JPEG:
                 metadata = read_depth_metadata(self.oak_depth_path)
-                status.update(kind="depth", capture_seconds=None, timestamp_source=None, age_seconds=None)
+                status.update(kind="depth", capture_seconds=None, capture_fps=None,
+                              timestamp_source=None, age_seconds=None)
                 if metadata is not None:
                     status.update(metadata, timestamp_source=metadata["time_source"],
                                   age_seconds=round(time.time() - metadata["capture_seconds"], 3))
                 else:
                     status.update(valid=False, stale=True)
+            elif url == "/api/camera/oak.jpg":
+                metadata = _read_camera_metadata(self.oak_color_status_path, "updated_seconds")
+                # File changes measure the preview rate, independent of camera capture.
+                status["capture_fps"] = None
+                if metadata is not None:
+                    status.update(_capture_metadata(metadata))
             cameras.append(status)
         return cameras
 
@@ -1208,8 +1239,9 @@ def main():
         "--camera", action="append", default=[], metavar="DEVICE",
         help="ZED video device for preview, e.g. /dev/video0 (repeat for multiple cameras)",
     )
-    parser.add_argument("--camera-capture-fps", type=frame_rate, default=DEFAULT_CAPTURE_FPS,
-                        help="requested ZED capture rate (default 30, falls back to 15)")
+    parser.add_argument("--camera-capture-fps", type=frame_rate, help="optional upper bound for ZED capture")
+    parser.add_argument("--zed-profile", choices=ZED_PROFILES, default="auto",
+                        help="ZED resolution family to try (default: auto)")
     parser.add_argument("--camera-preview-fps", type=preview_rate, default=DEFAULT_PREVIEW_FPS,
                         help="maximum ZED and shared RGB preview rate (default 30, capped at 30)")
     parser.add_argument("--bind", default="127.0.0.1", help="local Wi-Fi IPv4 address")
@@ -1354,7 +1386,7 @@ def main():
     camera_previews = {
         f"/api/camera/{index}.jpg": CameraPreview(
             cv2, device, done, name=f"ZED {index}", preview_fps=args.camera_preview_fps,
-            capture_fps=args.camera_capture_fps,
+            capture_fps=args.camera_capture_fps, zed_profile=args.zed_profile,
         )
         for index, device in enumerate(args.camera, start=1)
     }
@@ -1367,6 +1399,7 @@ def main():
         depth_path = args.oak_depth_dir / "oak-depth.json"
         camera_previews[OAK_DEPTH_JPEG] = SharedJpegPreview(
             args.oak_depth_dir / "oak-depth.jpg", "OAK-D Pro W depth",
+            preview_fps=args.camera_preview_fps,
         )
     satellite = None if args.no_satellite else TileCache(args.tile_cache, args.tile_url)
     gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles, satellite=satellite)
@@ -1384,6 +1417,8 @@ def main():
         zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
                "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir}
+    if args.oak_preview is not None:
+        options["oak_color_status_path"] = args.oak_preview.with_suffix(".json")
     with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)

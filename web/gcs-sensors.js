@@ -230,10 +230,13 @@ function cameraView(camera) {
         `${timestamp} (${source})`, `Age ${available(record.age_seconds, " s", 3)}`,
       ].join(" · ");
       list(details, [
+        ...(record.capture_profile ? [["Capture profile", record.capture_profile]] : []),
+        ...(Number.isFinite(record.usb_speed_mbps) ? [["USB link", available(record.usb_speed_mbps, " Mbps", 0)]] : []),
         ["Capture rate", available(record.capture_fps, " fps")],
         ["Preview rate", available(record.preview_fps, " fps")],
         ["MJPEG rate", available(record.stream_fps, " fps")],
         ...(record.network_address ? [["PoE address", record.network_address]] : []),
+        ...(record.fallback_reason ? [["Profile fallback", record.fallback_reason]] : []),
         ["Dropped frames", available(record.dropped_frames, "", 0)],
         ["Capture errors", available(record.read_failures + record.open_failures + record.encode_failures, "", 0)],
         ["Calibration", "Unverified"],
