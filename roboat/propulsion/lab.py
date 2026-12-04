@@ -139,6 +139,8 @@ class LabHandler(BaseHTTPRequestHandler):
                 self.respond(200, payload, content_type)
         elif path == "/api/status":
             self.respond(200, recorder.snapshot())
+        elif path == "/api/navigation":
+            self.respond(200, recorder.navigation())
         elif path == "/api/runs":
             self.respond(200, {"runs": recorder.history()})
         elif match := EXPORT.fullmatch(path):

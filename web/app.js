@@ -80,6 +80,10 @@ function passwordText() {
   return ui.password.value.trim();
 }
 
+export function pilotDriveLease() {
+  return session && !session.gate && !session.degraded ? session.lease : null;
+}
+
 function isPilotTab() {
   return typeof window.gcsIsPilotTab !== "function" || window.gcsIsPilotTab();
 }
@@ -760,9 +764,10 @@ window.addEventListener("focusin", event => {
 });
 
 window.addEventListener("keydown", event => {
-  // Esc stops from anywhere; Space only on Pilot and never while typing in a field.
-  if (event.code === "Escape" || (event.code === "Space" && canUsePilot() && !isEditing(event.target) &&
-      (session || arming || actuatorSession || actuatorAction))) {
+  // Esc stops from anywhere. Space stops an active Go-to-point run or Pilot controls.
+  const gotoDriving = status?.drive_source === "goto";
+  if (event.code === "Escape" || (event.code === "Space" && (gotoDriving ||
+      (canUsePilot() && !isEditing(event.target) && (session || arming || actuatorSession || actuatorAction))))) {
     if (event.repeat) return;
     event.preventDefault();
     stopPilot();

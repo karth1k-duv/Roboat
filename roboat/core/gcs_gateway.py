@@ -111,19 +111,21 @@ class GcsGateway:
         self._lab_slots = threading.BoundedSemaphore(3)
         self._export_slots = threading.BoundedSemaphore(2)
         self._watch_slot = threading.BoundedSemaphore(1)
+        self._navigation_slot = threading.BoundedSemaphore(1)
         self._streams = threading.BoundedSemaphore(4)
         self._lock = threading.Lock()
         self._status = None
         self._track = deque(maxlen=300)
         self._track_sample = None
 
-    def request(self, method, route, data=None, *, limit=MAX_EXPORT, observer=False):
+    def request(self, method, route, data=None, *, limit=MAX_EXPORT, observer=False, navigation=False):
         export = LAB_EXPORT.fullmatch(route.partition("?")[0]) is not None
-        slots = self._watch_slot if observer else self._export_slots if export else self._lab_slots
+        slots = (self._navigation_slot if navigation else self._watch_slot if observer else
+                 self._export_slots if export else self._lab_slots)
         if not slots.acquire(blocking=False):
             return 503, b'{"error":"Experiment service is busy."}', "application/json"
         try:
-            connection = HTTPConnection("127.0.0.1", self.port, timeout=10 if export else 1)
+            connection = HTTPConnection("127.0.0.1", self.port, timeout=0.08 if navigation else 10 if export else 1)
             try:
                 headers = {"Content-Type": "application/json"} if data is not None else {}
                 connection.request(method, route, body=data, headers=headers)
@@ -142,6 +144,14 @@ class GcsGateway:
             return 503, b'{"error":"Experiment recorder is unavailable."}', "application/json"
         finally:
             slots.release()
+
+    def navigation(self):
+        code, body, _ = self.request("GET", "/api/navigation", limit=4096, navigation=True)
+        try:
+            snapshot = json.loads(body) if code == 200 else None
+        except (ValueError, RecursionError):
+            snapshot = None
+        return snapshot if isinstance(snapshot, dict) else None
 
     def watch(self):
         while not self.done.is_set():

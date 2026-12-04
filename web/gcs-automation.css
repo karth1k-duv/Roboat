@@ -1,5 +1,16 @@
 #gcs-automation[hidden] { display: none; }
 #gcs-automation { min-width: 0; }
+#gcs-automation [hidden] { display: none; }
+.automation-toolbar {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--gap);
+  padding: 4px 0; margin-bottom: var(--gap); background: var(--background);
+}
+.automation-toolbar label { display: grid; gap: 4px; min-width: 0; }
+.automation-toolbar select { min-width: 0; max-width: 100%; min-height: 36px; }
+.automation-toolbar.automation-driving { position: sticky; top: 0; z-index: 2; }
+.automation-toolbar .stop { flex: none; min-height: 44px; }
+.automation-readings, .automation-options label { font-variant-numeric: tabular-nums; }
+.automation-options .automation-confirm { grid-template-columns: auto minmax(0, 1fr); align-items: center; }
 
 /* Use the existing password field for Automation without exposing the Pilot arm control. */
 .gcs-shell main:has(#gcs-automation:not([hidden])) .gcs-auth { display: flex; }
