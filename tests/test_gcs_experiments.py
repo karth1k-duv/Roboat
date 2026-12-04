@@ -24,7 +24,7 @@ LEGACY = {"configuration": "minn_kota_pair", "test_type": "straight", "notes": "
 
 def write_legacy_run(root, run_id):
     """Write a sealed archive exactly as the pre-category Propulsion Lab did."""
-    metadata = {"configuration": "minn_kota_pair", "test_type": "stop", "motor_id": None, "notes": "old"}
+    metadata = {"configuration": "minn_kota_pair", "test_type": "individual", "motor_id": "MK4", "notes": "old"}
     directory = run_manifest.initialize(root, run_id, "boat", "old-rev", "bench", recording.RULESET, metadata)
     with (directory / "records.jsonl").open("x", encoding="utf-8") as stream:
         for sequence in range(3):
@@ -116,7 +116,9 @@ class ExperimentRecordingTests(unittest.TestCase):
         self.assertEqual(manifest["ruleset"], recording.GENERIC_RULESET)
         self.assertEqual(manifest["metadata"]["operator_metadata"], {"operator": "KD", "lux": 1200})
         run, records = self.recorder.load(run_id)
-        self.assertEqual(run, active)
+        self.assertIsNone(active["duration_s"])
+        self.assertGreaterEqual(run["duration_s"], 0)
+        self.assertEqual(run, {**active, "duration_s": run["duration_s"]})
         self.assertEqual([row.kind for row in records],
                          ["lab_event", "camera", "lab_event", "lab_event", "lab_event"])
         self.assertEqual([row.data["event"] for row in records if row.kind == "lab_event"],
@@ -203,13 +205,19 @@ class ExperimentRecordingTests(unittest.TestCase):
                 self.recorder.replay(run_id, offset, limit)
 
     def test_legacy_archive_and_start_remain_propulsion(self):
-        write_legacy_run(self.root, "propulsion-20240101-000000-0123abcd")
+        old_id = "propulsion-20240101-000000-0123abcd"
+        write_legacy_run(self.root, old_id)
         old = self.recorder.history()[0]
-        self.assertEqual((old["category"], old["configuration"], old["sources"]),
-                         ("propulsion", "minn_kota_pair", ["gps", "imu", "motor", "measurements"]))
-        self.assertEqual(self.recorder.replay(old["run_id"])["total"], 3)
+        self.assertEqual((old["category"], old["configuration"], old["motor_id"], old["sources"]),
+                         ("propulsion", "minn_kota_pair", "MK4", ["gps", "imu", "motor", "measurements"]))
+        old_summary, old_records = self.recorder.load(old_id)
+        self.assertEqual(old_summary, old)
+        replay = self.recorder.replay(old_id)
+        self.assertEqual((replay["run"], replay["total"]), (old, 3))
+        self.assertIn(f"{old_id},usb-gnss,0,", records_csv(old_records))
         active = self.recorder.start(LEGACY)["active"]
-        self.assertTrue(active["run_id"].startswith("propulsion-"))
+        self.assertRegex(active["run_id"], r"\A[a-z]+-\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{4}\Z")
+        self.assertRegex(active["run_id"], r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
         self.assertEqual(active["category"], "propulsion")
         self.recorder.ingest("motor", "pilot-status", time.time(), True, {"applied_left_pwm": 10})
         self.recorder.stop()
@@ -228,6 +236,40 @@ class ExperimentRecordingTests(unittest.TestCase):
         manifest = run_manifest.load_manifest(self.root / active["run_id"] / "boat")
         self.assertEqual(manifest["ruleset"], recording.RULESET)
         self.assertEqual(manifest["metadata"]["catalog_version"], 1)
+
+    def test_summary_labels_and_duration(self):
+        manifest = {
+            "run_id": "propulsion-2026-12-03-223553-e7be", "revision": "test-revision", "run_type": "bench",
+            "started_utc": "2026-12-03T22:35:53+00:00", "sealed_utc": "2026-12-03T22:36:35.260000+00:00",
+            "metadata": {"test_type": "straight", "notes": ""},
+        }
+        summary = recording.summarize(manifest)
+        self.assertEqual((summary["category_label"], summary["test_type_label"], summary["duration_s"]),
+                         ("Propulsion", "Straight-line speed", 42.3))
+        manifest["metadata"]["test_type"] = "retired_test"
+        self.assertEqual(recording.summarize(manifest)["test_type_label"], "retired_test")
+        manifest["metadata"]["category"] = "retired_category"
+        manifest["sealed_utc"] = "invalid"
+        summary = recording.summarize(manifest)
+        self.assertEqual((summary["category_label"], summary["test_type_label"], summary["duration_s"]),
+                         ("retired_category", "retired_test", None))
+        del manifest["sealed_utc"]
+        self.assertIsNone(recording.summarize(manifest)["duration_s"])
+
+    def test_history_finishes_cutoff_second_across_both_run_name_formats(self):
+        old_id = "propulsion-20261203-223553-e7be05b2"
+        new_id = "propulsion-2026-12-03-223553-e7be"
+        later_ids = [f"propulsion-2026-12-03-223554-{index:04x}" for index in range(99)]
+        metadata = {"test_type": "straight", "notes": ""}
+        starts = {old_id: "53.1", new_id: "53.9", **dict.fromkeys(later_ids, "54.0")}
+        for run_id, started in starts.items():
+            with patch.object(run_manifest, "utc_now", return_value=f"2026-12-03T22:35:{started}+00:00"):
+                directory = run_manifest.initialize(self.root, run_id, "boat", "rev", "bench", recording.RULESET, metadata)
+                run_manifest.seal(directory)
+        history_ids = [run["run_id"] for run in self.recorder.history()]
+        self.assertEqual(len(history_ids), 100)
+        self.assertEqual(history_ids[-1], new_id)
+        self.assertCountEqual(history_ids[:-1], later_ids)
 
 
 class SimulationTests(unittest.TestCase):

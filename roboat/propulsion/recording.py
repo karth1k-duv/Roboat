@@ -7,6 +7,7 @@ It never opens a serial port, frames controller packets, or drives a motor.
 
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 import csv
 import io
 import json
@@ -47,7 +48,7 @@ RECENT_EVENTS = 50
 PROVENANCES = ("measured", "estimated", "controller_feedback", "simulated", "unavailable")
 START_FIELDS = {"category", "configuration", "test_type", "motor_id", "notes", "sources", "metadata"}
 METADATA_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,39}")
-RUN_NAME = re.compile(r"([a-z]+)-(\d{8}-\d{6})-[0-9a-f]{8}")
+RUN_NAME = re.compile(r"([a-z]+)-(?:(\d{8}-\d{6})-[0-9a-f]{8}|(\d{4}-\d{2}-\d{2}-\d{6})-[0-9a-f]{4})")
 
 
 def load_experiments(path=EXPERIMENTS):
@@ -87,22 +88,38 @@ class Trial:
     events: list = field(default_factory=list)
 
 
+def _duration_s(manifest):
+    try:
+        started = datetime.fromisoformat(manifest["started_utc"])
+        sealed = datetime.fromisoformat(manifest.get("sealed_utc"))
+        return round((sealed - started).total_seconds(), 1)
+    except (TypeError, ValueError):
+        return None
+
+
 def summarize(manifest):
     metadata = manifest["metadata"]
     # Archives written before categories existed are propulsion trials.
     category = metadata.get("category", DEFAULT_CATEGORY)
+    catalog = CATEGORIES.get(category, {})
+    test_type = metadata["test_type"]
+    test_type_label = next((item["label"] for item in catalog.get("experiments", [])
+                            if item["id"] == test_type), test_type)
     sources = metadata.get("sources")
     if sources is None:
-        sources = CATEGORIES[category]["sources"] if category in CATEGORIES else []
+        sources = catalog.get("sources", [])
     return {
         "run_id": manifest["run_id"],
         "category": category,
+        "category_label": catalog.get("label", category),
         "configuration": metadata.get("configuration"),
-        "test_type": metadata["test_type"],
+        "test_type": test_type,
+        "test_type_label": test_type_label,
         "motor_id": metadata.get("motor_id"),
         "notes": metadata["notes"],
         "sources": list(sources),
         "started_utc": manifest["started_utc"],
+        "duration_s": _duration_s(manifest),
         "revision": manifest["revision"],
         "simulated": manifest["run_type"] == "simulation",
     }
@@ -249,11 +266,11 @@ class TrialRecorder:
         configuration = self.configurations[configuration_id]
         if test_type not in [row["id"] for row in TEST_TYPES]:
             raise ValueError("Choose a known test type.")
-        if test_type == "individual":
+        if motor_id is not None:
+            if test_type != "individual":
+                raise ValueError("A motor ID applies to individual diagnostics only.")
             if motor_id not in configuration["diagnostic_motors"]:
                 raise ValueError("Choose an individual motor for the selected configuration.")
-        elif motor_id is not None:
-            raise ValueError("A motor ID applies to individual diagnostics only.")
         if not isinstance(notes, str) or len(notes) > MAX_NOTES_CHARS:
             raise ValueError("Notes must be text of at most 1000 characters.")
         sources = _sources(request.get("sources"), DEFAULT_CATEGORY)
@@ -270,7 +287,7 @@ class TrialRecorder:
             "battery_inventory": self.catalog["batteries"],
             "hull": self.catalog["hull"],
             "pwm_attribution": (
-                "Unverified individual motor installation" if motor_id else "Configured channels only"
+                "Unverified individual motor installation" if test_type == "individual" else "Configured channels only"
             ),
             "sources": sources,
         }
@@ -282,11 +299,18 @@ class TrialRecorder:
         with self.lock:
             if self.active:
                 raise TrialConflict("Stop the current recording first.")
-            run_id = f"{category}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{uuid4().hex[:8]}"
-            directory = run_manifest.initialize(
-                self.root, run_id, "boat", self.revision,
-                "simulation" if self.simulated else "bench", ruleset, metadata,
-            )
+            while True:
+                run_id = f"{category}-{time.strftime('%Y-%m-%d-%H%M%S', time.gmtime())}-{uuid4().hex[:4]}"
+                try:
+                    directory = run_manifest.initialize(
+                        self.root, run_id, "boat", self.revision,
+                        "simulation" if self.simulated else "bench", ruleset, metadata,
+                    )
+                    break
+                except FileExistsError:
+                    # A four-digit suffix can collide when runs start in the same second.
+                    if not (self.root / run_id / "boat").is_dir():
+                        raise
             summary = summarize(run_manifest.load_manifest(directory))
             stream = (directory / "records.jsonl").open("x", encoding="utf-8", buffering=1)
             trial = Trial(directory, summary, stream, frozenset(metadata["sources"]))
@@ -378,7 +402,7 @@ class TrialRecorder:
             if trial and kind == "motor" and trial.summary["configuration"]:
                 configuration = self.configurations[trial.summary["configuration"]]
                 # A manually installed diagnostic motor must be attributed from bench evidence.
-                mapping = {} if trial.summary["motor_id"] else configuration["pilot_pwm_mapping"]
+                mapping = {} if trial.summary["test_type"] == "individual" else configuration["pilot_pwm_mapping"]
                 data = {**data, "channel_motor_ids": mapping}
             record = self._record(
                 source, kind, capture_seconds, valid, dict(data),
@@ -472,7 +496,8 @@ class TrialRecorder:
         for item in self.root.iterdir():
             match = RUN_NAME.fullmatch(item.name)
             if match and match.group(1) in CATEGORIES:
-                names.append((match.group(2), item.name, item))
+                stamp = (match.group(2) or match.group(3)).replace("-", "")
+                names.append((stamp, item.name, item))
             elif item.name.startswith("propulsion-"):
                 names.append(("", item.name, item))
         last_stamp = None

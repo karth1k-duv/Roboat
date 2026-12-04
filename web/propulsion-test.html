@@ -69,16 +69,12 @@
 
             <label for="test-type">Test type</label>
             <select id="test-type" name="test_type" required disabled><option value="">Loading…</option></select>
-            <div id="motor-field" hidden>
-              <label for="motor">Motor under test</label>
-              <select id="motor" name="motor_id" disabled><option value="">Select motor</option></select>
-            </div>
             <label for="notes">Trial notes <small>(optional)</small></label>
             <textarea id="notes" name="notes" rows="2" maxlength="1000" placeholder="Wind, load, mounting, or battery notes" disabled></textarea>
             <button class="primary" id="start" type="submit" disabled>Start recording</button>
           </form>
           <div id="active-trial" class="active-trial" hidden>
-            <p class="run-id" id="active-id"></p>
+            <p id="active-id"></p>
             <p id="active-context"></p>
             <button class="stop-recording" id="stop-recording" type="button" disabled>Stop recording</button>
           </div>
@@ -118,7 +114,7 @@
         <div class="table-scroll" id="history-wrap" hidden>
           <table>
             <thead>
-              <tr><th scope="col">Trial</th><th scope="col">Configuration</th><th scope="col">Started</th><th scope="col">Export</th></tr>
+              <tr><th scope="col">Trial</th><th scope="col">Configuration</th><th scope="col">Export</th></tr>
             </thead>
             <tbody id="run-rows"></tbody>
           </table>

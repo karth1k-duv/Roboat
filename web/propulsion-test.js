@@ -2,7 +2,7 @@
 
 const $ = (id) => document.getElementById(id);
 const ui = Object.fromEntries([
-  "connection", "mode", "configuration", "configuration-detail", "test-type", "motor", "motor-field",
+  "connection", "mode", "configuration", "configuration-detail", "test-type",
   "notes", "trial-form", "trial-state", "start", "active-trial", "active-id", "active-context",
   "stop-recording", "trial-message", "feedback-status", "requested-left", "requested-right",
   "applied-left", "applied-right", "estimated-current", "acceleration", "rpm", "temperature",
@@ -112,11 +112,28 @@ function nameOf(choices, id) {
   return choices?.find((choice) => choice.id === id)?.label || id || "—";
 }
 
+function runLabel(run) {
+  const parts = [run.category_label || run.category || "Propulsion", run.test_type_label || run.test_type || "Run"];
+  const started = new Date(run.started_utc);
+  if (run.started_utc && Number.isFinite(started.getTime())) parts.push(started.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
+  if (Number.isFinite(run.duration_s)) {
+    const seconds = Math.round(run.duration_s);
+    parts.push(seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`);
+  }
+  return parts.join(" · ");
+}
+
+function renderRunLabel(node, run) {
+  node.textContent = runLabel(run);
+  node.title = run.run_id;
+  if (run.notes) node.append(element("span", run.notes, "run-notes"));
+  node.append(element("small", run.run_id, "run-id"));
+}
+
 function renderTrial() {
   const active = status?.active;
   const configurations = status?.configurations || [];
   const testTypes = status?.test_types || [];
-  const motors = status?.motors || [];
   setOptions(ui.configuration, configurations.map(({ id, label }) => ({ id, label })), "Select configuration");
   setOptions(ui["test-type"], testTypes, "Select test type");
 
@@ -124,21 +141,14 @@ function renderTrial() {
   const configurationMotors = configuration?.motors || [];
   ui["configuration-detail"].hidden = !configurationMotors.length;
   ui["configuration-detail"].textContent = [configurationMotors.join(" · "), configuration?.hardware_status].filter(Boolean).join(" — ");
-  const individual = ui["test-type"].value === "individual";
-  ui["motor-field"].hidden = !individual;
-  const diagnosticMotors = configuration?.diagnostic_motors || [];
-  setOptions(ui.motor, motors.filter(({ id }) => diagnosticMotors.includes(id)), "Select motor");
-  ui.motor.required = individual;
-
   ui["trial-form"].hidden = Boolean(active);
   ui["active-trial"].hidden = !active;
   ui["trial-state"].textContent = active ? "Recording" : "Idle";
   ui["trial-state"].dataset.recording = String(Boolean(active));
   if (active) {
-    ui["active-id"].textContent = active.run_id;
+    renderRunLabel(ui["active-id"], active);
     ui["active-context"].textContent = [
       nameOf(configurations, active.configuration),
-      nameOf(testTypes, active.test_type),
       active.motor_id,
     ].filter(Boolean).join(" · ");
   }
@@ -146,8 +156,7 @@ function renderTrial() {
   ui.configuration.disabled = locked;
   ui["test-type"].disabled = locked;
   ui.notes.disabled = locked;
-  ui.motor.disabled = locked || !individual;
-  ui.start.disabled = locked || !configuration || !ui["test-type"].value || (individual && !ui.motor.value);
+  ui.start.disabled = locked || !configuration || !ui["test-type"].value;
   ui["stop-recording"].disabled = !online || submitting || !active;
 }
 
@@ -226,11 +235,6 @@ async function recordingCommand(action, body) {
   }
 }
 
-function when(value) {
-  const date = new Date(value);
-  return value && Number.isFinite(date.getTime()) ? date.toLocaleString() : "—";
-}
-
 function exportLink(runId, file, name) {
   const link = element("a", name);
   link.href = "/api/runs/" + encodeURIComponent(runId) + "/" + file;
@@ -250,8 +254,8 @@ function renderHistory() {
     input.value = run.run_id;
     input.checked = selected.has(run.run_id);
     input.addEventListener("change", () => selectRun(run.run_id, input));
-    const caption = element("span", nameOf(status?.test_types, run.test_type));
-    caption.append(element("small", run.run_id));
+    const caption = element("span");
+    renderRunLabel(caption, run);
     label.append(input, caption);
     choiceCell.append(label);
 
@@ -262,7 +266,7 @@ function renderHistory() {
     configuration.append(element("div", [configurationName, run.motor_id].filter(Boolean).join(" · ")), type);
     const files = element("td");
     files.append(exportLink(run.run_id, "records.csv", "CSV"), exportLink(run.run_id, "report.json", "JSON"));
-    row.append(choiceCell, configuration, element("td", when(run.started_utc)), files);
+    row.append(choiceCell, configuration, files);
     rows.append(row);
   }
   ui["run-rows"].replaceChildren(rows);
@@ -480,7 +484,6 @@ function drawChart(groups) {
 
 ui.configuration.addEventListener("change", renderTrial);
 ui["test-type"].addEventListener("change", renderTrial);
-ui.motor.addEventListener("change", renderTrial);
 ui["trial-form"].addEventListener("submit", (event) => {
   event.preventDefault();
   if (ui.start.disabled) return;
@@ -489,7 +492,6 @@ ui["trial-form"].addEventListener("submit", (event) => {
     test_type: ui["test-type"].value,
     notes: ui.notes.value,
   };
-  if (body.test_type === "individual") body.motor_id = ui.motor.value;
   void recordingCommand("start", body);
 });
 ui["stop-recording"].addEventListener("click", () => {
