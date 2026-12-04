@@ -1,11 +1,14 @@
 from datetime import datetime, timezone
+import json
+from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from roboat.sensors import gps, zed_imu
+from roboat.sensors import gps, oak_imu, zed_imu
 
 
 def sentence(payload):
@@ -147,6 +150,89 @@ class GpsTest(unittest.TestCase):
             samples.close()
 
 
+class OakImuTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "oak-imu.json"
+        self.done = Event()
+        self.now = 100.0
+
+    def write_sample(self, capture=100.0, **fields):
+        self.path.write_text(json.dumps({
+            "schema_version": 1, "capture_seconds": capture, "acceleration_mps2": [0, 0, -10],
+            "angular_velocity_dps": [1, 2, -3], "yaw_rate_dps": 3, "yaw_reference": "gravity_aligned_up",
+            "frame": "oak_imu_sensor", "mount_rotation_deg": 180, "acceleration_includes_gravity": True,
+            "sample_count": {"accelerometer": 2, "gyroscope": 3}, "device_id": "test", "time_source": "host_receive",
+            **fields,
+        }), encoding="utf-8")
+
+    def read(self):
+        return oak_imu.iter_oak_imu(self.path, self.done, clock=lambda: self.now, poll_seconds=0.125)
+
+    def test_reads_new_windows_without_repeating_a_capture_and_stops_on_shutdown(self):
+        def wait(delay):
+            self.now += delay
+            if self.now == 100.25:
+                self.write_sample(self.now)
+            elif self.now == 100.375:
+                self.write_sample(100.0)
+            elif self.now == 100.5:
+                self.done.set()
+
+        self.done.wait = Mock(side_effect=wait)
+        self.write_sample()
+        samples = list(self.read())
+        self.assertEqual([(capture, valid) for capture, valid, _ in samples], [(100.0, True), (100.25, True)])
+        self.assertEqual(samples[0][2], {
+            "status": "sampling", "acceleration_mps2": [0, 0, -10], "angular_velocity_dps": [1, 2, -3],
+            "yaw_rate_dps": 3, "yaw_reference": "gravity_aligned_up", "frame": "oak_imu_sensor",
+            "mount_rotation_deg": 180, "acceleration_includes_gravity": True,
+            "sample_count": {"accelerometer": 2, "gyroscope": 3}, "device_id": "test", "time_source": "host_receive",
+        })
+        self.assertEqual(self.done.wait.call_count, 4)
+        self.assertEqual(list(self.read()), [])
+
+    def test_stale_and_missing_files_publish_invalid_heartbeats(self):
+        self.done.wait = lambda delay: setattr(self, "now", self.now + delay)
+        samples = self.read()
+        self.addCleanup(samples.close)
+        for expected in (100.0, 100.5):
+            self.assertEqual(next(samples), (expected, False, {
+                "status": "file_missing",
+                "reason": f"No OAK IMU file at {self.path}; start oak_preview with --imu-output.",
+            }))
+        self.write_sample(99.0)
+        self.assertEqual(next(samples), (100.625, False, {
+            "status": "stale", "reason": "OAK IMU file is 1.62 s old.",
+        }))
+        self.assertEqual(next(samples)[0], 101.125)
+        self.write_sample(self.now)
+        self.assertTrue(next(samples)[1])
+        self.done.set()
+        with self.assertRaises(StopIteration):
+            next(samples)
+
+    def test_malformed_samples_give_a_reason(self):
+        malformed = (
+            "[]", '{"schema_version":true}', '{"schema_version":2}', '{"schema_version":1, "capture_seconds":NaN}',
+            '{"schema_version":1, "capture_seconds":100, "yaw_rate_dps":1e999}',
+            '{"schema_version":1, "capture_seconds":100, "acceleration_mps2":[1,2]}',
+            '{"schema_version":1, "capture_seconds":100, "angular_velocity_dps":[1,2,true]}',
+            "x" * (oak_imu.MAX_BYTES + 1), "{",
+        )
+        for payload in malformed:
+            with self.subTest(payload=payload[:100]):
+                self.path.write_text(payload, encoding="utf-8")
+                samples = self.read()
+                capture, valid, data = next(samples)
+                samples.close()
+                self.assertEqual(capture, self.now)
+                self.assertFalse(valid)
+                self.assertEqual(data["status"], "malformed")
+                self.assertIn("Malformed OAK IMU file:", data["reason"])
+
+
 class ZedImuTest(unittest.TestCase):
     def test_missing_optional_sdk_is_an_unavailable_sample(self):
         with patch.dict(sys.modules, {"pyzed": None, "pyzed.sl": None}):
@@ -155,7 +241,21 @@ class ZedImuTest(unittest.TestCase):
         _, valid, data = samples[0]
         self.assertFalse(valid)
         self.assertEqual(data["status"], "zed_sdk_unavailable")
+        self.assertEqual(data["reason"],
+                         "ZED SDK (pyzed) is not installed; the ZED 2i cameras run as V4L2 previews on this boat.")
         self.assertIsNone(data["yaw_rate_dps"])
+
+    def test_zed_diagnostics_have_specific_reasons(self):
+        cases = {
+            "camera_unavailable": "ZED camera could not be opened.",
+            "imu_unavailable": "This ZED reports no IMU.",
+            "stale": "ZED IMU stopped delivering samples.",
+        }
+        for state, reason in cases.items():
+            with self.subTest(state=state):
+                _, valid, data = zed_imu._unavailable(state, 42)
+                self.assertFalse(valid)
+                self.assertEqual(data["reason"], reason)
 
     def test_reads_calibrated_vectors_and_closes_camera(self):
         pyzed = ModuleType("pyzed")

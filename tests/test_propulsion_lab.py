@@ -1,16 +1,20 @@
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from roboat.core.run_manifest import verify
-from roboat.propulsion.acquisition import motor_sample, simulation_samples
+from roboat.propulsion import lab
+from roboat.propulsion.acquisition import acquire_adapter, motor_sample, poll_motor, simulation_samples
 from roboat.propulsion.lab import make_server
 from roboat.propulsion.recording import TrialConflict, TrialRecorder, records_csv
+from roboat.sensors.oak_imu import iter_oak_imu
 
 
 START = {"configuration": "minn_kota_pair", "test_type": "straight", "notes": "Paired trial"}
@@ -184,6 +188,58 @@ class AcquisitionTests(unittest.TestCase):
                 self.assertFalse(valid)
                 self.assertIsNone(data["applied_left_pwm"])
 
+    def test_motor_reports_specific_invalid_reasons(self):
+        real = {"online": True, "mode_transition": False, "simulated": False, "left": 0, "right": 0}
+        cases = (
+            ({"simulated": True}, "Pilot is in Simulation mode; no Uno controller feedback."),
+            ({"mode_transition": True}, "Pilot is changing mode."),
+            ({"online": False}, "Pilot reports no recent Uno serial acknowledgement."),
+            ({"motor_sample_seconds": 10}, "Uno controller feedback is older than 1 s."),
+            ({"right": 256}, "Pilot status has no applied PWM."),
+            ({"simulated": None}, "Pilot must be online in Real time with recent controller feedback."),
+        )
+        for change, reason in cases:
+            with self.subTest(change=change):
+                _, valid, data = motor_sample({**real, **change}, 12.0)
+                self.assertFalse(valid)
+                self.assertEqual(data["reason"], reason)
+
+    def test_motor_heartbeats_unchanged_status_and_publishes_fast_changes(self):
+        tick = 0
+        shutdown = Event()
+
+        def wait(_seconds):
+            nonlocal tick
+            tick += 1
+            if tick == 39:
+                shutdown.set()
+
+        shutdown.wait = wait
+        with TemporaryDirectory() as directory:
+            recorder = TrialRecorder(directory, "test-revision")
+            simulated_snapshots = []
+
+            def status_reader(_port):
+                if tick == 22:
+                    with patch("roboat.propulsion.recording.time.time", return_value=101.1):
+                        simulated_snapshots.append(recorder.snapshot())
+                return {"simulated": tick < 22}
+
+            with patch.object(recorder, "ingest", wraps=recorder.ingest) as ingest:
+                poll_motor(recorder, shutdown, 8080, status_reader=status_reader,
+                           clock=lambda: 100 + tick / 20, monotonic=lambda: tick / 20)
+            self.assertEqual([call.args[2] for call in ingest.call_args_list], [100, 100.5, 101, 101.1, 101.6])
+            self.assertTrue(all(not call.args[3] for call in ingest.call_args_list))
+            self.assertEqual(simulated_snapshots[0]["source_status"]["motor"], {
+                "state": "invalid", "reason": "Pilot is in Simulation mode; no Uno controller feedback.",
+            })
+            with patch("roboat.propulsion.recording.time.time", return_value=101.95):
+                status = recorder.snapshot()
+            self.assertEqual(status["source_status"]["motor"], {
+                "state": "invalid", "reason": "Pilot reports no recent Uno serial acknowledgement.",
+            })
+            self.assertEqual(status["latest"]["motor"]["sequence"], 4)
+
     def test_simulation_profiles_are_deterministic_and_include_stop_transition(self):
         before = simulation_samples("stop", "minn_kota_pair", 11)
         after = simulation_samples("stop", "minn_kota_pair", 13)
@@ -192,6 +248,39 @@ class AcquisitionTests(unittest.TestCase):
         self.assertEqual(after["motor"]["applied_left_pwm"], 0)
         self.assertGreater(after["gps"]["ground_speed_mps"], 0)
         self.assertEqual(after["gps"]["provenance"], "simulated")
+
+
+class LabSourceTests(unittest.TestCase):
+    def test_oak_imu_starts_the_adapter_and_sets_idle_reasons(self):
+        done = Event()
+        path = Path("oak-imu.json")
+        args = SimpleNamespace(simulate=False, no_pilot=True, pilot_port=8080, gps_port=None,
+                               zed=False, zed_serial=None, oak_imu=path)
+        recorder = SimpleNamespace(idle_reasons={})
+        with patch.object(lab, "Thread") as thread:
+            lab.start_sources(recorder, args, done)
+        thread.assert_called_with(target=acquire_adapter,
+                                  args=(recorder, done, "imu", "OAK-D Pro W IMU", iter_oak_imu, path),
+                                  kwargs={}, daemon=True)
+        self.assertEqual(thread.return_value.start.call_count, 2)
+        self.assertNotIn("imu", recorder.idle_reasons)
+        self.assertEqual(recorder.idle_reasons["gps"], "No GPS port configured (--gps-port).")
+        for kind in ("motor", "network", "safety"):
+            self.assertEqual(recorder.idle_reasons[kind], "Pilot polling is disabled (--no-pilot).")
+        args.oak_imu = None
+        with patch.object(lab, "Thread"):
+            lab.start_sources(recorder, args, done)
+        self.assertIn("No IMU adapter running.", recorder.idle_reasons["imu"])
+
+    def test_oak_imu_cannot_be_combined_with_simulation_or_zed(self):
+        for other in (["--simulate"], ["--zed"], ["--zed-serial", "42"]):
+            with self.subTest(other=other), patch.object(
+                sys, "argv", ["lab", "--oak-imu", "oak-imu.json", *other],
+            ), patch("sys.stderr") as stderr, self.assertRaises(SystemExit) as raised:
+                lab.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("Simulation cannot" if other == ["--simulate"] else "Choose one IMU source",
+                          stderr.write.call_args.args[0])
 
 
 if __name__ == "__main__":

@@ -29,6 +29,8 @@ bash "$stage/deploy/install-propulsion-lab.sh" "$stage" <revision> /dev/serial/b
 
 The installer checks the USB vendor before opening the port and starts a separate boot-enabled service. Find the USB device name with `ls -l /dev/serial/by-id/`. Keep the receiver on its own USB path. The lab reads the Uno feedback through Pilot HTTP on the Jetson and the GPS directly through its own serial port. For an optional ZED trial, validate the installed SDK and camera placement, then add `--zed-serial SERIAL` to a standalone lab launch. Verify camera access alongside the preview before relying on concurrent recording.
 
+To try the OAK-D Pro W IMU, add `--imu-output PATH` to the DepthAI v3 `oak_preview.py` command. Use `oak-imu.json` beside the JPEG in an existing directory. The optional `--imu-rate HZ` accepts 25, 50, 100, or 200 Hz and defaults to 100 Hz. Launch the lab with `--oak-imu PATH` pointing to that same file. Choose one IMU source per lab launch and use hardware sources only outside `--simulate`. Both IMU flags are opt-in, and the deployed services do not yet pass them. IMU output is unverified on the boat.
+
 ## Record a supervised trial
 
 1. Select the installed configuration and test type. For an individual diagnostic, select the physical motor ID. Enter conditions and installation changes in the notes, including wind direction, trim, battery state, controller IDs, and hardware swaps.
@@ -44,6 +46,7 @@ The [configuration inventory](../config/propulsion-tests.json) tracks MK1 and MK
 | --- | --- | --- |
 | USB u-blox GNSS | Jetson receipt time, receiver UTC, fix and ground speed | The Jetson clock aligns samples with Pilot. Invalid or stale samples produce gaps. |
 | Pilot and Uno | Requested PWM, firmware-applied PWM, mode and estimated current | PWM documents commands and controller feedback. Current estimates are labeled. |
+| Optional OAK-D Pro W IMU | Host-receive time, window means for gravity-inclusive acceleration (m/s²) and angular velocity (°/s), and gravity-aligned yaw rate | Vectors use the IMU chip frame. Yaw is positive counterclockwise from above and is available when the mean acceleration magnitude is 7.0–12.5 m/s². |
 | Optional ZED IMU | Timestamped angular velocity and gravity-inclusive acceleration | Yaw is in the sensor frame until installation alignment is verified. |
 | Future electrical and RPM sensors | Voltage, current, RPM and temperature keyed by asset | The measurement interface accepts provenance. Values stay unavailable while the hardware is absent. |
 | Lab | Recording start and stop, selected inventory and conditions | A run records the code revision and configuration used. |

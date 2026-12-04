@@ -155,6 +155,22 @@ def _sources(value, category):
     return [item for item in allowed if item in value]
 
 
+STATUS_TEXT = {
+    "no_fix": "Receiver connected; no satellite fix",
+    "stale": "Source stopped delivering samples",
+    "serial_unavailable": "Receiver serial port is unavailable",
+    "pyserial_missing": "pyserial is not installed",
+    "controller_serial_rejected": "Refused a motor controller serial port",
+    "malformed_rmc": "Receiver connected; unreadable position report",
+}
+
+
+def _status_text(status):
+    if not isinstance(status, str) or not status:
+        return "Invalid observation"
+    return STATUS_TEXT.get(status, status.replace("_", " ").capitalize())
+
+
 def as_api_record(record, now, arrivals=()):
     if record is None:
         return None
@@ -187,12 +203,15 @@ class TrialRecorder:
         self.active = None
         self.error = None
         self.latest = dict.fromkeys(STALE_AFTER_SECONDS)
+        self.idle_reasons = {}
         self.arrivals = {kind: deque(maxlen=8) for kind in self.latest}
         self.sequences = {}
 
     def snapshot(self):
         with self.lock:
             now = time.time()
+            latest = {kind: as_api_record(record, now, self.arrivals[kind])
+                      for kind, record in self.latest.items()}
             return {
                 "configurations": list(self.configurations.values()),
                 "motors": self.catalog["motors"],
@@ -202,14 +221,35 @@ class TrialRecorder:
                      "sources": list(row["sources"])}
                     for row in CATEGORIES.values()
                 ],
-                "source_catalog": [{"id": row["id"], "label": row["label"]} for row in SOURCES.values()],
+                "source_catalog": [
+                    {key: row[key] for key in ("id", "label", "unavailable_reason") if key in row}
+                    for row in SOURCES.values()
+                ],
                 "active": self.active.summary if self.active else None,
                 "events": list(self.active.events[-RECENT_EVENTS:]) if self.active else [],
-                "latest": {kind: as_api_record(record, now, self.arrivals[kind])
-                           for kind, record in self.latest.items()},
+                "latest": latest,
+                "source_status": {kind: self._source_status(kind, record, now)
+                                  for kind, record in latest.items()},
                 "simulated": self.simulated,
                 "error": self.error,
             }
+
+    def _source_status(self, kind, record, now):
+        if record is not None:
+            if now - record["capture_seconds"] > STALE_AFTER_SECONDS[kind]:
+                state, reason = "stale", f'No update for {record["age_seconds"]:g} s'
+            elif record["valid"]:
+                state, reason = "live", None
+            else:
+                data = record["data"]
+                state, reason = "invalid", data.get("reason") or _status_text(data.get("status"))
+        elif reason := SOURCES[kind].get("unavailable_reason"):
+            state = "not_fitted"
+        elif reason := self.idle_reasons.get(kind):
+            state = "not_configured"
+        else:
+            state, reason = "waiting", "No observation received yet"
+        return {"state": state, "reason": reason}
 
     def start(self, request):
         if not isinstance(request, dict):

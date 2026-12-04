@@ -7,6 +7,7 @@ import time
 
 
 MOTOR_PERIOD_SECONDS = 0.05
+MOTOR_HEARTBEAT_SECONDS = 0.5
 SIM_PERIOD_SECONDS = 0.25
 OUTPUT_FIELDS = ("requested_left_pwm", "requested_right_pwm", "applied_left_pwm", "applied_right_pwm")
 
@@ -60,19 +61,32 @@ def motor_sample(status, received_seconds):
         estimate = status.get(name)
         data[name] = estimate if valid and _finite(estimate) else None
     if not valid:
-        data["reason"] = "Pilot must be online in Real time with recent controller feedback."
+        if status.get("simulated") is True:
+            data["reason"] = "Pilot is in Simulation mode; no Uno controller feedback."
+        elif status.get("mode_transition") is True:
+            data["reason"] = "Pilot is changing mode."
+        elif status.get("online") is not True:
+            data["reason"] = "Pilot reports no recent Uno serial acknowledgement."
+        elif ack is not None and not recent_ack:
+            data["reason"] = "Uno controller feedback is older than 1 s."
+        elif None in applied:
+            data["reason"] = "Pilot status has no applied PWM."
+        else:
+            data["reason"] = "Pilot must be online in Real time with recent controller feedback."
     return ack if valid and recent_ack else received_seconds, valid, data
 
 
-def poll_motor(recorder, shutdown, port):
+def poll_motor(recorder, shutdown, port, *, status_reader=_pilot_status,
+               clock=time.time, monotonic=time.monotonic):
     previous_key = None
+    last_ingest = None
     while not shutdown.is_set():
-        started = time.monotonic()
+        started = monotonic()
         try:
-            status = _pilot_status(port)
-            capture, valid, data = motor_sample(status, time.time())
+            status = status_reader(port)
+            capture, valid, data = motor_sample(status, clock())
         except (OSError, HTTPException, ValueError, OverflowError, RecursionError):
-            capture, valid, data = time.time(), False, {
+            capture, valid, data = clock(), False, {
                 "provenance": "unavailable", "reason": "Pilot status is unavailable."
             }
         # A new target can appear in status before a new controller ACK.
@@ -80,10 +94,12 @@ def poll_motor(recorder, shutdown, port):
             data.get("motor_sample_seconds") or capture,
             data["requested_left_pwm"], data["requested_right_pwm"],
         )
-        if key != previous_key:
+        now = monotonic()
+        if last_ingest is None or key != previous_key or now - last_ingest >= MOTOR_HEARTBEAT_SECONDS:
             recorder.ingest("motor", "pilot-status", capture, valid, data)
             previous_key = key
-        shutdown.wait(max(0, MOTOR_PERIOD_SECONDS - (time.monotonic() - started)))
+            last_ingest = now
+        shutdown.wait(max(0, MOTOR_PERIOD_SECONDS - (monotonic() - started)))
 
 
 def acquire_adapter(recorder, shutdown, kind, source, adapter, *args, **kwargs):
