@@ -65,6 +65,7 @@ Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the
   - Run gates: GPS age < 1 s and accuracy < 5 m, a 200 m range, an optional geofence, a 5 min cap, and a Real-time confirmation that the props are clear and someone is at the kill switch.
   - Proven in tests only (a sim boat reaching a point 30 m away). Not yet clicked through on the boat, and nobody has armed it.
   - Before the first water run: isolate propulsion power and check steering and gyro sign, then use 10 % thrust, a nearby target and a spotter on the kill switch. [Ground Control guide](docs/ground-control.md#go-to-point)
+- **Official sensor suite (2026-12-04):** front ZED, rear ZED, right OAK and a NEO-M9N at the front. Requested: a second OAK (left), a 360° LiDAR, RTK with a correction source, and an 802.3at PoE+ switch. See [docs/future-sensors.md](docs/future-sensors.md). Mount IDs are now `zed_front` and `zed_rear`: front (+34, 0, +4) in, rear (−41.5, 0, +3) in with yaw 180°, GPS (+26, 0, −10) in. Saved as live v4 and deployed in release `2388137`. Which USB port, 2.1 or 4.1.1, holds the front camera hasn't been confirmed. Check it against the Sensors previews.
 - **OAK-D Pro W:** it runs from USB power on the Jackery until a PoE supply arrives.
   - At 1280×800 @ 60 fps (and also at 30) it crashed ("ping was missed", "Device crashed") and then dropped off the network until power-cycled.
   - The unit now starts at 640×400 @ 15 fps, depth 5 fps, IMU 100 Hz.
