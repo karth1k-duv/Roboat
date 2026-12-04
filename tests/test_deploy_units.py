@@ -52,11 +52,12 @@ class DeployUnitsTest(unittest.TestCase):
         oak = (SYSTEMD / "roboat-oak-preview.service.d" / "50-rotate-180.conf").read_text(encoding="utf-8")
         recorder = (SYSTEMD / "roboat-propulsion-lab.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
         pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
-        # The OAK runs on USB power until a PoE supply arrives and crashed at higher rates (2026-12-04),
-        # so the unit starts at the setup it ran steadily; Settings can raise it.
-        for flag, value in (("--color-size", "640x400"), ("--fps", "15"), ("--preview-fps", "15"),
-                            ("--depth-fps", "5"), ("--imu-rate", "100")):
+        # The OAK runs on USB power until a PoE+ switch arrives and browns out with depth or IMU on
+        # (2026-12-04), so it runs color only at a low rate.
+        for flag, value in (("--color-size", "640x400"), ("--fps", "10"), ("--preview-fps", "10")):
             self.assertIn(f"{flag} {value} ", oak.replace("\n", " "))
+        self.assertNotIn("--depth-output-dir", oak)
+        self.assertNotIn("--imu-output", oak)
         self.assertIn("--rotate-180", oak)
         self.assertIn("--gps-rate-hz 10", recorder)
         self.assertIn("--camera ${ROBOAT_ZED1} --camera ${ROBOAT_ZED2}", pilot)
