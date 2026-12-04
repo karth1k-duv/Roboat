@@ -59,6 +59,12 @@ The replay keeps the existing topics. It adds `geometry_msgs/msg/PoseStamped` on
 
 As on the other topics, `header.stamp` is playback time. The original capture time is in the JSON copy. The replay publishes no twist, covariance, TF, or command topics. GitHub CI runs the replay in a Jazzy container and checks the subscriber output.
 
+## Sensor mounting geometry
+
+The repo default is [`config/sensor-mounts.json`](../config/sensor-mounts.json). The pilot server saves the active copy at `~/roboat-gcs/config/sensor-mounts.json` unless you set `--mounts PATH` or `ROBOAT_MOUNTS`. Each save archives the previous version beside the active file as `sensor-mounts.v<N>.json`. Edit the geometry in Ground Control under **Settings → Sensor positions**. Saving requires the pilot password.
+
+The boat frame starts at `top_deck_center`, with X forward, Y left (port), and Z up. `position_m` holds the sensor housing reference point in meters. The optical center can be offset from that point. `rpy_deg` stores roll, pitch, and yaw in degrees. The 4×4 transform maps sensor-frame points into the boat frame using intrinsic Z-Y-X rotation, `Rz(yaw) @ Ry(pitch) @ Rx(roll)`, with angles converted to radians. Each ZED keeps its factory intrinsics. The two ZEDs operate as independent cameras, each with its own stereo pair.
+
 ## Remaining work
 
 - On the Jetson, with the user-scoped ZED SDK 5.6.0 Python runtime, `zed_svo` at `da4b6db` read the official Stereolabs indoor wall sample (original ZED, vendor calibration via `--settings-dir`, `--no-imu-fusion`). `--tracking-mode gen1` wrote 1138 pose records, all valid, over 18.95 s of capture time. The SDK warns that `PERFORMANCE` depth is deprecated. `--tracking-mode gen3` failed with `Could not enable positional tracking: FAILURE` because the SDK expects `positional_tracking_2.3.model2` under the system path `/usr/local/zed/resources`, which was not installed. Record a ZED 2i SVO to check GEN_3 and SDK IMU fusion, and compare the confidence values with the [official API reference](https://www.stereolabs.com/docs/api/python/classpyzed_1_1sl_1_1Pose.html).

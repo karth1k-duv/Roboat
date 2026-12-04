@@ -21,6 +21,7 @@ from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_host, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
+from roboat.core.mounts import DEFAULT_ACTIVE_PATH, REPO_DEFAULT, MountConflict, MountStore
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS
 
 
@@ -42,10 +43,12 @@ PAGES = {
     "/gcs-shell.css": ("gcs-shell.css", "text/css"),
     "/gcs-testing.css": ("gcs-testing.css", "text/css"),
     "/gcs-sensors.css": ("gcs-sensors.css", "text/css"),
+    "/gcs-mounts.css": ("gcs-mounts.css", "text/css"),
     "/gcs-shell.js": ("gcs-shell.js", "text/javascript"),
     "/gcs-client.js": ("gcs-client.js", "text/javascript"),
     "/gcs-testing.js": ("gcs-testing.js", "text/javascript"),
     "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
+    "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
 }
 BROWSER_TIMEOUT = 0.35
 ARMED_IDLE_TIMEOUT = 60.0
@@ -662,6 +665,48 @@ class PilotHandler(BaseHTTPRequestHandler):
         else:
             self.reply(200, result)
 
+    def do_PUT(self):
+        if self.path != "/api/gcs/mounts":
+            self.reply(404, {"error": "Page not found."})
+            return
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= 16384 or self.headers.get_content_type() != "application/json":
+                raise ValueError
+            data = self.rfile.read(size)
+            if len(data) != size:
+                raise ValueError
+        except (OSError, ValueError):
+            self.reply(400, {"error": "Send a JSON request of at most 16384 bytes."})
+            return
+        password = self.headers.get("X-Pilot-Password", "")
+        if not password.isascii() or not secrets.compare_digest(password, self.server.control.pilot_password):
+            self.reply(401, {"error": "Check the pilot password."})
+            return
+        if not self.gcs_browser_write():
+            return
+        try:
+            config = json.loads(data)
+            if not isinstance(config, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            self.reply(400, {"error": "Send a valid JSON object."})
+            return
+        store = self.server.mounts
+        if store is None:
+            self.reply(503, {"error": "Sensor mount storage is unavailable."})
+            return
+        try:
+            result = store.save(config)
+        except ValueError as error:
+            self.reply(400, {"error": str(error)})
+        except MountConflict as error:
+            self.reply(409, {"error": str(error)})
+        except OSError:
+            self.reply(500, {"error": "Could not save sensor positions."})
+        else:
+            self.reply(200, result)
+
     def read_body(self):
         try:
             size = int(self.headers.get("Content-Length", "0"))
@@ -697,6 +742,20 @@ class PilotHandler(BaseHTTPRequestHandler):
         return True
 
     def gcs_get(self):
+        if self.path == "/api/gcs/mounts":
+            if self.gcs_host() is None:
+                return
+            store = self.server.mounts
+            if store is None:
+                self.reply(503, {"error": "Sensor mount storage is unavailable."})
+                return
+            try:
+                result = store.load()
+            except (OSError, ValueError):
+                self.reply(500, {"error": "Could not load sensor positions."})
+            else:
+                self.reply(200, result)
+            return
         gateway = getattr(self.server, "gcs", None)
         if gateway is None:
             self.reply(503, {"error": "Ground Control services are unavailable."})
@@ -790,7 +849,7 @@ class PilotServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
-                 oak_depth_path=None):
+                 oak_depth_path=None, mounts=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
@@ -799,6 +858,7 @@ class PilotServer(ThreadingHTTPServer):
         self.https_port = https_port
         self.map_path = map_path
         self.gcs = gcs
+        self.mounts = mounts
         super().__init__(address, PilotHandler)
 
     def camera_status(self):
@@ -888,6 +948,8 @@ def main():
                         metavar="IP", help="also listen on this specific private hotspot address")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--gcs-lab-port", type=int, default=8084, help="independent loopback experiment recorder port")
+    parser.add_argument("--mounts", type=Path, default=os.environ.get("ROBOAT_MOUNTS", DEFAULT_ACTIVE_PATH),
+                        help="active sensor mounting configuration JSON file")
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
@@ -1023,7 +1085,8 @@ def main():
         )
     gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
-    options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path}
+    mounts = MountStore(args.mounts, REPO_DEFAULT)
+    options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts}
     with PilotServer((args.bind, args.port), control, camera_previews, **options) as server:
         pilot_url = f"http://{args.bind}:{args.port}"
         print(f"Pilot page  {pilot_url}", flush=True)
