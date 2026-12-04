@@ -47,6 +47,12 @@ Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data wit
 
 The GPS map works with a local PNG tile directory, `z/x/y.png`. Pass `--offline-tiles PATH` to the preview or Pilot. The map displays the recorded track without a basemap when tiles are absent. Its uncertainty overlay requires a valid receiver estimate. The **Local Sensor View** keeps the existing boat-relative gate and perception observations. Camera coverage, depth, thermal and real radar layers still depend on validated inputs.
 
+## Automation
+
+Use **Automation** to place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. Automation runs in shadow mode and never sends commands to motors or actuators. A run continues if you switch tabs.
+
+`GET /api/gcs/automation/state` is open on the Ground Control listener and reports `mode: "virtual"` and `motor_output: false`. `POST /api/gcs/automation/{plan,start,pause,stop}` requires the existing Pilot password in `X-Pilot-Password`. In the local preview, use `preview`.
+
 ## Verify before a future Jetson rollout
 
 ```powershell

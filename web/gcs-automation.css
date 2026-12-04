@@ -1,0 +1,53 @@
+#gcs-automation[hidden] { display: none; }
+#gcs-automation { min-width: 0; padding: 16px 0 28px; }
+
+/* Use the existing password field for Automation without exposing the Pilot arm control. */
+.gcs-shell main:has(#gcs-automation:not([hidden])) .gcs-auth { display: flex; }
+.gcs-shell main:has(#gcs-automation:not([hidden])) .gcs-auth form {
+  grid-template-columns: auto minmax(0, 280px);
+}
+.gcs-shell main:has(#gcs-automation:not([hidden])) .gcs-auth .arm { display: none; }
+
+.automation-banner {
+  margin: 0 0 12px; padding: 12px 14px;
+  border: 1px solid var(--warn); border-radius: var(--radius);
+  background: var(--warn); color: #211600; font-weight: 750;
+}
+.automation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 330px); gap: 12px; align-items: start; }
+.automation-layout .panel { min-width: 0; }
+.automation-map-frame { position: relative; }
+.automation-map canvas {
+  display: block; width: 100%; height: clamp(300px, 52vh, 560px);
+  border-radius: 6px; background: var(--surface-inset); cursor: crosshair; touch-action: none;
+}
+.automation-zoom { position: absolute; top: 10px; right: 10px; display: grid; gap: 4px; }
+.automation-zoom button { width: 40px; }
+.automation-editor h2 { margin: 0 0 10px; }
+.automation-waypoints { margin: 0; padding: 0 0 0 2em; }
+.automation-waypoints li { padding: 8px 0; border-top: 1px solid var(--border); }
+.automation-waypoints li::marker { color: var(--muted); }
+.automation-waypoints li > div, .automation-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.automation-waypoints li > div { margin-top: 5px; }
+.automation-empty, .automation-message { color: var(--muted); font-size: .85rem; }
+.automation-options { display: grid; gap: 8px; margin: 12px 0; }
+.automation-options label { display: grid; gap: 4px; font-size: .85rem; }
+.automation-options input, .automation-layout button {
+  min-height: 38px; padding: 4px 9px;
+  border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--surface-inset); color: var(--text); font: inherit;
+}
+.automation-layout button { font-size: .85rem; }
+.automation-zoom button { font-size: 1.15rem; }
+.automation-actions button:first-child { background: var(--accent); color: var(--on-accent); font-weight: 650; }
+.automation-layout button:hover:not(:disabled) { border-color: var(--accent); }
+.automation-layout button:disabled { opacity: .5; }
+.automation-message { margin: 8px 0 0; color: var(--alert); overflow-wrap: anywhere; }
+.automation-message:empty { margin: 0; }
+
+@media (max-width: 799px) {
+  .gcs-shell main:has(#gcs-automation:not([hidden])) .gcs-auth form { grid-template-columns: minmax(0, 1fr); }
+  .automation-layout { grid-template-columns: minmax(0, 1fr); }
+  .automation-map canvas { height: clamp(270px, 48svh, 420px); }
+  .automation-zoom button { width: 44px; }
+  .automation-layout :is(button, input) { min-height: 44px; }
+}
