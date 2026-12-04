@@ -1,82 +1,90 @@
-# Roboat handoff status (2026-12-04)
+# Roboat handoff status (2026-12-04, evening)
 
-The current state of `main`, the Jetson and the Uno, plus what still needs checking on the boat. Day-to-day decisions and the full evidence log are in [docs/development-handoff.md](docs/development-handoff.md). The merge that created this `main` is described in [MERGE_PLAN.md](MERGE_PLAN.md).
+Shared context for Codex and Claude. It covers what is on `main` and on the integration branch, what runs on the Jetson, and what still needs the boat. Day-to-day decisions and the detailed evidence log are in [docs/development-handoff.md](docs/development-handoff.md). The task list is in [docs/task-manifest.md](docs/task-manifest.md).
 
-## Repository
+## Completed
 
-- `main` holds everything. All feature branches (`codex/unified-gcs`, `codex/direct-monitor`, `feature/propulsion-testing`, `codex/jetson-wifi`, `codex/u92-signal-verification`) are merged into it. `claude` is the collaborator branch named in [AGENTS.md](AGENTS.md) and has no unmerged commits.
-- Rollback tag `pre-unify-main` = `17e2a41`, the `main` from before the merge.
-- Checks on the Windows laptop for the current `main`: `python -m unittest discover -s tests` passed 208 tests, and `arduino-cli compile --fqbn arduino:avr:uno BoatController` built 6,580 bytes. The Arduino IDE ships `arduino-cli`, and the Servo library is installed.
+- **Batch 2 (G1–G4)** is on branch `claude-project-thread-vrnkg9`, not yet merged to `main`:
+  - Camera images and OAK depth in Sensors and Testing. Previews stream as MJPEG at 15 fps by default and fall back to single JPEGs while retrying the stream.
+  - Sensor mount geometry is versioned and editable in **Settings → Sensor positions**. Saves need the Pilot password and keep the earlier versions. The source of truth is now `config/sensor-mounts.json`; the old YAML file is gone (see Decisions).
+  - Satellite GPS map with an offline tile cache. Prefetch needs the Pilot password.
+  - Map-based **Automation** tab with a virtual vessel only. Every response carries `motor_output: false`, and tests check that Pilot and serial are never touched.
+- **One easy address.** Ground Control is at **https://roboat.local** (port 443, plus 8443 as before). `/mobile` redirects to the main page, which has the phone Monitor layout. `https://10.42.43.1:8443/` still works.
+- **Purdue black-and-gold restyle** of Ground Control. It follows indy's spec, is locked to the viewport, and was checked on desktop and phone. Inter v4.1 and JetBrains Mono v2.304 (both SIL OFL 1.1) are bundled in `web/fonts/`.
+- **Review fixes** from a Codex review of the whole branch:
+  - Mounts and tiles are writable under the service: `StateDirectory` and `CacheDirectory`.
+  - The `install-jetson.sh` manifest now includes the new files.
+  - The easy-name installer stages TLS before swapping and rolls back automatically on failure.
+  - SIGTERM runs the normal stop, which sends the serial STOP first.
+  - The new routes check Host and Origin.
+  - The Testing chart hides again when Camera is selected.
+- **Jetson deployed and tuned** (with indy's OK in the project thread):
+  - Release `7cafe34` installed with `deploy/install-gcs.sh`.
+  - roboat.local applied.
+  - The Jetson rebooted into **MAXN**: 12 cores at 2.2 GHz, and `roboat-max-clocks` still locks clocks at boot.
+  - 85 desktop packages purged.
+  - 10 background services and timers disabled.
+  - The apt cache was cleaned.
 
-## Live on the Jetson
+## In progress
 
-All changes were made with the owner's OK in the project thread. Each Pilot release lives in its own directory under `~/roboat-gcs/releases/<commit>`. Each `roboat-live.service.d/9x-*.conf` drop-in points at one release, and the highest number wins.
+- Nothing is running. The integration branch is pushed and waits for a pull request to `main`.
 
-| Service | Runs | Set by |
-|---|---|---|
-| `roboat-live` (Pilot on `https://10.42.43.1:8443/`) | release `ea0491e` | `97-gcs-release-ea0491e.conf` (same ExecStart as `93-zed2-hub-port.conf`, with the second ZED on hub port `4.1.1`) |
-| `roboat-propulsion-lab` (recorder) | release `c530491` | `91-gcs-release-c530491.conf` |
-| `roboat-oak-preview` | `~/roboat-gcs/hardware/oak_preview.py --rotate-180` | `roboat-oak-preview.service.d/50-rotate-180.conf` |
-| `roboat-max-clocks` | `jetson_clocks` once at boot | [deploy/systemd/roboat-max-clocks.service](deploy/systemd/roboat-max-clocks.service) |
+## Blocked (needs the boat or sensors)
 
-Checked after the last restart: the page, health and all three cameras (two ZEDs and the OAK) returned 200, arming without the password returned 401, and status showed Simulation, disarmed and PWM 0/0.
+- ZED, OAK and GPS are not attached at the dorm. Camera routes return 404/503 there, which is expected. Still unchecked: MJPEG frame rate and latency on the real cameras, OAK depth images and statistics, and an outdoor GPS fix with a prefetched satellite map.
+- The checks from the 2026-12-03 water test are still open: steering direction, motor selector, U92 neutral and signal loss, balance values, servo travel. See [docs/hardware.md](docs/hardware.md).
+- The Jetson clock is not synchronized: `timedatectl` reports no sync, and the clock was about 7.5 h behind. NTP needs an uplink with internet access. Fix it before fusing sensors or comparing logs.
 
-To roll back Pilot, delete the highest `9x-gcs-release-*.conf`, run `sudo systemctl daemon-reload`, and restart `roboat-live`. The previous release directory is still in place.
+## Next
 
-## Jetson system tuning (2026-12-04, at the owner's request)
+1. Open a pull request from `claude-project-thread-vrnkg9` to `main` and merge it after review.
+2. On every phone and laptop, trust the **new** CA from `/etc/roboat/tls/roboat-pilot-ca.crt`. The old CA no longer matches. On Windows, use the README steps. Windows `curl` needs `--ssl-no-revoke` with this private CA.
+3. Do the bench check with sensors attached: camera fps and latency in Sensors and Testing, OAK depth, a mount save in Settings, then an Automation run. Automation stays virtual.
+4. G5 (ZED SDK as the single owner of each camera) and G6 (extrinsic checks against measured buoys), from the task manifest.
 
-- **Removed:** the old 8082 LAN Monitor. Its unit is backed up in `~/roboat-gcs/backups/monitor-removed-20261203151307/`, and its code is deleted from `main`.
-- **Desktop off:** the default target is now `multi-user.target`, and `gdm` is stopped. No display was connected. Restore with `sudo systemctl set-default graphical.target`.
-- **Disabled services:** `gnome-remote-desktop`, `iperf3` (an open test server), `kerneloops`, `ModemManager` (it probes `/dev/ttyACM*` and can interfere with the Uno), `bluetooth`, `switcheroo-control`. Re-enable any of them with `sudo systemctl enable --now <name>`. The before-state is in `~/roboat-gcs/backups/slim-20261203151352/`.
-- **Kept:** NetworkManager, wpa_supplicant, tailscaled, ssh, docker/containerd (ROS container), the nvidia services, and avahi.
-- **Clocks:** `roboat-max-clocks` locks CPU, GPU and memory clocks at the power mode's maximum on every boot. The power mode is still **MODE_30W**, with 8 cores at 1.73 GHz and the GPU at 612 MHz. **MAXN** (12 cores, the highest NVIDIA-supported setting) needs a reboot to switch. The NVIDIA tools don't support clocking above MAXN. Undo with `sudo systemctl disable --now roboat-max-clocks` and `sudo jetson_clocks --restore ~/roboat-gcs/backups/slim-20261203151352/l4t_dfs.conf`.
-- **Persistent journal:** `/var/log/journal` now exists, so logs survive a reboot. `last -x` shows five boots on 2026-12-03 with no clean shutdowns. That points to power loss or crashes, and the cause is still unknown. After the next unexpected restart, check `journalctl -b -1 -e`.
+## Decisions
 
-## Uno firmware (flashed 2026-12-03, with the owner's OK)
+- **Mount file in JSON, not YAML.** The standard library reads it, and atomic, versioned saves need no new dependency. Saved versions go to `/var/lib/roboat-gcs/` on the Jetson.
+- **Host aliases.** The server accepts only listener IPs and the configured aliases (`--host-alias` or `ROBOAT_HOST_ALIASES`). DNS-rebinding protection is unchanged for any other name.
+- **roboat.local is published only on the hotspot interface (`end0`).** Avahi sets `allow-interfaces=end0`, so clients never get the uplink, Tailscale or Docker address. Off the hotspot, use Tailscale (`roboat-jetson`).
+- **Port 443** is an iptables redirect to 8443 (`roboat-https-443.service`). Pilot itself still listens on 8443 without extra privileges.
+- **Fonts.** Inter is used for UI text and JetBrains Mono with tabular numbers for live readouts. This follows indy's spec. The fontalternatives.com dense-dashboard article indy linked also ranks Inter as a top pick.
+- **No `apt autoremove`.** It would have removed `python3-serial` and TensorRT 10. Those packages are now marked manual.
+- **Branch name.** The remote already has a `claude` branch, so a `claude/...` branch can't be pushed. Session branches use dashes.
 
-- Sketch from `ea0491e`: 6,580 bytes written and verified by avrdude 7.1 on the Jetson. Hex SHA-256 `f92a3aa7351a12dc64aa4ac4c893fcc14c6a1729222a02c6bdfeb74134f0aa2a`.
-- Backups of each earlier flash, read back from the board, are in `~/firmware-backups/water-fix-20261203140524/` and `~/firmware-backups/motor-select-20261203141834/` on the Jetson. To roll back: stop `roboat-live`, then run `sudo avrdude -p m328p -c arduino -P /dev/serial/by-id/usb-Arduino__www.arduino.cc__0043_0353637333235181E111-if00 -b 115200 -U flash:w:<backup>/uno-before.hex:i`.
-- The firmware and Pilot must be deployed together. The B1 reply now ends ` S1 U1`, and a Pilot older than `ea0491e` rejects it.
+## Unchanged from earlier
 
-## What Pilot does now
+- **Uno firmware** is the `ea0491e` sketch, flashed 2026-12-03: 6,580 bytes, hex SHA-256 `f92a3aa7351a12dc64aa4ac4c893fcc14c6a1729222a02c6bdfeb74134f0aa2a`. Read-back backups are in `~/firmware-backups/` on the Jetson. Pilot `7cafe34` still speaks the `S1 U1` reply. Don't flash without the owner's OK.
+- **Earlier Jetson tuning from 2026-12-04 morning:**
+  - Desktop target off (`multi-user.target`).
+  - Disabled: `gnome-remote-desktop`, `iperf3`, `kerneloops`, `ModemManager`, `bluetooth`, `switcheroo-control`. The before-state is in `~/roboat-gcs/backups/slim-20261203151352/`.
+  - Journal is persistent.
+  - The 8082 LAN Monitor was removed.
+- **Pilot behavior:**
+  - Motor selector and balance.
+  - Minn Kota inversion.
+  - U92 on D10/D11 at 1500 µs ±400 µs.
+  - Xbox X makes one actuator move.
+  - Arming survives tab switches, with a neutral link pause.
+  
+  See [docs/ground-control.md](docs/ground-control.md) and [docs/hardware.md](docs/hardware.md).
 
-- **Motors:** All four, Minn Kotas only, or U92s only. Motors that aren't selected stay at 0, or at U92 neutral.
-- **Minn Kota balance** and **U92 balance** (±30 %) lower the faster side. They are saved per browser.
-- **Minn Kotas:** `LEFT_INVERTED` and `RIGHT_INVERTED` are `true`, because forward and reverse were swapped in the first water test.
-- **U92s:** U92-1 is on D10 (left) and U92-2 is on D11 (right), as Servo pulses at 1500 µs ±400 µs. The Uno writes neutral before attaching each ESC, on disarm and on the 300 ms watchdog. Pilot sends a separate `U1 id L R` frame (reply `OKU id L R`) only to firmware that advertises it.
-- **Xbox X:** one press arms the actuator, makes its single Up/Down move, and disarms.
-- **Simulation:** manual driving moves a simulated boat around the practice buoys over a checkerboard fixed to the water.
-- **GPS map:** a Clear track button, a fading trail with a start dot, a course arrow once the boat has moved more than 2 m in 10 s, and distance since start or since the last clear.
-- **OAK preview:** rotated 180° for the upside-down mount.
+## Rollback
 
-## Confirmed on the boat
+- **Pilot release:** `bash ~/roboat-gcs/current/deploy/install-gcs.sh --rollback` switches back to `ea0491e`, through `~/roboat-gcs/previous`. The earlier hand-made drop-ins are archived in `~/roboat-gcs/backups/install-20261204063730/`.
+- **roboat.local:** the backup is in `/etc/roboat/easy-name-20261204T113751Z.fTiBuM/`. The rollback commands are in [docs/jetson-wifi.md](docs/jetson-wifi.md#ground-control-easy-name). Also restore `avahi-daemon.conf` from the same backup.
+- **MAXN:** `sudo nvpmodel -m 2` sets 30 W again. It needs a reboot.
+- **Debloat:** the package selections, manual list, purge log and the list of disabled units are in `~/roboat-gcs/backups/debloat-20261204T011617Z/`. Re-enable a unit with `sudo systemctl enable --now <unit>`. Reinstall packages with `apt install`; that needs internet.
 
-- The water test on 2026-12-03 found forward and reverse swapped and one Minn Kota faster than the other. After the direction-fix flash, the owner replied "PERFECT". That reply didn't list which checks were done.
-- The replacement port MD30C driver is installed (owner report).
+## Test evidence
 
-## Still to check on the boat
-
-| Item | Check |
-|---|---|
-| Steering after the direction fix | Left and right turns go the right way. If they're swapped, the motor leads are crossed side to side. |
-| Motors selector (`ea0491e`) | In Real time at low thrust, each choice moves only the selected motors. |
-| U92 neutral and signal loss | The ESCs arm at 1500 µs without spinning. Unplugging USB while driving stops them within 0.3 s. 1500 µs is the usual bidirectional-ESC neutral but hasn't been measured on these ESCs. |
-| Balance values | Find the Minn Kota and U92 balance values that make the boat track straight. |
-| Servo | Physical travel and the X press in Real time ([docs/hardware.md](docs/hardware.md#two-position-ds3218mg-servo)). |
-| GPS | An outdoor fix. Indoors there is no fix. |
-| ZED SDK, IMU, live SLAM (MERGE_PLAN T9) | SuperSpeed, a single owner for each camera, the camera-to-hull transform, and NTP before fusing. |
-| Reboot behavior | The Jetson restarted on its own once on 2026-12-03, and the cause is unknown because its journal isn't persistent. After a reboot, phones and laptops may need to rejoin Wi-Fi to get a DHCP address. |
-
-## Remaining merge-plan work
-
-| ID | Status |
-|---|---|
-| T1 docs | Done in this cleanup (README, handoff, U92 docs). |
-| T2 capture Jetson units into `deploy/` and one installer | Open. `deploy/jetson.cmd` still installs the older `roboat-sim` flow. Releases are deployed by hand as described above. |
-| T3 Tailscale listener, T4 Wi-Fi uplink script, T5 network panel | Open. |
-| T6 retire the standalone propulsion page | Open. |
-| T7 retire the 8082 LAN Monitor | Done 2026-12-04. |
-| T8 U92 control | Done, with a simpler design than §7: no separate U92 arm and no `u92-signal.json` gate. The owner asked for the U92s running now. |
-| T9 live localization | Open, needs hardware. |
-| T10 Uno compile in CI | Open. |
-| T11 local cleanup | See the cleanup list in the project thread. |
+- `python -m unittest discover -s tests` passed 295 tests on the Windows laptop at `152da2c`.
+- **Local mock check:** run `python server.py --simulate --simulation-only` on 127.0.0.1:8099. All tabs rendered with no page scroll at 1440×900 and at a 375×812 phone. Inter and JetBrains Mono loaded. `/mobile` redirected to `/#pilot`. An Automation plan, start and stop worked through the page origin with `motor_output: false`, while Pilot stayed disarmed with PWM 0/0. The restyle agent also captured 24 screenshots: 6 tabs at 4 sizes, with no box-shadows, gradients, blur or pill shapes.
+- **Jetson, after the MAXN reboot:**
+  - Power and boot: hostname `roboat`, `NV Power Mode: MAXN`, 12 cores at 2.2016 GHz, no failed units, boot 23.7 s.
+  - Services active: `roboat-live`, `roboat-propulsion-lab`, `roboat-oak-preview`, `roboat-max-clocks`, `roboat-https-443`, `avahi-daemon`, `tailscaled`, `NetworkManager`.
+  - Pilot: Simulation, disarmed, PWM 0/0. `/api/arm` without the password returned 401.
+  - From a hotspot client (the laptop), with the new CA: `https://roboat.local/`, `/api/gcs/health`, `/api/gcs/cameras` and `/api/gcs/automation/state` returned 200, and a foreign Host header returned 403.
+  - Resolution: a raw mDNS query on the hotspot returned only `10.42.43.1`.
+- **Not verified:** a phone on the hotspot, real camera rates, OAK depth, GPS, and serial STOP on an actual service stop with the Uno in Real time.

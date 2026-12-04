@@ -20,3 +20,10 @@ These rules apply to Codex and Claude Code on both developers’ computers. Star
 - Store scored eligibility and points in a versioned rules file. Treat historical rules as practice inputs until the organizers confirm the applicable rules.
 - Run `python -m unittest discover -s tests -v` before calling a change complete. Run the Uno compile check for firmware changes and identify unverified hardware checks.
 - Commit each cohesive change after verification and push it to GitHub when ready. Keep unrelated work and local artifacts out of the commit.
+
+## Current context
+
+- Read [HANDOFF_STATUS.md](HANDOFF_STATUS.md) first. It holds the current state, decisions, rollback and test evidence, and both agents keep it current.
+- Ground Control is at `https://roboat.local` on the hotspot (Tailscale: `roboat-jetson`). Deploy a commit with `deploy/install-gcs.sh RELEASE.tgz COMMIT` from a `git archive`, and roll back with `--rollback`. Ask the owner before deploying, rebooting, or installing anything on the Jetson.
+- The look is fixed: Purdue black and gold with Inter and JetBrains Mono. Green, amber and red are only for hardware state. Keep the shell locked to the viewport, and check desktop and phone.
+- The remote already has a `claude` branch, so a `claude/...` branch can't be pushed. Use dash-separated session branch names.
