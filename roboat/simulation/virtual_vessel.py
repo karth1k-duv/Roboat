@@ -293,6 +293,10 @@ class AutomationRunner:
 
     def state(self):
         with self._lock:
+            if not self._vessel.waypoints and self._anchor_provider is not None:
+                anchor = self._anchor_provider()
+                if anchor is not None:
+                    self._vessel.anchor = _coordinates(anchor, "Anchor")
             state = self._vessel.state()
             state["worker_running"] = self._worker is not None and self._worker.is_alive()
             return state

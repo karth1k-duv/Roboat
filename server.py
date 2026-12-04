@@ -727,6 +727,7 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(200, result)
 
     def automation_post(self, action):
+        body, body_error = self.gcs_command_body(8192, required=action == "plan")
         if action not in ("plan", "start", "pause", "stop"):
             self.reply(404, {"error": "Unknown automation route."})
             return
@@ -738,10 +739,11 @@ class PilotHandler(BaseHTTPRequestHandler):
         if runner is None:
             self.reply(503, {"error": "Automation is unavailable."})
             return
+        if body_error is not None:
+            self.reply(body_error.status, {"error": body_error.message})
+            return
         try:
-            result = runner.plan(self.read_body(max_bytes=8192)) if action == "plan" else getattr(runner, action)()
-        except Rejected as error:
-            self.reply(error.status, {"error": error.message})
+            result = runner.plan(body) if action == "plan" else getattr(runner, action)()
         except ValueError as error:
             self.reply(400, {"error": str(error)})
         else:
@@ -758,6 +760,18 @@ class PilotHandler(BaseHTTPRequestHandler):
             return body
         except (ValueError, RecursionError, OSError) as error:
             raise Rejected(400, "Invalid command body.") from error
+
+    def gcs_command_body(self, max_bytes, *, required=False):
+        # Consume a bounded request before replying. Closing with unread bytes
+        # can reset the connection before the browser receives the error.
+        try:
+            if self.headers.get("Transfer-Encoding") is not None:
+                raise Rejected(400, "Invalid command body.")
+            if not required and self.headers.get("Content-Length", "0") == "0":
+                return {}, None
+            return self.read_body(max_bytes=max_bytes), None
+        except Rejected as error:
+            return None, error
 
     def gcs_scheme(self):
         return "https" if self.server.tls is not None else "http"
@@ -829,6 +843,8 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.gcs_lab("GET")
 
     def gcs_prefetch(self, *, write=False):
+        if write:
+            body, body_error = self.gcs_command_body(512)
         if self.gcs_host() is None:
             return
         if write:
@@ -845,11 +861,7 @@ class PilotHandler(BaseHTTPRequestHandler):
         if not write:
             self.reply(200, cache.prefetch_status())
             return
-        try:
-            if self.headers.get("Transfer-Encoding") is not None:
-                raise ValueError
-            body = self.read_body() if int(self.headers.get("Content-Length", "0")) != 0 else {}
-        except (Rejected, ValueError):
+        if body_error is not None:
             self.reply(400, {"error": "Send a JSON object of at most 512 bytes."})
             return
         if "lat" not in body and "lon" not in body:

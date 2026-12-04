@@ -82,6 +82,7 @@ let waypoints = [];
 let dirty = false;
 let revision = 0;
 let drag;
+let draftAnchor;
 let zoom = 18;
 let offlineTiles = false;
 let overviewRequest;
@@ -105,7 +106,7 @@ function project({ lat, lon }, worldSize) {
 }
 
 function view() {
-  const anchor = state?.anchor ?? { lat: 39.774, lon: -86.176 };
+  const anchor = draftAnchor ?? drag?.anchor ?? state?.anchor ?? { lat: 39.774, lon: -86.176 };
   const worldSize = tileSize * 2 ** zoom;
   const [east, south] = project(anchor, worldSize);
   const width = canvas.clientWidth;
@@ -277,6 +278,7 @@ function renderList(focusIndex, focusAction) {
     const down = button(actions, "Down", () => move(1), `Move waypoint ${index + 1} down`);
     const remove = button(actions, "Delete", () => {
       waypoints.splice(index, 1);
+      if (!waypoints.length) draftAnchor = undefined;
       markEdited();
       renderList(Math.min(index, waypoints.length - 1), "Delete");
       if (!waypoints.length) commands.plan.focus();
@@ -306,7 +308,7 @@ canvas.addEventListener("pointerdown", event => {
   const [x, y] = pointerPosition(event);
   const { point } = view();
   let nearest = 17;
-  drag = { id: event.pointerId, x, y, index: -1, moved: false };
+  drag = { id: event.pointerId, x, y, index: -1, moved: false, anchor: state.anchor };
   waypoints.forEach((waypoint, index) => {
     const [px, py] = point(waypoint);
     const distance = Math.hypot(px - x, py - y);
@@ -334,6 +336,7 @@ canvas.addEventListener("pointerup", event => {
   if (drag.index < 0 && !drag.moved && Math.hypot(x - drag.x, y - drag.y) < 4 &&
       x >= 0 && x < width && y >= 0 && y < height) {
     if (waypoints.length < 50) {
+      draftAnchor ??= drag.anchor;
       waypoints.push(geo(x, y));
       commandError = "";
       markEdited();
@@ -385,8 +388,9 @@ async function send(action) {
   if (sending || (action === "plan" && (!radius.reportValidity() || !speed.reportValidity()))) return;
   const sentRevision = revision;
   const body = action === "plan" ? {
+    anchor: draftAnchor ?? state?.anchor,
     waypoints, arrival_radius_m: radius.valueAsNumber, speed_limit: speed.valueAsNumber,
-  } : {};
+  } : undefined;
   sending = true;
   pollRequest?.abort();
   for (const control of Object.values(commands)) control.disabled = true;
@@ -398,7 +402,10 @@ async function send(action) {
       headers: { "Content-Type": "application/json", "X-Pilot-Password": document.querySelector("#password").value },
       body: JSON.stringify(body),
     });
-    if (action === "plan" && sentRevision === revision) dirty = false;
+    if (action === "plan" && sentRevision === revision) {
+      dirty = false;
+      draftAnchor = undefined;
+    }
     update(next);
     pollError = "";
   } catch (error) {

@@ -17,7 +17,8 @@ class AutomationHttpTest(unittest.TestCase):
         scope = ExitStack()
         self.addCleanup(scope.close)
         self.control = Control(100, simulated=True, pilot_password=self.password, simulation_only=True)
-        self.runner = AutomationRunner()
+        self.anchor = None
+        self.runner = AutomationRunner(anchor_provider=lambda: self.anchor)
         scope.callback(self.runner.close)
         self.server = scope.enter_context(PilotServer(("127.0.0.1", 0), self.control, {}, automation=self.runner))
         worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
@@ -27,14 +28,14 @@ class AutomationHttpTest(unittest.TestCase):
         lat, lon = to_geo(0, 25)
         self.plan = {"waypoints": [{"lat": lat, "lon": lon}], "arrival_radius_m": 2, "speed_limit": 0.5}
 
-    def call(self, method, action, *, password=None, body=None, headers=None):
+    def call(self, method, action, *, password=None, body=None, headers=None, raw=None):
         sent = dict(headers or {})
-        raw = None
         if password is not None:
             sent["X-Pilot-Password"] = password
         if method == "POST":
             sent["Content-Type"] = "application/json"
-            raw = json.dumps({} if body is None else body)
+            if raw is None and body is not None:
+                raw = json.dumps(body)
         conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
         try:
             conn.request(method, self.path + action, raw, sent)
@@ -58,7 +59,7 @@ class AutomationHttpTest(unittest.TestCase):
         for action in ("plan", "start", "pause", "stop"):
             for password in (None, "wrong-key"):
                 with self.subTest(action=action, password=password):
-                    body = self.plan if action == "plan" else None
+                    body = self.plan if action == "plan" else {}
                     status, reply = self.call("POST", action, body=body, password=password)
                     self.assertEqual(status, 401)
                     self.assertEqual(reply["error"], "Check the pilot password.")
@@ -70,15 +71,30 @@ class AutomationHttpTest(unittest.TestCase):
         self.assertIs(state["motor_output"], False)
         self.assertEqual(self.call("GET", "state", headers={"Host": "invalid.test"})[0], 403)
 
+    def test_waypoint_planning_uses_the_displayed_anchor_after_gps_moves(self):
+        self.anchor = (41.0, -87.0)
+        idle = self.state()
+        self.assertEqual(idle["anchor"], {"lat": 41.0, "lon": -87.0})
+        self.assertEqual((idle["pose"]["lat"], idle["pose"]["lon"]), self.anchor)
+        lat, lon = to_geo(0, 25, self.anchor)
+        self.anchor = (42.0, -87.0)
+
+        status, plan = self.post("plan", {"anchor": idle["anchor"], "waypoints": [{"lat": lat, "lon": lon}]})
+        self.assertEqual(status, 200, plan)
+        self.assertEqual(plan["anchor"], idle["anchor"])
+        self.assertEqual(self.state()["anchor"], idle["anchor"])
+
     def test_plan_moves_only_the_virtual_vessel_and_stop_joins_the_worker(self):
         targets = self.pilot_outputs()
         status, ready = self.post("plan", self.plan)
         self.assertEqual(status, 200)
         self.assertEqual(ready["status"], "ready")
+        self.assertIs(ready["motor_output"], False)
         self.assertEqual(self.pilot_outputs(), targets)
         status, started = self.post("start")
         self.assertEqual(status, 200)
         self.assertTrue(started["worker_running"])
+        self.assertIs(started["motor_output"], False)
 
         deadline = time.monotonic() + 2
         while True:
@@ -96,11 +112,13 @@ class AutomationHttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(paused["status"], "paused")
         self.assertFalse(paused["worker_running"])
+        self.assertIs(paused["motor_output"], False)
         self.assertEqual(self.post("start")[0], 200)
         status, stopped = self.post("stop")
         self.assertEqual(status, 200)
         self.assertEqual(stopped["status"], "stopped")
         self.assertFalse(stopped["worker_running"])
+        self.assertIs(stopped["motor_output"], False)
         time.sleep(0.22)
         self.assertEqual(self.state(), stopped)
         self.assertEqual(self.pilot_outputs(), targets)
@@ -112,3 +130,10 @@ class AutomationHttpTest(unittest.TestCase):
         self.assertIn("1 to 50 waypoints", reply["error"])
         self.assertEqual(self.call("GET", "unknown")[0], 404)
         self.assertEqual(self.post("unknown")[0], 404)
+
+    def test_malformed_body_preserves_authentication_and_leaves_state_unchanged(self):
+        for action in ("plan", "start"):
+            with self.subTest(action=action):
+                self.assertEqual(self.call("POST", action, raw="{")[0], 401)
+                self.assertEqual(self.call("POST", action, password=self.password, raw="{")[0], 400)
+        self.assertEqual(self.state()["status"], "idle")

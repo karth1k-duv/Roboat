@@ -217,8 +217,12 @@ class PilotTileRouteTest(TileHTTPTestCase):
         finally:
             conn.close()
 
-    def test_tile_route_proxies_jpeg_and_rejects_invalid_path(self):
-        self.assertEqual(self.call("GET", SATELLITE_ROUTE + "17/34000/50000.jpg"), (200, "image/jpeg", JPEG))
+    def test_tile_route_serves_cached_jpeg_with_upstream_offline(self):
+        route = SATELLITE_ROUTE + "17/34000/50000.jpg"
+        self.assertEqual(self.call("GET", route), (200, "image/jpeg", JPEG))
+        self.upstream.shutdown()
+        self.upstream.server_close()
+        self.assertEqual(self.call("GET", route), (200, "image/jpeg", JPEG))
         self.assertEqual(self.call("GET", SATELLITE_ROUTE + "3/8/0.jpg")[0], 404)
         self.assertEqual(self.upstream.requests, [("/17/50000/34000", "Roboat-GCS/1.0")])
 
