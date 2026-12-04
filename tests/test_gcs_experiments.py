@@ -16,6 +16,7 @@ from roboat.propulsion.acquisition import experiment_samples, run_simulation
 from roboat.propulsion.analysis import analyze
 from roboat.propulsion.lab import make_server
 from roboat.propulsion.recording import CATEGORIES, TEST_TYPES, TrialConflict, TrialRecorder, records_csv
+from roboat.telemetry.gcs_sources import poll_auxiliary
 
 
 CAMERA = {"category": "camera", "test_type": "exposure", "notes": "Dock glare", "sources": ["camera"]}
@@ -61,6 +62,45 @@ class CatalogTests(unittest.TestCase):
         status["categories"][0]["experiments"].clear()
         self.assertTrue(CATEGORIES["propulsion"]["experiments"])
 
+    def test_source_status_covers_every_catalog_source(self):
+        recorder = self.recorder
+        recorder.idle_reasons["imu"] = "No IMU adapter running."
+        recorder.ingest_sample("gps", "usb", 100.0, True, {"provenance": "measured"})
+        recorder.ingest_sample("motor", "pilot", 98.0, True, {"provenance": "controller_feedback"})
+        recorder.ingest_sample("safety", "pilot", 100.0, False,
+                               {"provenance": "unavailable", "reason": "Pilot is in Simulation mode."})
+        recorder.ingest_sample("network", "pilot", 100.0, False,
+                               {"provenance": "unavailable", "status": "offline"})
+        recorder.ingest_sample("system", "host", 100.0, False, {"provenance": "unavailable"})
+        with patch("roboat.propulsion.recording.time.time", return_value=100.0):
+            status = recorder.snapshot()
+        reason = "No sensor fitted (voltage, current, RPM, temperature)"
+        self.assertEqual(status["source_status"], {
+            "gps": {"state": "live", "reason": None},
+            "motor": {"state": "stale", "reason": "No update for 2 s"},
+            "safety": {"state": "invalid", "reason": "Pilot is in Simulation mode."},
+            "network": {"state": "invalid", "reason": "Offline"},
+            "system": {"state": "invalid", "reason": "Invalid observation"},
+            "measurements": {"state": "not_fitted", "reason": reason},
+            "imu": {"state": "not_configured", "reason": "No IMU adapter running."},
+            "camera": {"state": "waiting", "reason": "No observation received yet"},
+        })
+        self.assertIn({"id": "measurements", "label": "Electrical and RPM measurements",
+                       "unavailable_reason": reason}, status["source_catalog"])
+        self.assertEqual(status["latest"]["motor"]["data"]["reason"], "Stale observation")
+
+    def test_invalid_status_codes_read_as_text_and_heartbeats_stay_current(self):
+        recorder = self.recorder
+        recorder.ingest_sample("gps", "usb-gnss", 100.0, False, {"provenance": "unavailable", "status": "no_fix"})
+        with patch("roboat.propulsion.recording.time.time", return_value=100.5):
+            gps = recorder.snapshot()["source_status"]["gps"]
+        self.assertEqual(gps, {"state": "invalid", "reason": "Receiver connected; no satellite fix"})
+        # An unchanged invalid source that keeps reporting never turns stale.
+        for at in (101.0, 101.5, 102.0, 102.5, 103.0, 103.5):
+            recorder.ingest_sample("gps", "usb-gnss", at, False, {"provenance": "unavailable", "status": "no_fix"})
+        with patch("roboat.propulsion.recording.time.time", return_value=103.9):
+            self.assertEqual(recorder.snapshot()["source_status"]["gps"]["state"], "invalid")
+
     def test_start_validation_is_explicit(self):
         cases = (
             ({**CAMERA, "category": "sonar"}, "category"),
@@ -82,6 +122,49 @@ class CatalogTests(unittest.TestCase):
                 self.recorder.start(request)
         self.assertIsNone(self.recorder.snapshot()["active"])
         self.assertEqual(list(self.root.iterdir()), [])
+
+
+class AuxiliarySourceTests(unittest.TestCase):
+    def test_pilot_observations_heartbeat_twice_per_system_and_camera_sample(self):
+        seconds = 0
+        done = Event()
+        paths = []
+        rows = []
+
+        def wait(delay):
+            nonlocal seconds
+            seconds += delay
+            if seconds == 2:
+                done.set()
+
+        def get(_port, path):
+            paths.append((seconds, path))
+            if path == "/api/gcs/cameras":
+                return {"cameras": [{"name": "OAK", "valid": True}]}
+            if seconds == 1.5:
+                raise OSError("offline")
+            return {"simulated": True}
+
+        done.wait = wait
+        recorder = TrialRecorder(".", "test-revision")
+        with patch.object(recorder, "ingest_sample", side_effect=lambda *row: rows.append(row)), patch(
+            "roboat.telemetry.gcs_sources.SystemHealth.sample", return_value={"cpu_percent": 12},
+        ):
+            poll_auxiliary(recorder, done, 8080, get=get, clock=lambda: 100 + seconds,
+                           monotonic=lambda: seconds)
+        self.assertEqual([at for at, path in paths if path == "/api/status"], [0, 0.5, 1, 1.5])
+        for kind in ("system", "camera"):
+            self.assertEqual([row[2] for row in rows if row[0] == kind], [100, 101])
+        safety = [row[2:] for row in rows if row[0] == "safety"]
+        self.assertEqual([row[0] for row in safety], [100, 100.5, 101, 101.5])
+        self.assertEqual(safety[0][1:], (False, {
+            "provenance": "unavailable", "reason": "Pilot is in Simulation mode; live safety state is unavailable.",
+        }))
+        self.assertEqual(safety[0][1:], safety[1][1:])
+        self.assertEqual(safety[0][1:], safety[2][1:])
+        self.assertEqual(safety[-1][1:], (False, {
+            "provenance": "unavailable", "reason": "Pilot status is unreachable.",
+        }))
 
 
 class ExperimentRecordingTests(unittest.TestCase):

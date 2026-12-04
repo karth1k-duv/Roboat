@@ -4,7 +4,8 @@ const $ = (root, selector) => root.querySelector(selector);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
 const esc = encodeURIComponent;
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : "—";
-const sourceLabel = (record, simulated) => record?.valid !== true ? "Unavailable" : (simulated || record.data?.provenance === "simulated" ? "Simulated" : record.data?.provenance === "controller_feedback" ? "Controller feedback" : "Measured");
+const sourceStates = new Map([["live","Live"],["stale","Stale"],["invalid","Invalid"],["not_fitted","Not fitted"],["not_configured","Not configured"],["waiting","No data yet"]]);
+const sourceLabel = (record, simulated, health) => record?.valid !== true ? sourceStates.get(health?.state) || "Unavailable" : (simulated || record.data?.provenance === "simulated" ? "Simulated" : record.data?.provenance === "controller_feedback" ? "Controller feedback" : "Measured");
 const measurements = [
   ["Speed", "gps", "ground_speed_mps", "m/s"], ["Yaw rate", "imu", "yaw_rate_dps", "°/s"],
   ["Voltage", "measurements", "voltage_v", "V"], ["Current", "measurements", "current_a", "A"],
@@ -36,6 +37,7 @@ function mountTesting(root) {
   const msg = (s, error = false) => { const n = $(root, "[data-message]"); n.textContent = s; n.dataset.error = String(error); };
   function fill(select, items, placeholder) { const signature=JSON.stringify([placeholder,items]); if(select.dataset.signature===signature)return; const old=select.value, frag = document.createDocumentFragment(); frag.append(new Option(placeholder, "")); for (const x of items) frag.append(new Option(x.label, x.id)); select.replaceChildren(frag); select.dataset.signature=signature; if (items.some(x => x.id === old)) select.value = old; }
   function choices() { return status?.categories?.length ? status.categories : [{id:"propulsion",label:"Propulsion",experiments:status?.test_types || [],sources:["gps","imu","motor","measurements"]}]; }
+  function checkboxLabel(id) { const name=status?.source_catalog?.find(row=>row.id===id)?.label || id, health=status?.source_status?.[id], state=sourceStates.get(health?.state); return " "+name+(state?" · "+state+(health.reason?": "+health.reason:""):""); }
   function renderCategories() {
     const cats = choices(); fill(category, cats, "Select category"); if (!category.value && cats.length) category.value = cats[0].id;
     const c = cats.find(x => x.id === category.value), experiments = c?.experiments || (category.value === "propulsion" ? status?.test_types || [] : []);
@@ -46,7 +48,8 @@ function mountTesting(root) {
     const selected = configs.find(x => x.id === $(root,"[data-config]").value); const allowed = selected?.diagnostic_motors || [];
     fill($(root,"[data-motor]"), (status?.motors || []).filter(x => allowed.includes(x.id)), "Select motor");
     const sourceBox = $(root,"[data-sources]"), sources = c?.sources || [], signature=JSON.stringify(sources);
-    if(sourceBox.dataset.sources!==signature||sourceCategory!==category.value){const old=new Map([...sourceBox.querySelectorAll("input")].map(input=>[input.value,input.checked]));sourceBox.replaceChildren(...sources.map(id=>{const label=el("label"),input=el("input");input.type="checkbox";input.value=id;input.checked=sourceCategory!==category.value?true:(old.has(id)?old.get(id):true);label.append(input,document.createTextNode(" "+id));return label;}));sourceBox.dataset.sources=signature;sourceCategory=category.value;}
+    if(sourceBox.dataset.sources!==signature||sourceCategory!==category.value){const old=new Map([...sourceBox.querySelectorAll("input")].map(input=>[input.value,input.checked]));sourceBox.replaceChildren(...sources.map(id=>{const label=el("label"),input=el("input");input.type="checkbox";input.value=id;input.checked=sourceCategory!==category.value?true:(old.has(id)?old.get(id):true);label.append(input,el("span",checkboxLabel(id)));return label;}));sourceBox.dataset.sources=signature;sourceCategory=category.value;}
+    for(const label of sourceBox.children){const text=checkboxLabel(label.firstElementChild.value), span=label.lastElementChild;if(span.textContent!==text)span.textContent=text;}
     const active = status?.active; $(root,"[data-active]").hidden = !active; form.hidden = Boolean(active);
     const recorder=$(root,"[data-recorder]"); recorder.textContent=online?"Recorder online":"Recorder offline"; recorder.dataset.state=online?"online":"offline";
     if (active) $(root,"[data-runid]").textContent = active.run_id;
@@ -56,7 +59,7 @@ function mountTesting(root) {
   function drawLive() {
     const latest=status?.latest || {}; const box=$(root,"[data-live]"); box.replaceChildren();
     const vals=[];
-    for (const [label,key,field,unit] of measurements) { const rec=latest[key], value=rec?.valid===true?rec.data?.[field]:null; const item=el("article",undefined,"gcs-reading"); item.append(el("span",label),el("strong",fmt(value,field.includes("pwm")?0:2)),el("small",unit+" · "+sourceLabel(rec,status?.simulated))); box.append(item); vals.push(Number.isFinite(value)?value:null); }
+    for (const [label,key,field,unit] of measurements) { const rec=latest[key], value=rec?.valid===true?rec.data?.[field]:null; const item=el("article",undefined,"gcs-reading"); item.append(el("span",label),el("strong",fmt(value,field.includes("pwm")?0:2)),el("small",unit+" · "+sourceLabel(rec,status?.simulated,status?.source_status?.[key]))); box.append(item); vals.push(Number.isFinite(value)?value:null); }
     $(root,"[data-live-mode]").textContent = !online ? "No live readings" : status?.simulated ? "Simulation" : "Live boat";
     history.push(vals); if(history.length>40) history.shift();
     const canvas=$(root,"[data-live-chart]"), rect=canvas.getBoundingClientRect(), dpr=Math.min(devicePixelRatio||1,2); if(rect.width<100) return;

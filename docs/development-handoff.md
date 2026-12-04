@@ -4,6 +4,8 @@ Use this page to resume work across coding and review sessions. Keep current dec
 
 ## Current state
 
+- **2026-12-03, branch `gcs/testing-sensors` (not deployed):** Ground Control shows recorder source states and reasons, and electrical/RPM reads "No sensor fitted". Motor and safety polling re-publish unchanged Pilot observations every 0.5 s, so an idle Pilot no longer shows a stale Uno card. The OAK preview (`--imu-output`, `--imu-rate`) and lab (`--oak-imu`) have opt-in IMU file flags; the deployed services do not pass them yet. Offline fakes cover Pilot cadence, recorder states, the IMU file lifecycle, and JPEG publishing during IMU failures. The deployed services still need an onboard check of IMU sampling, yaw sign, and preview continuity. [Propulsion Lab guide](propulsion-testing.md) · [OAK preview tests](../tests/test_oak_preview.py) · [Recorder source tests](../tests/test_gcs_experiments.py)
+
 - **2026-12-03:** `main` was unified per [MERGE_PLAN.md](../MERGE_PLAN.md) and is deployed. Pilot `ea0491e` and its matching Uno firmware are live: Motors selector, per-pair balance, U92s on D10/D11, reversed Minn Kota direction, one-press Xbox X servo, Simulation drive, and GPS Clear track. [HANDOFF_STATUS.md](../HANDOFF_STATUS.md) is the current deploy record and the list of open boat checks.
 
 - The [software plan](software-plan.md) defines the delivery order and acceptance criteria. The [competition inventory](competition-requirements.md) records the hardware baseline and which 2027 scoring details still need organizer confirmation.

@@ -13,7 +13,7 @@ from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 
 from roboat.propulsion.acquisition import acquire_adapter, poll_motor, run_simulation
-from roboat.propulsion.recording import REPLAY_LIMIT, TrialConflict, TrialRecorder, records_csv
+from roboat.propulsion.recording import REPLAY_LIMIT, SOURCES, TrialConflict, TrialRecorder, records_csv
 from roboat.telemetry.gcs_sources import poll_auxiliary
 
 
@@ -208,8 +208,22 @@ def start_sources(recorder, args, shutdown):
         Thread(target=target, args=(recorder, shutdown, *args), kwargs=kwargs, daemon=True).start()
 
     if args.simulate:
+        recorder.idle_reasons.update(dict.fromkeys(
+            SOURCES, "Simulation publishes only while a recording that selects this source is active.",
+        ))
         worker(run_simulation)
         return
+    if args.no_pilot:
+        recorder.idle_reasons.update(dict.fromkeys(
+            ("motor", "network", "safety"), "Pilot polling is disabled (--no-pilot).",
+        ))
+    if not args.gps_port:
+        recorder.idle_reasons["gps"] = "No GPS port configured (--gps-port)."
+    if not (args.oak_imu or args.zed or args.zed_serial is not None):
+        recorder.idle_reasons["imu"] = (
+            "No IMU adapter running. The OAK-D Pro W IMU needs --oak-imu; "
+            "the ZED IMU needs the ZED SDK, which this boat does not use."
+        )
     worker(poll_auxiliary, args.pilot_port, pilot=not args.no_pilot)
     if not args.no_pilot:
         worker(poll_motor, args.pilot_port)
@@ -217,7 +231,11 @@ def start_sources(recorder, args, shutdown):
         from roboat.sensors.gps import iter_gps
 
         worker(acquire_adapter, "gps", "usb-gnss", iter_gps, args.gps_port, baud=args.gps_baud)
-    if args.zed or args.zed_serial is not None:
+    if args.oak_imu:
+        from roboat.sensors.oak_imu import iter_oak_imu
+
+        worker(acquire_adapter, "imu", "OAK-D Pro W IMU", iter_oak_imu, args.oak_imu)
+    elif args.zed or args.zed_serial is not None:
         from roboat.sensors.zed_imu import iter_zed_imu
 
         worker(acquire_adapter, "imu", "zed-imu", iter_zed_imu, serial_number=args.zed_serial)
@@ -239,9 +257,12 @@ def main():
     parser.add_argument("--gps-baud", type=int, default=38400)
     parser.add_argument("--zed", action="store_true", help="Enable optional ZED SDK IMU acquisition.")
     parser.add_argument("--zed-serial", type=int, help="Select a ZED camera by serial number and enable its IMU.")
+    parser.add_argument("--oak-imu", type=Path, help="Read the IMU JSON published by oak_preview --imu-output.")
     args = parser.parse_args()
-    if args.simulate and (args.gps_port or args.zed or args.zed_serial is not None):
+    if args.simulate and (args.gps_port or args.zed or args.zed_serial is not None or args.oak_imu):
         parser.error("Simulation cannot be combined with hardware sources.")
+    if args.oak_imu and (args.zed or args.zed_serial is not None):
+        parser.error("Choose one IMU source: --oak-imu or --zed/--zed-serial.")
     if not 1 <= args.port <= 65535 or not 1 <= args.pilot_port <= 65535 or args.gps_baud <= 0:
         parser.error("Use valid TCP ports and a positive GPS baud rate.")
     if args.port == args.pilot_port and not (args.no_pilot or args.simulate):

@@ -114,7 +114,20 @@ function card(parent, name, details, state) {
 }
 
 const latest = kind => overview.lab?.latest?.[kind];
+const sourceStatus = kind => overview.lab?.source_status?.[kind];
+const sourceBadges = new Map([
+  ["live", "Valid"], ["stale", "Stale"], ["invalid", "Invalid"], ["not_fitted", "Not fitted"],
+  ["not_configured", "Not configured"], ["waiting", "No data yet"],
+]);
 const dataOf = record => record?.valid === true ? record.data || {} : {};
+function pilotReading(kind, value, unit, places) {
+  if (Number.isFinite(value)) return available(value, unit, places);
+  const state = sourceStatus(kind)?.state;
+  if (kind === "imu" && state === "not_configured" && sourceStatus(kind)?.reason?.startsWith("No IMU adapter")) {
+    return "No IMU adapter";
+  }
+  return state === "live" ? "Unavailable" : sourceBadges.get(state) || "Unavailable";
+}
 const count = value => Number.isInteger(value) && value >= 0 ? String(value) : "Unavailable";
 const disconnected = new Set(["serial_unavailable", "pyserial_missing", "controller_serial_rejected"]);
 // Explain the GNSS receiver state without ever treating an invalid or stale record as a fix.
@@ -122,7 +135,10 @@ const disconnected = new Set(["serial_unavailable", "pyserial_missing", "control
 // status "stale" when RMC sentences stop arriving.
 function gnssState(record) {
   if (!overview.lab) return { label: "Recorder offline", badge: "Unavailable", current: false };
-  if (!record) return { label: "Never connected", badge: "Never connected", current: false };
+  if (!record) {
+    const health = sourceStatus("gps");
+    return { label: health?.reason || "Never connected", badge: sourceBadges.get(health?.state) || "Never connected", current: false };
+  }
   const data = record.data || {};
   if (record.valid === true) {
     const simulated = overview.lab.simulated === true || data.provenance === "simulated";
@@ -137,7 +153,7 @@ function gnssState(record) {
 }
 const inventoryMap = {
   gps: ["u-blox NEO-M9N", "GNSS via USB"],
-  imu: ["Inertial measurements", "ZED IMU adapter"],
+  imu: ["Inertial measurements", "OAK-D Pro W IMU (DepthAI)"],
   motor: ["Arduino Uno", "Pilot controller feedback"],
   measurements: ["Electrical and motor instruments", "Measured voltage, current, RPM and temperature"],
 };
@@ -152,7 +168,8 @@ function render() {
   list($("[data-pilot-readings]"), [
     ["Ground speed", speed], ["GPS fix", gnss.label],
     ["Course over ground", heading], ["GPS accuracy", available(gps.horizontal_accuracy_m, " m")],
-    ["IMU yaw rate", available(imu.yaw_rate_dps, "°/s")], ["Battery voltage", available(power.voltage_v, " V", 2)],
+    ["IMU yaw rate", pilotReading("imu", imu.yaw_rate_dps, "°/s")],
+    ["Battery voltage", pilotReading("measurements", power.voltage_v, " V", 2)],
     ["CPU activity", available(system.cpu_percent, "%", 0)], ["GPU activity", available(system.gpu_percent, "%", 0)],
     ["Browser round trip", available(latency, " ms", 0)], ["Data source", simulated ? "Simulation" : overview.lab ? "Live observations" : "Recorder offline"],
   ]);
@@ -174,14 +191,17 @@ function render() {
     for (const [kind, [title, meaning]] of Object.entries(inventoryMap)) {
       const record = latest(kind);
       const data = dataOf(record);
+      const health = sourceStatus(kind);
       const timestamp = record?.capture_seconds;
       const details = [
         ["Stream", meaning], ["Source", record?.source || "Unavailable"], ["Sample rate", available(record?.rate_hz, " Hz")],
         ["Timestamp", Number.isFinite(timestamp) ? new Date(timestamp * 1000).toLocaleTimeString() : "Unavailable"],
-        ["Data age", available(record?.age_seconds, " s")], ["Status", data.status || record?.data?.reason || "Unavailable"],
+        ["Data age", available(record?.age_seconds, " s")],
+        ["Status", health?.reason ?? (data.status || record?.data?.reason || (health?.state === "live" ? "Valid" : "Unavailable"))],
         ["Error count", available(record?.error_count, "", 0)], ["Recording", overview.lab?.active?.sources?.includes(kind) ? "Selected" : "Idle or unselected"],
       ];
-      let state = record?.valid ? (data.provenance === "simulated" ? "Simulated" : "Valid") : "Unavailable";
+      let state = record?.valid && data.provenance === "simulated" ? "Simulated"
+        : sourceBadges.get(health?.state) || (record?.valid ? "Valid" : "Unavailable");
       if (kind === "gps") {
         // Receiver diagnostics stay visible indoors; position and speed only come from valid fixes.
         const gnss = gnssState(record), raw = gnss.current ? record.data || {} : {};

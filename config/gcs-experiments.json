@@ -4,7 +4,7 @@
     {"id": "gps", "label": "GPS receiver", "stale_after_s": 3.0},
     {"id": "imu", "label": "IMU", "stale_after_s": 1.0},
     {"id": "motor", "label": "Pilot motor feedback", "stale_after_s": 1.0},
-    {"id": "measurements", "label": "Electrical and RPM measurements", "stale_after_s": 3.0},
+    {"id": "measurements", "label": "Electrical and RPM measurements", "stale_after_s": 3.0, "unavailable_reason": "No sensor fitted (voltage, current, RPM, temperature)"},
     {"id": "camera", "label": "Camera stream health", "stale_after_s": 2.0},
     {"id": "network", "label": "Network link", "stale_after_s": 3.0},
     {"id": "system", "label": "Computer health", "stale_after_s": 5.0},

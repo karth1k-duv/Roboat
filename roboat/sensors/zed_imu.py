@@ -7,13 +7,23 @@ import time
 
 POLL_SECONDS = 0.01
 STALE_SECONDS = 3.0
+HEARTBEAT_SECONDS = 0.5
 FRAME = "zed_imu_x_forward_y_left_z_up"
+UNAVAILABLE_REASONS = {
+    "zed_sdk_unavailable": (
+        "ZED SDK (pyzed) is not installed; the ZED 2i cameras run as V4L2 previews on this boat."
+    ),
+    "camera_unavailable": "ZED camera could not be opened.",
+    "imu_unavailable": "This ZED reports no IMU.",
+    "stale": "ZED IMU stopped delivering samples.",
+}
 
 
 def _unavailable(status, serial_number):
     received = time.time()
     return received, False, {
-        "status": status, "serial_number": serial_number, "frame": FRAME,
+        "status": status, "reason": UNAVAILABLE_REASONS[status],
+        "serial_number": serial_number, "frame": FRAME,
         "angular_velocity_dps": None, "acceleration_mps2": None, "yaw_rate_dps": None,
         "received_seconds": received, "time_source": "host_receive",
     }
@@ -33,6 +43,9 @@ def iter_zed_imu(serial_number=None, shutdown=None):
         import pyzed.sl as sl
     except (ImportError, OSError):
         yield _unavailable("zed_sdk_unavailable", serial_number)
+        if shutdown is not None:
+            while not done.wait(HEARTBEAT_SECONDS):
+                yield _unavailable("zed_sdk_unavailable", serial_number)
         return
 
     while not done.is_set():
@@ -63,7 +76,7 @@ def iter_zed_imu(serial_number=None, shutdown=None):
 
         if not done.is_set():
             yield _unavailable(status, source_serial)
-            done.wait(1)
+            done.wait(HEARTBEAT_SECONDS)
 
 
 def _read_imu(sl, camera, serial_number, done):
