@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import struct
 import sys
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -24,6 +25,36 @@ GNSS_CAPTURE_TIME = datetime(2026, 12, 2, 15, 43, 45, 250000, timezone.utc).time
 
 
 class GpsTest(unittest.TestCase):
+    def test_ubx_rate_frame_bytes_and_checksum(self):
+        self.assertEqual(gps.ubx_cfg_rate(5), bytes.fromhex("b5 62 06 08 06 00 c8 00 01 00 01 00 de 6a"))
+        self.assertEqual(gps.ubx_cfg_rate(10), bytes.fromhex("b5 62 06 08 06 00 64 00 01 00 01 00 7a 12"))
+        for rate in (0, 11, 5.0, True):
+            with self.subTest(rate=rate), self.assertRaises(ValueError):
+                gps.ubx_cfg_rate(rate)
+
+    def test_rate_command_is_sent_once_and_ubx_payload_is_skipped(self):
+        serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
+        port = serial.Serial.return_value.__enter__.return_value
+        port.write.return_value = 14
+        ack = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
+        embedded = sentence(FIX)
+        body = struct.pack("<BBH", 0x01, 0x07, len(embedded)) + embedded
+        binary = b"\xb5\x62" + body + bytes((sum(body) % 256, sum(
+            (len(body) - index) * value for index, value in enumerate(body)
+        ) % 256))
+        port.read_until.side_effect = [ack[:1], ack[1:] + binary[:-2],
+                                       binary[-2:] + sentence(NO_FIX)]
+        with patch.dict(sys.modules, {"serial": serial}):
+            samples = gps.iter_gps("gps", rate_hz=5)
+            try:
+                _, valid, data = next(samples)
+                self.assertFalse(valid)
+                self.assertEqual(data["status"], "no_fix")
+            finally:
+                samples.close()
+        port.write.assert_called_once_with(gps.ubx_cfg_rate(5))
+        self.assertEqual(port.read_until.call_count, 3)
+
     def test_valid_fix_uses_receiver_ground_speed_and_utc(self):
         capture, valid, data = gps.decode_rmc(sentence(FIX), GNSS_CAPTURE_TIME + 0.2)
         self.assertTrue(valid)

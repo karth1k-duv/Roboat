@@ -125,7 +125,7 @@ class CatalogTests(unittest.TestCase):
 
 
 class AuxiliarySourceTests(unittest.TestCase):
-    def test_pilot_observations_heartbeat_twice_per_system_and_camera_sample(self):
+    def test_network_is_polled_twice_per_system_and_camera_sample(self):
         seconds = 0
         done = Event()
         paths = []
@@ -155,16 +155,11 @@ class AuxiliarySourceTests(unittest.TestCase):
         self.assertEqual([at for at, path in paths if path == "/api/status"], [0, 0.5, 1, 1.5])
         for kind in ("system", "camera"):
             self.assertEqual([row[2] for row in rows if row[0] == kind], [100, 101])
-        safety = [row[2:] for row in rows if row[0] == "safety"]
-        self.assertEqual([row[0] for row in safety], [100, 100.5, 101, 101.5])
-        self.assertEqual(safety[0][1:], (False, {
-            "provenance": "unavailable", "reason": "Pilot is in Simulation mode; live safety state is unavailable.",
-        }))
-        self.assertEqual(safety[0][1:], safety[1][1:])
-        self.assertEqual(safety[0][1:], safety[2][1:])
-        self.assertEqual(safety[-1][1:], (False, {
-            "provenance": "unavailable", "reason": "Pilot status is unreachable.",
-        }))
+        network = [row[2:] for row in rows if row[0] == "network"]
+        self.assertEqual([row[0] for row in network], [100, 100.5, 101, 101.5])
+        self.assertEqual([row[1] for row in network], [True, True, True, False])
+        self.assertEqual(network[-1][2]["reason"], "Pilot status is unreachable")
+        self.assertFalse(any(row[0] == "safety" for row in rows))
 
 
 class ExperimentRecordingTests(unittest.TestCase):

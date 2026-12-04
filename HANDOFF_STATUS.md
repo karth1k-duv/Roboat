@@ -47,7 +47,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## In progress
 
-- Nothing is running. Everything is on `main`. The only other remote branch is `claude`, the collaborator branch from [AGENTS.md](AGENTS.md).
+- **Rates and Servo labels, pending deployment.** The `rates-servo` working tree requests 30 fps per ZED with a 15 fps fallback and reports delivered capture fps. The Jetson unit files request OAK RGB at 30 fps, depth at 15 fps, raw IMU at 200 Hz, and GPS at 5 Hz over 38400 baud. Motor and safety share a 20 Hz poll and publish changes with a 0.5 s heartbeat. Ground Control uses Servo in operator text. [Ground Control guide](docs/ground-control.md) · [Propulsion Lab guide](docs/propulsion-testing.md)
 
 ## Blocked (needs the boat or sensors)
 
@@ -83,7 +83,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - Motor selector and balance.
   - Minn Kota inversion.
   - U92 on D10/D11 at 1500 µs ±400 µs.
-  - Xbox X makes one actuator move.
+  - Xbox X makes one servo move.
   - Arming survives tab switches, with a neutral link pause.
   
   See [docs/ground-control.md](docs/ground-control.md) and [docs/hardware.md](docs/hardware.md).
@@ -97,6 +97,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## Test evidence
 
+- Offline run `rates-servo-windows-20261204` on the working tree based on `849f4f8` passed 302 tests with both Python discovery commands. The tests cover ZED fallback and reported fps, rate flag wiring, UBX command bytes and binary filtering, 20 Hz motor and safety polling with deduplication, and Servo text with the existing API and binding keys. The two Node camera browser tests passed. Desktop and phone rendering remains unchecked because sandboxed Edge could not start its renderer and the computer-use browser host was unavailable. Bench checks remain for both ZEDs on the shared USB hub, OAK rates, GPS rate acceptance and traffic, and live Uno cadence.
 - `python -m unittest discover -s tests` passed 295 tests on the Windows laptop at `152da2c`.
 - **Local mock check:** run `python server.py --simulate --simulation-only` on 127.0.0.1:8099. All tabs rendered with no page scroll at 1440×900 and at a 375×812 phone. Inter and JetBrains Mono loaded. `/mobile` redirected to `/#pilot`. An Automation plan, start and stop worked through the page origin with `motor_output: false`, while Pilot stayed disarmed with PWM 0/0. The restyle agent also captured 24 screenshots: 6 tabs at 4 sizes, with no box-shadows, gradients, blur or pill shapes.
 - **Jetson, after the MAXN reboot:**

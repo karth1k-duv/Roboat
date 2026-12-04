@@ -101,8 +101,10 @@ class ActuatorTest(unittest.TestCase):
         self.tick()
         self.assertEqual(self.link.position, "B")
         self.assertFalse(self.link.actuator_armed)
-        with self.assertRaisesRegex(Rejected, "Arm the actuator"):
+        with self.assertRaisesRegex(Rejected, "Arm the servo"):
             self.set_position(lease, "A")
+        with self.assertRaisesRegex(Rejected, "Choose servo position A or B"):
+            self.set_position(lease, "C")
 
     def test_simulated_arm_waits_indefinitely_and_consumes_one_move(self):
         lease = self.arm()
@@ -114,7 +116,7 @@ class ActuatorTest(unittest.TestCase):
         self.assertFalse(self.set_position(lease, "B")["armed"])
         self.tick()
         self.assertEqual(self.link.position, "B")
-        with self.assertRaisesRegex(Rejected, "Arm the actuator"):
+        with self.assertRaisesRegex(Rejected, "Arm the servo"):
             self.set_position(lease, "A")
 
     def test_serial_loss_requires_fresh_arm_and_clears_pending_move(self):

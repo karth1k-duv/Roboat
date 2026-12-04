@@ -6,6 +6,7 @@ import json
 import math
 import os
 import re
+import struct
 from threading import Event, Timer
 import time
 
@@ -17,6 +18,55 @@ QUALITY_MAX_AGE_SECONDS = 2.0
 KNOTS_TO_MPS = 1852 / 3600
 _REAL_FIX_MODES = {"", "A", "D", "F", "P", "R"}
 _NON_GNSS_MODES = {"E", "M", "N", "S"}
+GPS_RATE_CHOICES = range(1, 11)
+_UBX_SYNC = b"\xb5\x62"
+_SERIAL_MARKER = re.compile(rb"\$|\xb5\x62")
+
+
+def ubx_cfg_rate(rate_hz):
+    """Build a volatile u-blox measurement/navigation rate command."""
+    if type(rate_hz) is not int or rate_hz not in GPS_RATE_CHOICES:
+        raise ValueError("GPS rate must be an integer from 1 to 10 Hz.")
+    body = struct.pack("<BBHHHH", 0x06, 0x08, 6, round(1000 / rate_hz), 1, 1)
+    ck_a = ck_b = 0
+    for byte in body:
+        ck_a = (ck_a + byte) & 0xff
+        ck_b = (ck_b + ck_a) & 0xff
+    return _UBX_SYNC + body + bytes((ck_a, ck_b))
+
+
+def _nmea_sentences(pending, chunk):
+    """Extract NMEA sentences from chunks that may also contain UBX frames."""
+    pending.extend(chunk)
+    while pending:
+        marker = _SERIAL_MARKER.search(pending)
+        if marker is None:
+            # The two-byte UBX sync marker can span serial reads.
+            pending[:] = pending[-1:] if pending[-1] == _UBX_SYNC[0] else b""
+            return
+        del pending[:marker.start()]
+        if pending.startswith(_UBX_SYNC):
+            if len(pending) < 6:
+                return
+            size = 8 + int.from_bytes(pending[4:6], "little")
+            if len(pending) < size:
+                return
+            del pending[:size]
+            continue
+
+        end = pending.find(b"\n") + 1
+        restart = _SERIAL_MARKER.search(pending, 1, end or len(pending))
+        if restart is not None:
+            del pending[:restart.start()]
+        elif end:
+            sentence = bytes(pending[:end])
+            del pending[:end]
+            if end <= MAX_NMEA_BYTES:
+                yield sentence
+        else:
+            if len(pending) >= MAX_NMEA_BYTES:
+                pending[:] = pending[-1:] if pending[-1] == _UBX_SYNC[0] else b""
+            return
 
 
 def _coordinate(text, hemisphere, degree_digits, bounds):
@@ -201,7 +251,7 @@ def _is_actuator_serial(device):
     return False
 
 
-def iter_gps(device, baud=38400, shutdown=None):
+def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None):
     """Yield (capture_seconds, valid, data). Stop when shutdown is set."""
     done = Event() if shutdown is None else shutdown
     if done.is_set():
@@ -213,15 +263,21 @@ def iter_gps(device, baud=38400, shutdown=None):
         return
 
     options = {"exclusive": True} if os.name == "posix" else {}
+    rate_command = ubx_cfg_rate(rate_hz) if rate_hz is not None else None
+    if rate_command is not None:
+        options["write_timeout"] = READ_TIMEOUT_SECONDS
     while not done.is_set():
         try:
             if _is_actuator_serial(device):
                 yield _unavailable("controller_serial_rejected", time.time())
                 return
             with serial.Serial(device, baudrate=baud, timeout=READ_TIMEOUT_SECONDS, **options) as port:
+                if rate_command is not None and not done.is_set():
+                    if port.write(rate_command) != len(rate_command):
+                        raise OSError("Incomplete GPS rate command.")
                 last_rmc = time.monotonic()
                 stale = False
-                partial = b""
+                pending = bytearray()
                 quality = {}
                 views = {}
                 while not done.is_set():
@@ -229,19 +285,8 @@ def iter_gps(device, baud=38400, shutdown=None):
                     if done.is_set():
                         break
                     now = time.monotonic()
-                    # Serial timeouts can return part of a sentence. A new start
-                    # marker resynchronizes the stream after noise or overflow.
-                    start = chunk.rfind(b"$")
-                    if start >= 0:
-                        partial = chunk[start:]
-                    elif partial:
-                        partial += chunk
-
-                    sample = None
-                    if len(partial) > MAX_NMEA_BYTES:
-                        partial = b""
-                    elif partial.endswith(b"\n"):
-                        fields = _nmea_fields(partial)
+                    for sentence in _nmea_sentences(pending, chunk):
+                        fields = _nmea_fields(sentence)
                         message = fields[0][-3:] if fields else ""
                         if message in ("GGA", "GST"):
                             quality[message] = now, _decode_quality(fields)
@@ -251,12 +296,11 @@ def iter_gps(device, baud=38400, shutdown=None):
                                 views[view[:2]] = now, view[2]
                         else:
                             sample = _decode_rmc_fields(fields, time.time())
-                        partial = b""
-                    if sample is not None:
-                        last_rmc, stale = now, False
-                        _enrich(sample, quality, views, now)
-                        yield sample
-                    elif not stale and now - last_rmc >= STALE_SECONDS:
+                            if sample is not None:
+                                last_rmc, stale = now, False
+                                _enrich(sample, quality, views, now)
+                                yield sample
+                    if not stale and now - last_rmc >= STALE_SECONDS:
                         stale = True
                         yield _unavailable("stale", time.time())
         except (serial.SerialException, OSError):

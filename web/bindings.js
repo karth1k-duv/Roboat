@@ -8,7 +8,7 @@ const KEYBOARD = {
   stop: ["Stop", []],
   thrustUp: ["Thrust up", ["Equal", "NumpadAdd"]],
   thrustDown: ["Thrust down", ["Minus", "NumpadSubtract"]],
-  actuator: ["Toggle actuator", ["KeyT"]],
+  actuator: ["Toggle servo", ["KeyT"]],
 };
 
 const XBOX = {
@@ -16,7 +16,7 @@ const XBOX = {
   stop: ["Stop", 1],
   thrustUp: ["Thrust up", 12],
   thrustDown: ["Thrust down", 13],
-  actuator: ["Toggle actuator", 2],
+  actuator: ["Toggle servo", 2],
 };
 const DEFAULT_BUTTONS = Object.fromEntries(Object.entries(XBOX).map(([action, [, button]]) => [action, button]));
 

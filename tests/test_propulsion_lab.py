@@ -7,7 +7,7 @@ from threading import Event, Thread
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from roboat.core.run_manifest import load_manifest, verify
 from roboat.propulsion import lab
@@ -241,17 +241,52 @@ class AcquisitionTests(unittest.TestCase):
             with patch.object(recorder, "ingest", wraps=recorder.ingest) as ingest:
                 poll_motor(recorder, shutdown, 8080, status_reader=status_reader,
                            clock=lambda: 100 + tick / 20, monotonic=lambda: tick / 20)
-            self.assertEqual([call.args[2] for call in ingest.call_args_list], [100, 100.5, 101, 101.1, 101.6])
-            self.assertTrue(all(not call.args[3] for call in ingest.call_args_list))
+            motor = [call.args for call in ingest.call_args_list if call.args[0] == "motor"]
+            self.assertEqual([args[2] for args in motor], [100, 100.5, 101, 101.1, 101.6])
+            self.assertTrue(all(not args[3] for args in motor))
             self.assertEqual(simulated_snapshots[0]["source_status"]["motor"], {
                 "state": "invalid", "reason": "Pilot is in Simulation mode; no Uno controller feedback.",
+            })
+            self.assertEqual(simulated_snapshots[0]["source_status"]["safety"], {
+                "state": "invalid", "reason": "Pilot is in Simulation mode; live safety state is unavailable.",
             })
             with patch("roboat.propulsion.recording.time.time", return_value=101.95):
                 status = recorder.snapshot()
             self.assertEqual(status["source_status"]["motor"], {
                 "state": "invalid", "reason": "Pilot reports no recent Uno serial acknowledgement.",
             })
+            self.assertEqual(status["source_status"]["safety"], {"state": "live", "reason": None})
             self.assertEqual(status["latest"]["motor"]["sequence"], 4)
+
+    def test_motor_and_safety_poll_at_20_hz_and_publish_changes_or_heartbeats(self):
+        tick = 0
+        shutdown = Event()
+
+        def wait(delay):
+            nonlocal tick
+            self.assertAlmostEqual(delay, 0.05)
+            tick += 1
+            if tick == 13:
+                shutdown.set()
+
+        def status_reader(_port):
+            return {
+                "simulated": False, "online": True, "mode_transition": False,
+                "motor_sample_seconds": 100 + tick / 20,
+                "requested_left_pwm": 0, "requested_right_pwm": 0,
+                "left": 0, "right": 0, "actuator": {"armed": tick >= 2},
+                "firmware_armed": tick >= 1,
+            }
+
+        shutdown.wait = wait
+        recorder = SimpleNamespace(ingest=Mock(), ingest_sample=Mock())
+        poll_motor(recorder, shutdown, 8080, status_reader=status_reader,
+                   clock=lambda: 100 + tick / 20, monotonic=lambda: tick * 0.05)
+        motor = [call.args for call in recorder.ingest.call_args_list]
+        safety = [call.args for call in recorder.ingest_sample.call_args_list]
+        self.assertEqual([row[2] for row in motor], [100, 100.05, 100.55])
+        self.assertEqual([row[2] for row in safety], [100, 100.05, 100.1, 100.6])
+        self.assertTrue(safety[2][4]["actuator_armed"])
 
     def test_simulation_profiles_are_deterministic_and_include_stop_transition(self):
         before = simulation_samples("stop", "minn_kota_pair", 11)

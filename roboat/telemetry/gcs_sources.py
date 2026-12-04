@@ -91,15 +91,12 @@ def poll_auxiliary(recorder, shutdown, port, *, pilot=True, get=get_json,
 def pilot_observations(recorder, port, *, get=get_json, clock=time.time, monotonic=time.monotonic):
     start = monotonic()
     try:
-        status = get(port, "/api/status")
+        get(port, "/api/status")
     except (OSError, HTTPException, ValueError, RecursionError):
         at = clock()
         publish(recorder, "network", "pilot-loopback", at, False, {
             "provenance": "unavailable", "scope": "pilot_loopback_http",
             "reason": "Pilot status is unreachable",
-        })
-        publish(recorder, "safety", "pilot-state", at, False, {
-            "provenance": "unavailable", "reason": "Pilot status is unreachable.",
         })
     else:
         at = clock()
@@ -107,20 +104,24 @@ def pilot_observations(recorder, port, *, get=get_json, clock=time.time, monoton
             "provenance": "measured", "scope": "pilot_loopback_http",
             "latency_ms": round((monotonic() - start) * 1000, 2),
         })
-        if status.get("simulated") is False:
-            actuator = status.get("actuator")
-            publish(recorder, "safety", "pilot-state", at, True, {
-                "provenance": "controller_feedback", "online": status.get("online") is True,
-                "drive_armed": status.get("armed") is True, "firmware_armed": status.get("firmware_armed") is True,
-                "actuator_armed": isinstance(actuator, dict) and actuator.get("armed") is True,
-                "applied_left_pwm": status.get("left"), "applied_right_pwm": status.get("right"),
-            })
-        else:
-            reason = ("Pilot is in Simulation mode; live safety state is unavailable."
-                      if status.get("simulated") is True else "Pilot status has no operating mode.")
-            publish(recorder, "safety", "pilot-state", at, False, {
-                "provenance": "unavailable", "reason": reason,
-            })
+
+
+def safety_observation(status):
+    if status is not None and status.get("simulated") is False:
+        actuator = status.get("actuator")
+        return True, {
+            "provenance": "controller_feedback", "online": status.get("online") is True,
+            "drive_armed": status.get("armed") is True, "firmware_armed": status.get("firmware_armed") is True,
+            "actuator_armed": isinstance(actuator, dict) and actuator.get("armed") is True,
+            "applied_left_pwm": status.get("left"), "applied_right_pwm": status.get("right"),
+        }
+    if status is None:
+        reason = "Pilot status is unreachable."
+    elif status.get("simulated") is True:
+        reason = "Pilot is in Simulation mode; live safety state is unavailable."
+    else:
+        reason = "Pilot status has no operating mode."
+    return False, {"provenance": "unavailable", "reason": reason}
 
 
 def camera_observations(recorder, port, *, get=get_json, clock=time.time):

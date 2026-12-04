@@ -5,6 +5,8 @@ import json
 import math
 import time
 
+from roboat.telemetry.gcs_sources import publish, safety_observation
+
 
 MOTOR_PERIOD_SECONDS = 0.05
 MOTOR_HEARTBEAT_SECONDS = 0.5
@@ -79,26 +81,35 @@ def motor_sample(status, received_seconds):
 def poll_motor(recorder, shutdown, port, *, status_reader=_pilot_status,
                clock=time.time, monotonic=time.monotonic):
     previous_key = None
+    previous_safety = None
+    last_safety_ingest = None
     last_ingest = None
     while not shutdown.is_set():
         started = monotonic()
         try:
             status = status_reader(port)
-            capture, valid, data = motor_sample(status, clock())
+            received = clock()
+            capture, valid, data = motor_sample(status, received)
         except (OSError, HTTPException, ValueError, OverflowError, RecursionError):
-            capture, valid, data = clock(), False, {
+            status = None
+            received = clock()
+            capture, valid, data = received, False, {
                 "provenance": "unavailable", "reason": "Pilot status is unavailable."
             }
-        # A new target can appear in status before a new controller ACK.
-        key = data["reason"] if not valid else (
-            data.get("motor_sample_seconds") or capture,
-            data["requested_left_pwm"], data["requested_right_pwm"],
-        )
+        # A new ACK time alone is not a change in motor or safety state.
+        key = valid, {name: value for name, value in data.items()
+                      if name not in ("status_received_seconds", "motor_sample_seconds")}
+        safety = safety_observation(status)
         now = monotonic()
         if last_ingest is None or key != previous_key or now - last_ingest >= MOTOR_HEARTBEAT_SECONDS:
             recorder.ingest("motor", "pilot-status", capture, valid, data)
             previous_key = key
             last_ingest = now
+        if (last_safety_ingest is None or safety != previous_safety
+                or now - last_safety_ingest >= MOTOR_HEARTBEAT_SECONDS):
+            publish(recorder, "safety", "pilot-state", received, *safety)
+            previous_safety = safety
+            last_safety_ingest = now
         shutdown.wait(max(0, MOTOR_PERIOD_SECONDS - (monotonic() - started)))
 
 
