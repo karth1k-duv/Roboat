@@ -502,7 +502,7 @@ async function saveMap() {
   saveMapButton.disabled = true;
   mapSaveStatus.textContent = "Starting map save…";
   try {
-    const position = following && hasFix(latest("gps"), overview.track?.at(-1)) ? {} : centre;
+    const position = following && hasFix(overview.pilot_gps ?? latest("gps"), overview.track?.at(-1)) ? {} : centre;
     const response = await fetch("/api/gcs/tiles/prefetch", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Pilot-Password": pw },
@@ -575,7 +575,7 @@ function drawMap() {
   ctx.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
   ctx.fillStyle = "#1c1c1c";
   ctx.fillRect(0, 0, width, height);
-  const receiver = latest("gps");
+  const receiver = overview.pilot_gps ?? latest("gps");
   const fullTrack = overview.track || [];
   const kept = fullTrack.filter(point => point.timestamp > trackSince);
   // Keep the current position visible even right after clearing.
@@ -670,7 +670,9 @@ function drawMap() {
     const recent = track.find(point => point.timestamp >= last.timestamp - 10);
     const [east, north] = metres(recent, last);
     let angle;
-    if (Number.isFinite(gps.course_over_ground_deg) && gps.ground_speed_mps >= 0.3) {
+    if (Number.isFinite(gps.heading_deg)) {
+      angle = gps.heading_deg * Math.PI / 180;
+    } else if (Number.isFinite(gps.course_over_ground_deg) && gps.ground_speed_mps >= 0.3) {
       angle = gps.course_over_ground_deg * Math.PI / 180;
     } else if (Math.hypot(east, north) >= 2) {
       angle = Math.atan2(east, north);

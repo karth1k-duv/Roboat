@@ -1,6 +1,8 @@
 """Serve the local pilot page and relay its commands to the Arduino over USB."""
 
 import argparse
+from collections import deque
+from dataclasses import asdict, dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv4Network
 import json
@@ -22,6 +24,8 @@ from camera_preview import (
     CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, ZED_PROFILES, frame_rate, preview_rate,
 )
 from gate import GateSimulation
+from roboat.autonomy.goto import Fix, Guidance, HeadingEstimate, Point, distance_bearing, finite, fix_problem, inside_polygon
+from roboat.autonomy.navigation import read_geofence, read_gps, read_yaw
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, finite, host_alias, lab_route, listener_host, mapping, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
@@ -31,7 +35,7 @@ from roboat.core.sensor_settings import (
     defaults as sensor_defaults,
 )
 from roboat.sensors.oak_imu import IMU_STALE_SECONDS
-from roboat.simulation.virtual_vessel import AutomationRunner
+from roboat.simulation.virtual_vessel import AutomationRunner, to_geo
 from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS, zed_imu_status
 
@@ -86,12 +90,33 @@ REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)
 U92_REPLY = re.compile(rb"OKU ([0-9]{1,6}) (-?[0-9]{1,3}) (-?[0-9]{1,3})\r?\n")
 MOTOR_SETS = ("all", "minn_kota", "u92")
 ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
+GOTO_PERIOD = 0.1
+GOTO_HEARTBEAT_TIMEOUT = 1.0
+GOTO_COMMAND_TIMEOUT = 0.3
+GOTO_MAX_RUN = 300.0
+GOTO_MAX_RANGE = 200.0
 
 
 class Rejected(Exception):
     def __init__(self, status, message):
         self.status = status
         self.message = message
+
+
+@dataclass
+class GoToRun:
+    guidance: Guidance
+    token: str
+    started: float
+    heartbeat: float | None
+    last_tick: float
+    polygon: tuple
+    estimator: HeadingEstimate = field(default_factory=HeadingEstimate)
+    status: str = "starting"
+    reason: str | None = None
+    heading: float | None = None
+    heading_source: str | None = None
+    ended: float | None = None
 
 
 class Control:
@@ -128,6 +153,14 @@ class Control:
         self.gate = None
         # Manual driving in Simulation moves this boat around the practice buoys.
         self.free_drive = None
+        self.drive_neutral = False
+        self.drive_limits = None
+        self.autopilot = None
+        self.nav_fix = None
+        self.sim_heading = None
+        self.sim_track = deque(maxlen=300)
+        self.sim_sequence = 0
+        self.geofence_path = None
 
     def _clear_uno(self, reason):
         self.uno_last_ack = None
@@ -139,6 +172,7 @@ class Control:
         }
 
     def _disarm(self, reason="Stopped by the pilot."):
+        self._end_goto(reason)
         self.lease = None
         self.link_paused = False
         self.target = (0, 0)
@@ -161,9 +195,26 @@ class Control:
             elif now >= self.last_drive + ARMED_IDLE_TIMEOUT:
                 self._disarm("Pilot link lost for 60 s. Disarmed.")
             else:
+                self._end_goto("Pilot link timed out.")
                 self.target = (0, 0)
                 self.u92_target = (0, 0)
                 self.link_paused = True
+        if self._goto_active:
+            run = self.autopilot
+            reason = None
+            heartbeat = run.started if run.heartbeat is None else run.heartbeat
+            if self.lease is None or not self.firmware_armed:
+                reason = "Pilot drive is disarmed."
+            elif now >= heartbeat + GOTO_HEARTBEAT_TIMEOUT:
+                reason = "Go-to-point heartbeat timed out."
+            elif now >= run.started + GOTO_MAX_RUN:
+                reason = "Maximum run time reached."
+            elif error := fix_problem(self.nav_fix, time.time()):
+                reason = error
+            elif now >= run.last_tick + GOTO_COMMAND_TIMEOUT:
+                reason = "Go-to-point guidance timed out."
+            if reason:
+                self._end_goto(reason)
         self.actuator.expire(now)
 
     def _status(self):
@@ -200,6 +251,7 @@ class Control:
             "estimated_amps_total": round(estimated_left + estimated_right, 2) if online else None,
             "simulated": self.simulated,
             "mode_transition": self.mode_request is not None,
+            "drive_source": "goto" if self._goto_active else "gate" if self.gate and self.lease else "manual",
             "uno": uno,
             "actuator": self.actuator.status(),
             "gate": (self.gate or self.free_drive).status() if self.gate or self.free_drive else None,
@@ -221,9 +273,12 @@ class Control:
                 if requested != self.mode_request:
                     raise Rejected(409, "Wait for the current mode change.")
             elif requested != self.simulated:
-                self.serial_lost()
+                self.serial_lost("Pilot mode changed.")
                 self.gate = None
                 self.free_drive = None
+                self.nav_fix = None
+                self.sim_heading = None
+                self.sim_track.clear()
                 self._clear_uno("Uno not connected: Pilot is changing mode.")
                 self.mode_request = requested
                 self.wake_link.set()
@@ -251,6 +306,7 @@ class Control:
             self.last_drive = time.monotonic()
             self.link_paused = False
             self.sequence = 0
+            self.drive_neutral = False
             self.gate = GateSimulation() if gate else None
             if not gate and self.simulated and self.free_drive is None:
                 self.free_drive = GateSimulation.manual()
@@ -291,6 +347,11 @@ class Control:
                 return self._status()
             self.sequence = sequence
             self.last_drive = time.monotonic()
+            self.drive_neutral = not (forward or turn)
+            if self._goto_active and not self.drive_neutral:
+                self._disarm("Manual input canceled Go to point. Arm again to drive.")
+                self.poll_link.set()
+                return self._status()
             if self.link_paused and (forward or turn):
                 # After a lapse, thrust resumes only after one neutral packet, so a stale
                 # or still-held command cannot restart the motors on its own.
@@ -302,11 +363,164 @@ class Control:
                 if forward or turn:
                     self._disarm("Manual input stopped the gate run. Arm again to steer.")
                 return self._status()
-            self.budget_amps = min(budget_amps, self.max_budget_amps)
-            limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
-            self.target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
-            self.u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
+            self.drive_limits = total_pwm, budget_amps, trim, u92_trim, motors
+            if not self._goto_active:
+                self._apply_drive(forward, turn, power)
             return self._status()
+
+    def _apply_drive(self, forward, turn, power):
+        total_pwm, budget_amps, trim, u92_trim, motors = self.drive_limits
+        self.budget_amps = min(budget_amps, self.max_budget_amps)
+        limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
+        self.target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
+        self.u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
+
+    @property
+    def _goto_active(self):
+        return self.autopilot is not None and self.autopilot.ended is None
+
+    def _end_goto(self, reason, status="stopped"):
+        if self._goto_active:
+            self.autopilot.ended = time.monotonic()
+            self.autopilot.status, self.autopilot.reason = status, reason
+            self.target = self.u92_target = (0, 0)
+            self.poll_link.set()
+
+    def goto_start(self, body, lease):
+        target = Point(body.get("lat"), body.get("lon"))
+        speed, radius = body.get("speed_limit", 0.3), body.get("arrival_radius_m", 2.0)
+        if not target.valid:
+            raise Rejected(400, "Set a valid latitude and longitude.")
+        if not finite(speed) or not 0.1 <= speed <= 0.6:
+            raise Rejected(400, "Speed limit must be between 10% and 60%.")
+        if not finite(radius) or not 0.5 <= radius <= 20:
+            raise Rejected(400, "Arrival radius must be between 0.5 m and 20 m.")
+        try:
+            polygon = read_geofence(self.geofence_path)
+        except (OSError, ValueError, RecursionError) as error:
+            raise Rejected(409, "Go-to-point geofence could not be read or is invalid.") from error
+        with self.lock:
+            self._check_deadlines()
+            if self.mode_request is not None:
+                raise Rejected(409, "Wait for Pilot to finish changing mode.")
+            if self.lease is None or self.lease != lease or self.gate is not None:
+                raise Rejected(409, "Arm drive on the Pilot tab in this browser first.")
+            if self._goto_active:
+                raise Rejected(409, "Stop the current Go-to-point run first.")
+            if not self.firmware_armed or self.link_paused or not self.drive_neutral:
+                raise Rejected(409, "Wait for an armed motor link and a neutral Pilot drive packet.")
+            if not self.simulated and (self.simulation_only or body.get("confirm_real_time") is not True):
+                raise Rejected(409, "Real time requires an explicit props-clear and kill-switch confirmation.")
+            if reason := self._navigation_problem(target, polygon, time.time()):
+                raise Rejected(409, reason)
+            now = time.monotonic()
+            run = GoToRun(Guidance(target, speed, radius), secrets.token_urlsafe(18), now, None, now, polygon)
+            self.autopilot = run
+            return {**self._goto_state(), "heartbeat_token": run.token}
+
+    def _navigation_problem(self, target, polygon, wall_time):
+        if reason := fix_problem(self.nav_fix, wall_time):
+            return reason
+        position = self.nav_fix.position
+        if distance_bearing(position, target)[0] > GOTO_MAX_RANGE:
+            return "Target must be within 200 m of the boat."
+        if polygon and not inside_polygon(target, polygon):
+            return "Target is outside the Go-to-point geofence."
+        if polygon and not inside_polygon(position, polygon):
+            return "Boat is outside the Go-to-point geofence."
+        return None
+
+    def goto_heartbeat(self, token):
+        with self.lock:
+            self._check_deadlines()
+            if self.autopilot is None or token != self.autopilot.token:
+                raise Rejected(409, "Go-to-point heartbeat belongs to a different run.")
+            if self._goto_active:
+                self.autopilot.heartbeat = time.monotonic()
+            return self._goto_state()
+
+    def goto_state(self):
+        with self.lock:
+            self._check_deadlines()
+            return self._goto_state()
+
+    def _goto_state(self):
+        run = self.autopilot
+        fix = self.nav_fix
+        problem = fix_problem(fix, time.time())
+        position = fix.position if problem is None else None
+        target = run.guidance.target if run else None
+        distance, bearing = distance_bearing(position, target) if position and target else (None, None)
+        return {
+            "mode": "simulation" if self.simulated else "realtime",
+            "armed": self.lease is not None, "active": self._goto_active,
+            "status": run.status if run else "idle", "reason": run.reason if run else problem,
+            "gps_problem": problem, "position": asdict(position) if position else None,
+            "target": asdict(target) if target else None, "distance_m": distance, "bearing_deg": bearing,
+            "heading_deg": run.heading if self._goto_active else self.sim_heading,
+            "heading_source": run.heading_source if self._goto_active else "simulation" if self.sim_heading is not None else None,
+            "commands": {"minn_kota": self.target if self._goto_active else (0, 0),
+                         "u92": self.u92_target if self._goto_active else (0, 0)},
+            "elapsed_s": (time.monotonic() if run.ended is None else run.ended) - run.started if run else 0,
+            "arrival_radius_m": run.guidance.arrival_radius_m if run else 2.0,
+        }
+
+    def goto_tick(self, *, simulated, fix=None, yaw=None):
+        with self.lock:
+            if simulated != self.simulated or self.mode_request is not None:
+                return
+            if not simulated:
+                self.nav_fix = fix
+            self._check_deadlines()
+            if not self._goto_active:
+                return
+            run = self.autopilot
+            now, wall_time = time.monotonic(), time.time()
+            if reason := self._navigation_problem(run.guidance.target, run.polygon, wall_time):
+                self._end_goto(reason)
+                return
+            run.last_tick = now
+            if run.heartbeat is None:
+                return
+            if simulated:
+                run.heading, run.heading_source = self.sim_heading, "simulation"
+            else:
+                run.heading, run.heading_source = run.estimator.update(wall_time, self.nav_fix, yaw)
+            command = run.guidance.step(now, self.nav_fix, run.heading, fix_time=wall_time)
+            if command.status in ("stopped", "arrived"):
+                self._end_goto(command.reason, command.status)
+                return
+            run.status, run.reason = command.status, command.reason
+            self._apply_drive((command.left + command.right) / 2, (command.left - command.right) / 2, self.max_power)
+
+    def sim_gps(self):
+        with self.lock:
+            if not self.simulated or not self.sim_track or self.mode_request is not None:
+                return None, None
+            point = self.sim_track[-1]
+            record = {
+                "source": "pilot-simulation", "revision": os.environ.get("ROBOAT_RELEASE", "working-tree"),
+                "capture_seconds": point["timestamp"], "sequence": self.sim_sequence,
+                "valid": True, "data": {
+                    "fix": True, "provenance": "simulated", "latitude_deg": point["lat"], "longitude_deg": point["lon"],
+                    "ground_speed_mps": point["speed"], "horizontal_accuracy_m": 0.1,
+                    "heading_deg": point["heading"],
+                },
+            }
+            return record, list(self.sim_track)
+
+    def _update_sim_fix(self, applied):
+        pose = self.free_drive.pose
+        position = Point(*to_geo(pose.x, pose.y))
+        heading = math.degrees(pose.heading) % 360
+        forward = 0.9 * sum(applied) / 255
+        now = time.time()
+        self.nav_fix = Fix(position, now, 0.1, abs(forward), (heading + (180 if forward < 0 else 0)) % 360)
+        self.sim_heading = heading
+        if not self.sim_track or now - self.sim_track[-1]["timestamp"] >= GOTO_PERIOD * 0.95:
+            self.sim_sequence += 1
+            self.sim_track.append({**asdict(position), "timestamp": now, "simulated": True,
+                                   "heading": heading, "speed": abs(forward)})
 
     def stop(self):
         with self.lock:
@@ -363,8 +577,9 @@ class Control:
                         forward, turn, self.max_power, self.max_total_pwm, self.budget_amps,
                     )
             elif self.gate is None and self.free_drive is not None and self.simulated:
-                combined = (max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
-                self.free_drive.coast(time.monotonic(), tuple(combined))
+                combined = tuple(max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
+                self.free_drive.coast(time.monotonic(), combined)
+                self._update_sim_fix(combined)
             return self.lease, self.target
 
     def serial_feedback(self, lease, enabled, outputs):
@@ -404,7 +619,7 @@ class Control:
             if warning is not None:
                 self.uno["warning"] = warning
 
-    def serial_lost(self):
+    def serial_lost(self, reason="Motor link disconnected."):
         with self.lock:
             self.u92_applied = (0, 0)
             self.u92_available = False
@@ -412,7 +627,7 @@ class Control:
             self.motor_sample_seconds = None
             self.firmware_armed = False
             self.applied = (0, 0)
-            self._disarm("Motor link disconnected.")
+            self._disarm(reason)
             self.actuator.position = None
 
 
@@ -595,6 +810,23 @@ class UnoMonitor:
         return True
 
 
+def run_autopilot(control, done, gateway, imu_directory):
+    """Keep sensor I/O and guidance scheduling independent of the Uno link."""
+    while not done.is_set():
+        started = time.monotonic()
+        with control.lock:
+            simulated = control.simulated
+            run = control.autopilot if control._goto_active else None
+            preferred = run.estimator.yaw_source if run else None
+        fix = yaw = None
+        if not simulated:
+            fix = read_gps(gateway.navigation())
+            if run is not None:
+                yaw = read_yaw(imu_directory, time.time(), preferred)
+        control.goto_tick(simulated=simulated, fix=fix, yaw=yaw)
+        done.wait(max(0, GOTO_PERIOD - (time.monotonic() - started)))
+
+
 def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
     last_error = None
     monitor = None
@@ -709,6 +941,13 @@ class PilotHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path.startswith("/api/gcs/autopilot/"):
+            if self.gcs_host() is not None:
+                if self.path == "/api/gcs/autopilot/state":
+                    self.reply(200, self.server.control.goto_state())
+                else:
+                    self.reply(404, {"error": "Unknown autopilot route."})
+            return
         if self.path.startswith("/api/gcs/automation/"):
             if self.path != "/api/gcs/automation/state":
                 self.reply(404, {"error": "Unknown automation route."})
@@ -809,6 +1048,9 @@ class PilotHandler(BaseHTTPRequestHandler):
                 return
 
     def do_POST(self):
+        if self.path.startswith("/api/gcs/autopilot/"):
+            self.autopilot_post(self.path.removeprefix("/api/gcs/autopilot/"))
+            return
         if self.path.startswith("/api/gcs/automation/"):
             self.automation_post(self.path.removeprefix("/api/gcs/automation/"))
             return
@@ -894,6 +1136,34 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(409, {"error": str(error)})
         except OSError:
             self.reply(500, {"error": "Could not save sensor positions."})
+        else:
+            self.reply(200, result)
+
+    def autopilot_post(self, action):
+        body, body_error = self.gcs_command_body(512, required=action in ("goto", "heartbeat"))
+        if action not in ("goto", "heartbeat", "stop"):
+            self.reply(404, {"error": "Unknown autopilot route."})
+            return
+        control = self.server.control
+        password = self.headers.get("X-Pilot-Password", "")
+        if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
+            self.reply(401, {"error": "Check the pilot password."})
+            return
+        if not self.gcs_browser_write():
+            return
+        if body_error is not None:
+            self.reply(body_error.status, {"error": body_error.message})
+            return
+        try:
+            if action == "goto":
+                result = control.goto_start(body, self.headers.get("X-Pilot-Lease"))
+            elif action == "heartbeat":
+                result = control.goto_heartbeat(body.get("heartbeat_token"))
+            else:
+                control.stop()
+                result = control.goto_state()
+        except Rejected as error:
+            self.reply(error.status, {"error": error.message})
         else:
             self.reply(200, result)
 
@@ -1011,7 +1281,11 @@ class PilotHandler(BaseHTTPRequestHandler):
                 gateway.stream(self, host)
         elif self.path == "/api/gcs/overview":
             if self.gcs_host() is not None:
-                self.reply(200, {**gateway.overview(), "zed_imus": zed_imu_status(self.server.zed_imu_dir)})
+                overview = gateway.overview()
+                gps, track = self.server.control.sim_gps()
+                if gps is not None:
+                    overview.update(pilot_gps=gps, track=track)
+                self.reply(200, {**overview, "zed_imus": zed_imu_status(self.server.zed_imu_dir)})
         elif self.path.startswith("/tiles/"):
             data = gateway.tile(self.path)
             if data is None:
@@ -1473,6 +1747,7 @@ def main():
         args.max_power, args.simulate, args.max_total_pwm, args.budget_amps,
         pilot_password=pilot_password, simulation_only=args.simulation_only,
     )
+    control.geofence_path = mounts_path.parent / "autopilot-geofence.json"
     done = threading.Event()
     sensor_settings = SensorSettingsStore(args.sensor_settings)
     try:
@@ -1544,6 +1819,9 @@ def main():
             target=run_link, args=(control, done, serial_module, live_port),
             kwargs={"fallback_drive_port": fallback_drive_port}, daemon=True,
         )
+        autopilot_worker = threading.Thread(
+            target=run_autopilot, args=(control, done, gateway, zed_imu_dir), daemon=True, name="Pilot Go to point",
+        )
 
         def terminate(_signum, _frame):
             raise KeyboardInterrupt
@@ -1552,6 +1830,7 @@ def main():
         try:
             signal.signal(signal.SIGTERM, terminate)
             worker.start()
+            autopilot_worker.start()
             server.serve_forever(poll_interval=0.1)
         except KeyboardInterrupt:
             pass
@@ -1565,6 +1844,8 @@ def main():
                 satellite.stop()
             if worker.ident is not None:
                 worker.join(timeout=1)
+            if autopilot_worker.ident is not None:
+                autopilot_worker.join(timeout=1)
             signal.signal(signal.SIGTERM, previous_sigterm)
 
 

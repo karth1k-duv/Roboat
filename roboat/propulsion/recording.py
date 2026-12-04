@@ -253,6 +253,10 @@ class TrialRecorder:
                 "error": self.error,
             }
 
+    def navigation(self):
+        with self.lock:
+            return {"simulated": self.simulated, "gps": as_api_record(self.latest["gps"], time.time())}
+
     def _source_status(self, kind, record, now):
         if record is not None:
             if now - record["capture_seconds"] > STALE_AFTER_SECONDS[kind]:

@@ -79,9 +79,23 @@ Before going on the water, connect the Jetson to IU Guest Wi-Fi, enter the pilot
 
 ## Automation
 
-Use **Automation** to place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. The map centers on the last real GPS fix before planning when one is available. The draft keeps its starting location as new fixes arrive. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. A run continues if you switch tabs.
+**Virtual** is the default Automation mode. Place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. The map centers on the last real GPS fix before planning when one is available. The draft keeps its starting location as new fixes arrive. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. A Virtual run continues if you switch tabs.
 
 `GET /api/gcs/automation/state` is open on the Ground Control listener and reports `mode: "virtual"` and `motor_output: false`. `POST /api/gcs/automation/{plan,start,pause,stop}` requires the existing Pilot password in `X-Pilot-Password`. In the local preview, use `preview`.
+
+### Go to point
+
+1. On **Pilot**, select **Simulation**, enter the Pilot password, choose the motors and balance, and arm drive. Release all manual controls.
+2. Open **Automation**, choose **Go to point (drives the boat)**, and tap or click the map. Check the distance and bearing, set the speed limit from 10% to 60% (default 30% of Pilot's per-motor maximum), and press **Start**. The map shows the same simulated boat as Pilot's GPS map.
+3. Keep the Automation tab visible and focused until arrival or press the red **STOP**. For an approved **Real time** trial, keep the props and planned route clear, station someone at the physical kill switch, and confirm both conditions in the panel before each start.
+
+Start requires the Pilot password, a same-origin browser request, and that browser's armed drive lease, a neutral drive packet, and a responsive motor link. A valid GPS fix must be less than 1 second old and report horizontal accuracy below 5 m and ground speed. The target must be within 200 m. In Real time the recorder must supply a real fix, and each start must explicitly confirm Real time. Pilot uses the GPS antenna as its position reference. Guidance uses GPS course above 0.5 m/s and fresh OAK or ZED yaw below that speed. Without an initial heading it can move straight at low thrust for up to 8 seconds or 4 m to acquire GPS course. The magnetometer input is disabled by default.
+
+Guidance applies the current Pilot motor selection, balance, PWM limits, and estimated current budget. Arrival commands neutral for half a second inside the 2 m radius before reporting **Arrived**. Manual drive input, STOP, Space, Esc, E-STOP, disarm, and a Pilot mode change end the run. Hiding the page, leaving Go to point, or losing focus ends the browser's operator hold. Pilot also stops on a 350 ms drive-link lapse, 1 second without the independent Go-to-point heartbeat, guidance or sensor loss, a geofence violation, 25 seconds without progress, or 5 minutes of run time. A new start is required after any stop.
+
+To configure an optional geofence, place `autopilot-geofence.json` in Pilot's state directory (the systemd `STATE_DIRECTORY`, or the default Pilot config directory `~/roboat-gcs/config`). Provide a local polygon with 3 to 100 distinct vertices in boundary order, for example `{"polygon":[{"lat":39.773,"lon":-86.177},{"lat":39.773,"lon":-86.175},{"lat":39.775,"lon":-86.176}]}`. Pilot reads it at each start and checks both the boat and the target during the run. A missing file means the geofence is disabled. An invalid or unreadable file blocks start. The geofence checks GPS positions, so plan sufficient clearance for fix uncertainty and drift.
+
+The API accepts `POST /api/gcs/autopilot/goto` with `lat`, `lon`, optional `speed_limit` (0.10–0.60), optional `arrival_radius_m` (0.5–20), and `confirm_real_time: true` for Real time. Send the Pilot drive lease in `X-Pilot-Lease`. Pass the returned `heartbeat_token` to `POST /api/gcs/autopilot/heartbeat` at least once per second. Continue sending Pilot's existing neutral drive packets separately. `POST /api/gcs/autopilot/stop` disarms Pilot. All writes require `X-Pilot-Password` and a matching browser origin. `GET /api/gcs/autopilot/state` requires an allowed Host and reports the mode, progress, heading source, requested PWM, and stop reason.
 
 ## Verify before a future Jetson rollout
 

@@ -1,0 +1,87 @@
+"""Read bounded Pilot navigation inputs without opening a hardware device."""
+
+import json
+
+from roboat.autonomy.goto import Fix, Point, Yaw, finite, offset
+from roboat.sensors.zed_hid_imu import PILOT_PORTS
+
+
+def mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def read_gps(snapshot):
+    if not snapshot or snapshot.get("simulated") is not False:
+        return None
+    record = mapping(snapshot.get("gps"))
+    data = mapping(record.get("data"))
+    if data.get("provenance") == "simulated":
+        return None
+    return Fix(
+        Point(data.get("latitude_deg"), data.get("longitude_deg")), record.get("capture_seconds"),
+        data.get("horizontal_accuracy_m"), data.get("ground_speed_mps"), data.get("course_over_ground_deg"),
+        valid=record.get("valid") is True and data.get("fix") is True,
+    )
+
+
+def read_json(path, limit):
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Navigation file is too large.")
+    return json.loads(data)
+
+
+def read_yaw(directory, now, preferred=None):
+    if directory is None:
+        return None
+    sources = ("oak", *PILOT_PORTS.values()) if preferred is None else (preferred,)
+    for source in sources:
+        try:
+            data = mapping(read_json(directory / f"{source}-imu.json", 4096))
+        except (OSError, ValueError, RecursionError):
+            continue
+        capture, yaw = data.get("capture_seconds"), data.get("yaw_rate_dps")
+        if (data.get("schema_version") == 1 and data.get("valid", source == "oak") is True
+                and data.get("yaw_reference") == "gravity_aligned_up"
+                and finite(capture) and now - 0.3 < capture <= now and finite(yaw) and abs(yaw) <= 360):
+            # Both sidecars use positive rotation about up. Compass heading increases clockwise.
+            return Yaw(-yaw, capture, source)
+    return None
+
+
+def read_geofence(path):
+    if path is None:
+        return ()
+    try:
+        data = mapping(read_json(path, 16384))
+    except FileNotFoundError:
+        return ()
+    vertices = data.get("polygon")
+    if not isinstance(vertices, list) or not 3 <= len(vertices) <= 101:
+        raise ValueError("Geofence needs 3 to 100 vertices.")
+    points = tuple(Point(mapping(vertex).get("lat"), mapping(vertex).get("lon")) for vertex in vertices)
+    if points[0] == points[-1]:
+        points = points[:-1]
+    if (not 3 <= len(points) <= 100 or not all(p.valid and abs(p.lat) < 85 for p in points)
+            or len(set(points)) != len(points)):
+        raise ValueError("Geofence vertices must be distinct valid coordinates.")
+    xy = [offset(points[0], point) for point in points]
+    edges = list(zip(xy, xy[1:] + xy[:1]))
+    area = sum(ax * by - ay * bx for (ax, ay), (bx, by) in edges)
+    if abs(area) < 1:
+        raise ValueError("Geofence polygon has no usable area.")
+    for index, (a, b) in enumerate(edges):
+        end = len(edges) - 1 if index == 0 else len(edges)
+        if any(intersects(a, b, c, d) for c, d in edges[index + 2:end]):
+            raise ValueError("Geofence edges cannot intersect.")
+    return points
+
+
+def intersects(a, b, c, d):
+    def cross(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    overlaps = all(max(min(a[i], b[i]), min(c[i], d[i])) <= min(max(a[i], b[i]), max(c[i], d[i]))
+                   for i in (0, 1))
+    return overlaps and cross(a, b, c) * cross(a, b, d) <= 0 and cross(c, d, a) * cross(c, d, b) <= 0

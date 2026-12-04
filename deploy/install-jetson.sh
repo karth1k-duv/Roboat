@@ -12,6 +12,7 @@ files=(
     server.py actuator.py gate.py camera_preview.py
     roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py
     roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py roboat/core/sensor_settings.py
+    roboat/autonomy/goto.py roboat/autonomy/navigation.py
     roboat/sensors/oak_preview.py roboat/sensors/oak_imu.py roboat/sensors/zed_hid_imu.py
     roboat/simulation/virtual_vessel.py roboat/telemetry/gcs_sources.py
     config/sensor-mounts.json
