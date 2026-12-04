@@ -43,6 +43,10 @@ document.querySelector("#gcs-open-bindings").addEventListener("click", () => {
 monitor.addEventListener("change", setMonitorLayout);
 setMonitorLayout();
 
+// Links such as /#testing open that tab directly.
+const linked = tabs.find(tab => tab.id === "gcs-tab-" + location.hash.slice(1).split("/")[0]);
+if (linked) selectTab(linked);
+
 document.addEventListener("gcs:recorder-status", event => {
   const state = event.detail;
   const active = Boolean(state && (state.recording || state.active || state.status === "recording"));

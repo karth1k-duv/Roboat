@@ -19,11 +19,10 @@ from roboat.telemetry.gcs_sources import poll_auxiliary
 
 REPO = Path(__file__).resolve().parents[2]
 WEB = REPO / "web"
+# The recording UI lives in Ground Control's Testing tab; these pages point there.
 PAGES = {
     "/": ("propulsion-test.html", "text/html"),
     "/propulsion-test.html": ("propulsion-test.html", "text/html"),
-    "/propulsion-test.js": ("propulsion-test.js", "text/javascript"),
-    "/propulsion-test.css": ("propulsion-test.css", "text/css"),
     "/style.css": ("style.css", "text/css"),
 }
 EXPORT = re.compile(

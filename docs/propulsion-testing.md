@@ -67,5 +67,5 @@ Peak and mean speed use valid receiver samples. Sustained speed uses continuous 
 | `roboat/sensors/gps.py`, `roboat/sensors/zed_imu.py`, `tests/test_propulsion_sensors.py` | Isolate device parsing and optional imports from the Pilot and recorder. |
 | `roboat/propulsion/acquisition.py`, `recording.py`, `lab.py`, `tests/test_propulsion_lab.py` | Keep passive collection, run state, and HTTP handlers in the lab service. Wrap adapter samples in the shared record format before writing archives. |
 | `roboat/propulsion/analysis.py`, `tests/test_propulsion_analysis.py` | Run the same metric calculations offline and for the exported live report. |
-| `web/propulsion-test.html`, `propulsion-test.js`, `propulsion-test.css` | Show recording controls, signal provenance, exports, and comparison charts. |
+| `web/gcs-testing.js` (Ground Control **Testing** tab) | Show recording controls, signal provenance, exports, and comparison charts. `web/propulsion-test.html` now only points the recorder's own page to `/#testing`. |
 | `config/propulsion-tests.json`, `deploy/install-propulsion-lab.sh` | Version the hardware inventory and install release-tagged software in a separate service. |

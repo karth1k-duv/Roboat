@@ -1,153 +1,19 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="color-scheme" content="dark">
-    <title>Propulsion Lab · Purdue Indianapolis Roboat</title>
-    <link rel="stylesheet" href="/propulsion-test.css">
-    <script src="/propulsion-test.js" defer></script>
-  </head>
-  <body>
-    <header class="masthead">
-      <div class="wrap masthead-content">
-        <a class="brand" href="/" aria-label="Roboat Propulsion Lab home">
-          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-          Purdue Indianapolis <strong>Roboat</strong>
-        </a>
-        <output class="connection" id="connection" data-state="waiting" role="status">Connecting</output>
-      </div>
-    </header>
-    <main class="wrap">
-      <div class="page-title">
-        <div>
-          <h1>Propulsion Lab</h1>
-          <p>Record and compare supervised propulsion trials. Drive and stop the boat from Pilot.</p>
-        </div>
-        <nav aria-label="Lab sections"><a href="#trial">Trial setup</a><a href="#history">Run history</a></nav>
-      </div>
-
-      <section class="live" aria-labelledby="live-title">
-        <div class="section-head">
-          <h2 id="live-title">Live readings</h2>
-          <span class="live-mode" id="mode">Waiting for recorder</span>
-        </div>
-        <div class="tile-grid">
-          <article class="tile">
-            <h3>Ground speed</h3>
-            <p class="reading"><output id="speed-value">—</output><span>m/s</span></p>
-            <small id="speed-source">GPS · Unavailable</small>
-          </article>
-          <article class="tile">
-            <h3>Yaw rate</h3>
-            <p class="reading"><output id="yaw-value">—</output><span>°/s</span></p>
-            <small id="yaw-source">IMU · Unavailable</small>
-          </article>
-          <article class="tile">
-            <h3>Battery voltage</h3>
-            <p class="reading"><output id="voltage-value">—</output><span>V</span></p>
-            <small id="voltage-source">Power sensor · Unavailable</small>
-          </article>
-          <article class="tile">
-            <h3>Current draw</h3>
-            <p class="reading"><output id="current-value">—</output><span>A</span></p>
-            <small id="current-source">Power sensor · Unavailable</small>
-          </article>
-        </div>
-      </section>
-
-      <div class="lab-grid">
-        <section id="trial" class="panel trial" aria-labelledby="trial-title">
-          <div class="section-head">
-            <h2 id="trial-title">Trial setup</h2>
-            <span class="tag" id="trial-state" data-recording="false">Idle</span>
-          </div>
-          <form id="trial-form">
-            <label for="configuration">Propulsion configuration</label>
-            <select id="configuration" name="configuration" required disabled><option value="">Loading…</option></select>
-            <p class="field-hint" id="configuration-detail" hidden></p>
-
-            <label for="test-type">Test type</label>
-            <select id="test-type" name="test_type" required disabled><option value="">Loading…</option></select>
-            <div id="motor-field" hidden>
-              <label for="motor">Motor under test</label>
-              <select id="motor" name="motor_id" disabled><option value="">Select motor</option></select>
-            </div>
-            <label for="notes">Trial notes <small>(optional)</small></label>
-            <textarea id="notes" name="notes" rows="2" maxlength="1000" placeholder="Wind, load, mounting, or battery notes" disabled></textarea>
-            <button class="primary" id="start" type="submit" disabled>Start recording</button>
-          </form>
-          <div id="active-trial" class="active-trial" hidden>
-            <p class="run-id" id="active-id"></p>
-            <p id="active-context"></p>
-            <button class="stop-recording" id="stop-recording" type="button" disabled>Stop recording</button>
-          </div>
-          <p class="notice" id="trial-message" role="status" hidden></p>
-        </section>
-
-        <section class="panel controls" aria-labelledby="feedback-title">
-          <div class="section-head">
-            <h2 id="feedback-title">Controller feedback</h2>
-            <span class="inline-status" id="feedback-status">Unavailable</span>
-          </div>
-          <div class="feedback-scroll">
-            <table class="feedback-table" aria-label="Requested and applied motor pulse-width modulation">
-              <thead><tr><th scope="col">PWM</th><th scope="col">Port</th><th scope="col">Starboard</th></tr></thead>
-              <tbody>
-                <tr><th scope="row">Requested</th><td id="requested-left">—</td><td id="requested-right">—</td></tr>
-                <tr><th scope="row">Applied</th><td id="applied-left">—</td><td id="applied-right">—</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <dl class="feedback-detail">
-            <div><dt>Estimated current</dt><dd id="estimated-current">Unavailable</dd></div>
-            <div><dt>IMU acceleration magnitude</dt><dd id="acceleration">Unavailable</dd></div>
-            <div><dt>Motor RPM</dt><dd id="rpm">Unavailable</dd></div>
-            <div><dt>Motor temperature</dt><dd id="temperature">Unavailable</dd></div>
-          </dl>
-          <p class="field-hint">PWM is a controller value. RPM, thrust, and electrical readings require their own measurements.</p>
-        </section>
-      </div>
-
-      <section class="panel history" id="history" aria-labelledby="history-title">
-        <div class="section-head">
-          <h2 id="history-title">Run history</h2>
-          <button class="quiet" id="refresh-history" type="button" disabled>Refresh history</button>
-        </div>
-        <p class="notice" id="history-message" role="status">Waiting for the recorder.</p>
-        <div class="table-scroll" id="history-wrap" hidden>
-          <table>
-            <thead>
-              <tr><th scope="col">Trial</th><th scope="col">Configuration</th><th scope="col">Started</th><th scope="col">Export</th></tr>
-            </thead>
-            <tbody id="run-rows"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="panel compare" id="comparison" aria-labelledby="comparison-title">
-        <div class="section-head">
-          <h2 id="comparison-title">Compare runs</h2>
-          <div class="chart-options" aria-label="Comparison measurement">
-            <button type="button" id="chart-speed" aria-pressed="true">Ground speed</button>
-            <button type="button" id="chart-yaw" aria-pressed="false">Yaw rate</button>
-          </div>
-        </div>
-        <p id="comparison-message" class="notice" role="status">Select up to three recordings from Run history to compare.</p>
-        <div id="chart-wrap" class="chart-wrap" hidden>
-          <canvas id="chart" role="img" aria-labelledby="comparison-title" aria-describedby="chart-description"></canvas>
-          <p id="chart-description" class="visually-hidden"></p>
-          <ul class="legend" id="chart-legend" aria-label="Chart legend"></ul>
-        </div>
-        <div class="table-scroll" id="results-wrap" hidden>
-          <table aria-label="Performance metrics">
-            <thead>
-              <tr><th scope="col">Trial</th><th scope="col">Peak speed (m/s)</th><th scope="col">Mean speed (m/s)</th><th scope="col">Sustained speed (m/s)</th><th scope="col">Peak yaw (°/s)</th></tr>
-            </thead>
-            <tbody id="results-rows"></tbody>
-          </table>
-        </div>
-      </section>
-    </main>
-  </body>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Propulsion Lab moved</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main style="max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
+<h1>The Propulsion Lab is now in Ground Control</h1>
+<p>Recording, markers, exports, replay and comparisons are under the <strong>Testing</strong> tab. This recorder keeps running behind it.</p>
+<ul>
+<li>On the boat: <a href="https://10.42.43.1:8443/#testing">https://10.42.43.1:8443/#testing</a></li>
+<li>Local preview: <a href="http://127.0.0.1:8090/#testing">http://127.0.0.1:8090/#testing</a></li>
+</ul>
+</main>
+</body>
 </html>

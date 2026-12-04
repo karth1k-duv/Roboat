@@ -152,6 +152,12 @@ class TrialHTTPTests(unittest.TestCase):
         self.assertEqual(jsonl_status, 200)
         self.assertEqual(json.loads(jsonl.splitlines()[1])["data"]["ground_speed_mps"], 0.8)
 
+    def test_standalone_page_points_to_ground_control_testing(self):
+        status, page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn("https://10.42.43.1:8443/#testing", page)
+        self.assertEqual(self.request("GET", "/propulsion-test.js")[0], 404)
+
     def test_host_and_cross_origin_posts_are_rejected(self):
         self.assertEqual(self.request("POST", "/api/start", START, Origin="http://example.com")[0], 403)
         self.assertEqual(self.request("GET", "/api/status", Host="example.com")[0], 403)
