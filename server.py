@@ -2,7 +2,7 @@
 
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 import json
 import os
 from pathlib import Path
@@ -693,6 +693,17 @@ class PilotServer(ThreadingHTTPServer):
         super().process_request_thread(request, client_address)
 
 
+TAILNET = IPv4Network("100.64.0.0/10")
+
+
+def tailnet_address(text):
+    """Return a Tailscale (CGNAT) IPv4 host address, or raise ValueError."""
+    address = IPv4Address(text)
+    if address not in TAILNET:
+        raise ValueError(f"{text} is not a Tailscale address in {TAILNET}")
+    return address
+
+
 def serve_hotspot(address, control, camera_previews, done, **options):
     last_error = None
     while not done.is_set():
@@ -737,6 +748,8 @@ def main():
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
                         help="PEM containing the HTTPS certificate and private key")
     parser.add_argument("--hotspot-https-port", type=int, default=8443)
+    parser.add_argument("--tailnet-bind", default=os.environ.get("ROBOAT_TAILNET_BIND"), metavar="IP",
+                        help="also serve the HTTPS pilot on this Jetson Tailscale address, same password checks")
     parser.add_argument("--hotspot-https-only", action="store_true",
                         help="serve the hotspot pilot only over HTTPS and keep loopback HTTP")
     parser.add_argument("--map-observations", type=Path, default=os.environ.get("ROBOAT_MAP_OBSERVATIONS"),
@@ -784,6 +797,13 @@ def main():
             parser.error("--hotspot-bind must be a private IPv4 address assigned to the Jetson")
     if args.hotspot_https_only and (not args.hotspot_tls_pem or args.bind != "127.0.0.1"):
         parser.error("--hotspot-https-only requires a TLS certificate and a 127.0.0.1 HTTP bind")
+    if args.tailnet_bind:
+        try:
+            tailnet_address(args.tailnet_bind)
+        except ValueError as error:
+            parser.error(f"--tailnet-bind: {error}")
+        if not args.hotspot_tls_pem:
+            parser.error("--tailnet-bind requires the HTTPS certificate (--hotspot-tls-pem)")
 
     serial_module = None
     try:
@@ -859,12 +879,15 @@ def main():
                 daemon=True,
             ).start()
         if tls is not None:
-            threading.Thread(
-                target=serve_hotspot,
-                args=((args.hotspot_bind, args.hotspot_https_port), control, camera_previews, done),
-                kwargs={"tls": tls, "map_path": args.map_observations, "gcs": gateway},
-                daemon=True,
-            ).start()
+            # The Tailscale listener reuses the hotspot handler, so Host checks and the
+            # pilot password apply unchanged; it waits for the address like the hotspot.
+            for address in filter(None, (args.hotspot_bind, args.tailnet_bind)):
+                threading.Thread(
+                    target=serve_hotspot,
+                    args=((address, args.hotspot_https_port), control, camera_previews, done),
+                    kwargs={"tls": tls, "map_path": args.map_observations, "gcs": gateway},
+                    daemon=True,
+                ).start()
         worker = threading.Thread(
             target=run_link, args=(control, done, serial_module, live_port), daemon=True
         )
