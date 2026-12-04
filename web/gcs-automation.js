@@ -141,7 +141,6 @@ const tiles = new Map();
 let gotoState;
 let gotoTrack = [];
 let gotoTarget;
-let gotoAnchor;
 let gotoToken;
 let gotoTimer;
 let gotoRequest;
@@ -165,7 +164,8 @@ function project({ lat, lon }, worldSize) {
 }
 
 function view() {
-  const anchor = (inGoto() ? gotoAnchor ?? gotoState?.position : draftAnchor ?? drag?.anchor ?? state?.anchor)
+  // Go to point follows the live boat so it never drifts off the map; the target is stored as lat/lon.
+  const anchor = (inGoto() ? gotoState?.position : draftAnchor ?? drag?.anchor ?? state?.anchor)
     ?? { lat: 39.774, lon: -86.176 };
   const worldSize = tileSize * 2 ** zoom;
   const [east, south] = project(anchor, worldSize);
@@ -403,7 +403,6 @@ canvas.addEventListener("pointerdown", event => {
 canvas.addEventListener("click", event => {
   if (!inGoto() || !gotoState?.position || gotoState.active || gotoStarting || gotoStopping) return;
   const [x, y] = pointerPosition(event);
-  gotoAnchor ??= gotoState.position;
   gotoTarget = view().geo(x, y);
   confirmReal.checked = false;
   gotoError = "";
@@ -594,7 +593,7 @@ function gotoPost(action, body, headers = {}, options = {}) {
 function updateGoto(next) {
   if (gotoState && next.mode !== gotoState.mode) {
     gotoTrack = [];
-    gotoTarget = gotoAnchor = undefined;
+    gotoTarget = undefined;
     confirmReal.checked = false;
   }
   gotoState = next;
