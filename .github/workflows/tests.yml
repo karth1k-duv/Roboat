@@ -19,10 +19,17 @@ jobs:
           pilot_tls=$(mktemp -d)
           bash -n deploy/install-jetson.sh
           bash -n deploy/install-gcs.sh
+          bash -n deploy/make-pilot-tls.sh
+          bash -n deploy/network/install-easy-name.sh
           bash -n deploy/network/install-wifi-uplink.sh
           bash deploy/make-pilot-tls.sh "$pilot_tls" "$(id -un)" 10.42.43.1
           bash deploy/make-pilot-tls.sh "$pilot_tls" "$(id -un)" 10.42.43.1
           openssl verify -CAfile "$pilot_tls/roboat-pilot-ca.crt" -verify_ip 10.42.43.1 -purpose sslserver "$pilot_tls/pilot.pem"
+          named_tls=$(mktemp -d)
+          bash deploy/make-pilot-tls.sh "$named_tls" "$(id -un)" 10.42.43.1 roboat.local dock.local
+          fingerprint=$(openssl x509 -in "$named_tls/pilot.pem" -noout -fingerprint -sha256)
+          bash deploy/make-pilot-tls.sh "$named_tls" "$(id -un)" 10.42.43.1 roboat.local dock.local
+          test "$fingerprint" = "$(openssl x509 -in "$named_tls/pilot.pem" -noout -fingerprint -sha256)"
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -30,7 +37,7 @@ jobs:
           node --input-type=module --check < web/app.js
           node --input-type=module --check < web/bindings.js
           node --input-type=module --check < web/dashboard.js
-          node --input-type=module --check < web/mobile.js
+          node --input-type=module --check < web/gcs-shell.js
           node --check roboat/telemetry/dock.js
   ros:
     runs-on: ubuntu-latest

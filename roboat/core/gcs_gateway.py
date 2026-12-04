@@ -22,6 +22,7 @@ CONTENT_TYPES = {"application/json", "application/x-ndjson", "text/csv"}
 TILE_ROUTE = re.compile(r"/tiles/(\d{1,2})/(\d{1,7})/(\d{1,7})\.png")
 MAX_EXPORT = 32 * 1024 * 1024
 DEFAULT_PORTS = {"http": 80, "https": 443}
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -40,8 +41,14 @@ def lab_route(method, target):
     return None
 
 
-def listener_hosts(local, scheme):
-    """Return Host values that name this listener directly, never a forwarded or DNS name."""
+def host_alias(name):
+    if len(name) <= 253 and all(DNS_LABEL.fullmatch(label) for label in name.split(".")):
+        return name
+    raise ValueError(f"Expected a lowercase DNS name for a host alias, got {name!r}.")
+
+
+def listener_hosts(local, scheme, aliases=()):
+    """Return the local address and explicitly configured Host values."""
     address, port = local[0], local[1]
     names = [address]
     try:
@@ -50,22 +57,27 @@ def listener_hosts(local, scheme):
     except ValueError:
         pass
     hosts = {f"{name}:{port}" for name in names}
-    if port == DEFAULT_PORTS[scheme]:
+    default_port = DEFAULT_PORTS[scheme]
+    if port == default_port:
         hosts.update(names)
+    if aliases and scheme == "https":
+        hosts.add(address)  # The public HTTPS port can be redirected to this listener.
+    for alias in aliases:
+        hosts.update((alias, f"{alias}:{port}", f"{alias}:{default_port}"))
     return hosts
 
 
-def listener_host(headers, local, scheme):
+def listener_host(headers, local, scheme, aliases=()):
     """Return the single Host header if it names the connected listener; otherwise None."""
     values = headers.get_all("Host") or []
     if len(values) != 1:
         return None
     host = values[0].strip().lower()
-    return host if host in listener_hosts(local, scheme) else None
+    return host if host in listener_hosts(local, scheme, aliases) else None
 
 
 def same_origin_browser(headers, host, scheme):
-    """Require the Origin a same-origin browser fetch sends with a POST."""
+    """Require the Origin of the page served at this Host."""
     origins = headers.get_all("Origin") or []
     sites = headers.get_all("Sec-Fetch-Site") or []
     # Sec-Fetch-Site is only sent to trustworthy origins, so plain hotspot HTTP may omit it.
@@ -193,13 +205,12 @@ class GcsGateway:
             pass
         return None
 
-    def stream(self, handler):
+    def stream(self, handler, host):
         headers = handler.headers
         scheme = "https" if handler.server.tls is not None else "http"
-        host = headers.get("Host")
         key = websocket_accept(headers.get("Sec-WebSocket-Key", ""))
         connection = {value.strip().lower() for value in headers.get("Connection", "").split(",")}
-        if (not host or headers.get("Origin") != f"{scheme}://{host}" or key is None
+        if (not same_origin_browser(headers, host, scheme) or key is None
                 or headers.get("Upgrade", "").lower() != "websocket" or "upgrade" not in connection
                 or headers.get("Sec-WebSocket-Version") != "13"):
             handler.reply(400, {"error": "Expected a same-origin telemetry WebSocket."})

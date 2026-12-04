@@ -1,4 +1,5 @@
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from email.message import Message
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -8,11 +9,21 @@ from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
-from roboat.core.gcs_gateway import GcsGateway, lab_route, listener_hosts, websocket_accept
+from roboat.core.gcs_gateway import (
+    GcsGateway, host_alias, lab_route, listener_host, listener_hosts, same_origin_browser, websocket_accept,
+)
 from roboat.propulsion.lab import make_server
 from roboat.propulsion.recording import TrialRecorder
 from roboat.telemetry.gcs_sources import SystemHealth
 from server import Control, PilotServer
+
+
+def websocket_request(host, origin):
+    return (
+        f"GET /api/gcs/stream HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    ).encode("ascii")
 
 
 class GatewayTest(unittest.TestCase):
@@ -28,7 +39,12 @@ class GatewayTest(unittest.TestCase):
         self.scope.callback(self.done.set)
         self.control = Control(100, simulated=True, pilot_password="test-key", simulation_only=True)
         self.control.serial_feedback(None, False, (0, 0))
-        self.pilot = self.scope.enter_context(PilotServer(("127.0.0.1", 0), self.control, {}, gcs=self.gateway))
+        self.start_pilot()
+
+    def start_pilot(self, **options):
+        self.pilot = self.scope.enter_context(
+            PilotServer(("127.0.0.1", 0), self.control, {}, gcs=self.gateway, **options),
+        )
         self.serve(self.pilot)
 
     def serve(self, server):
@@ -168,6 +184,58 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(listener_hosts(("127.0.0.1", 80), "http"),
                          {"127.0.0.1:80", "localhost:80", "127.0.0.1", "localhost"})
 
+    def test_aliases_allow_listener_and_public_ports(self):
+        aliases = ("roboat.local", "gcs-2.local")
+        self.assertEqual(listener_hosts(("10.42.43.1", 8443), "https", aliases),
+                         {"10.42.43.1", "10.42.43.1:8443", "roboat.local", "roboat.local:443",
+                          "roboat.local:8443", "gcs-2.local", "gcs-2.local:443", "gcs-2.local:8443"})
+        self.assertEqual(listener_hosts(("127.0.0.1", 8080), "http", aliases[:1]),
+                         {"127.0.0.1:8080", "localhost:8080", "roboat.local", "roboat.local:80",
+                          "roboat.local:8080"})
+        for authority in ("roboat.local", "roboat.local:443", "roboat.local:8443"):
+            with self.subTest(authority=authority):
+                headers = Message()
+                headers["Host"] = authority
+                host = listener_host(headers, ("10.42.43.1", 8443), "https", aliases)
+                self.assertEqual(host, authority)
+                headers["Origin"] = f"https://{authority}"
+                self.assertTrue(same_origin_browser(headers, host, "https"))
+                headers.replace_header("Origin", "https://gcs-2.local")
+                self.assertFalse(same_origin_browser(headers, host, "https"))
+
+    def test_host_alias_validation(self):
+        self.assertEqual(host_alias("roboat-2.local"), "roboat-2.local")
+        for name in ("", "ROBOAT.local", "*.local", "roboat.local:443", "https://roboat.local",
+                     "roboat..local", "roboat.local.", "-roboat.local", "roboat-.local", "boat_name.local",
+                     "a" * 64 + ".local", ".".join(["a" * 63] * 4)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                host_alias(name)
+
+    def test_alias_host_and_origin_on_recorder_routes(self):
+        self.start_pilot(host_aliases=("roboat.local",))
+        for host in ("roboat.local", f"roboat.local:{self.pilot.server_port}", "roboat.local:80"):
+            with self.subTest(host=host):
+                headers = {"Host": host, "Sec-Fetch-Site": "same-origin"}
+                self.assertEqual(self.browser("GET", "/api/gcs/overview", headers=headers)[0], 200)
+                self.assertEqual(self.browser("POST", "/api/gcs/lab/stop", {}, origin=f"http://{host}",
+                                              headers=headers)[0], 200)
+                self.assertEqual(self.browser("POST", "/api/gcs/lab/stop", {}, headers=headers)[0], 403)
+        for host in ("attacker.test", "roboat.local.attacker.test", "roboat.local:443"):
+            with self.subTest(host=host):
+                self.assertEqual(self.browser("GET", "/api/gcs/overview", headers={"Host": host})[0], 403)
+
+    def test_mobile_bookmarks_redirect_to_the_unified_pilot_tab(self):
+        with closing(HTTPConnection("127.0.0.1", self.pilot.server_port, timeout=2)) as conn:
+            for path in ("/mobile", "/mobile/", "/mobile?old=1"):
+                with self.subTest(path=path):
+                    conn.request("GET", path)
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, 302)
+                    self.assertEqual(response.getheader("Location"), "/#pilot")
+                    self.assertEqual(response.read(), b"")
+        self.assertIn(b'id="gcs-tab-pilot"', self.call("GET", "/")[1])
+        self.assertEqual(self.call("GET", "/mobile.js")[0], 404)
+
     def test_proxy_path_does_not_allow_other_commands_or_query_parameters(self):
         self.assertIsNone(lab_route("POST", "/api/gcs/lab/../../stop"))
         self.assertIsNone(lab_route("POST", "/api/gcs/lab/start?override=1"))
@@ -190,12 +258,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(websocket_accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
         host = f"127.0.0.1:{self.pilot.server_port}"
         with socket.create_connection(("127.0.0.1", self.pilot.server_port), timeout=2) as client:
-            request = (
-                f"GET /api/gcs/stream HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n"
-                "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
-                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
-            )
-            client.sendall(request.encode("ascii"))
+            client.sendall(websocket_request(host, self.origin))
             with client.makefile("rb") as source:
                 self.assertIn(b"101", source.readline())
                 while source.readline() != b"\r\n":
@@ -207,6 +270,19 @@ class GatewayTest(unittest.TestCase):
                 message = json.loads(source.read(size))
             self.assertFalse(message["pilot"]["armed"])
             self.assertNotIn("gps", message)
+
+    def test_websocket_requires_an_allowed_host_and_matching_origin(self):
+        self.start_pilot(host_aliases=("roboat.local",))
+        for host, origin, status in (
+            ("roboat.local", "http://roboat.local", b"101"),
+            ("roboat.local", self.origin, b"400"),
+            ("attacker.test", "http://attacker.test", b"403"),
+        ):
+            with self.subTest(host=host, origin=origin):
+                with socket.create_connection(("127.0.0.1", self.pilot.server_port), timeout=2) as client:
+                    client.sendall(websocket_request(host, origin))
+                    with client.makefile("rb") as source:
+                        self.assertEqual(source.readline().split()[1], status)
 
     def test_system_sampler_uses_measured_linux_counters(self):
         proc = self.temp / "proc"

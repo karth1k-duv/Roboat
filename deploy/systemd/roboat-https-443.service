@@ -1,0 +1,15 @@
+[Unit]
+Description=Roboat hotspot HTTPS on port 443
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec '/usr/sbin/iptables -w -t nat -C PREROUTING -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j REDIRECT --to-ports 8443 || /usr/sbin/iptables -w -t nat -A PREROUTING -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j REDIRECT --to-ports 8443'
+# The Jetson's own HTTPS requests use OUTPUT and must retain the hotspot IP.
+ExecStart=/bin/sh -ec '/usr/sbin/iptables -w -t nat -C OUTPUT -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j DNAT --to-destination 10.42.43.1:8443 || /usr/sbin/iptables -w -t nat -A OUTPUT -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j DNAT --to-destination 10.42.43.1:8443'
+ExecStopPost=/bin/sh -ec 'if /usr/sbin/iptables -w -t nat -C PREROUTING -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j REDIRECT --to-ports 8443; then /usr/sbin/iptables -w -t nat -D PREROUTING -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j REDIRECT --to-ports 8443; fi'
+ExecStopPost=/bin/sh -ec 'if /usr/sbin/iptables -w -t nat -C OUTPUT -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j DNAT --to-destination 10.42.43.1:8443; then /usr/sbin/iptables -w -t nat -D OUTPUT -d 10.42.43.1 -p tcp --dport 443 -m comment --comment roboat-https-443 -j DNAT --to-destination 10.42.43.1:8443; fi'
+
+[Install]
+WantedBy=multi-user.target

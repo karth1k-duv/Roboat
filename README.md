@@ -12,12 +12,12 @@ To run the unified local Pilot, Testing, Sensors, Logs, and Settings preview, se
 
 ## Open the dashboard
 
-Join the private Roboat Wi-Fi network. At the makerspace it is **EF2-Roboat2.4**.
+Join the private Roboat Wi-Fi network. At the makerspace it is **EF2-Roboat2.4**. Use `https://roboat.local/` after the easy-name setup, or `https://10.42.43.1:8443/` if the name is unavailable.
 
 | Device | Page | What you can do |
 | --- | --- | --- |
-| Phone | [Roboat Ground Control](https://10.42.43.1:8443/) | Opens the read-only Monitor layout: boat-relative map, bow cameras, and motor telemetry. No pilot password needed. |
-| Laptop | [Roboat Ground Control](https://10.42.43.1:8443/) | Opens Pilot with **Map**, **Cameras**, **Telemetry**, and **Settings**, plus steering and gamepad controls. The Jetson certificate must be trusted and commands require the existing pilot password. |
+| Phone | [Roboat Ground Control](https://roboat.local/) | Opens the read-only Monitor layout with the boat-relative map, bow cameras, and motor telemetry. No pilot password needed. |
+| Laptop | [Roboat Ground Control](https://roboat.local/) | Opens Pilot with **Map**, **Cameras**, **Telemetry**, and **Settings**, plus steering and gamepad controls. The Jetson CA must be trusted and commands require the existing pilot password. |
 
 The makerspace Pilot uses HTTPS directly over Wi-Fi and starts in **Simulation**. The [live-pilot HTTPS installer](deploy/install-live-pilot-https.sh) configures the existing `roboat-live.service` without replacing its certificate or password.
 
@@ -58,13 +58,20 @@ Roll back with `ssh -t aimmvip@10.42.43.1 'bash ~/roboat-gcs/current/deploy/inst
 
 If the hotspot is down after a reboot, run `sudo nmcli connection up id Roboat-Pilot` on the Jetson.
 
-### Use an Xbox controller
+### Set up the easy name and trust the CA
 
-On Windows, copy the public certificate with `scp aimmvip@10.42.43.1:/etc/roboat/tls/roboat-pilot-ca.crt $env:TEMP` and trust it. Then open the HTTPS pilot dashboard in Edge or Chrome, select **Use Xbox controller**, and press a controller button so the browser detects it.
+After deploying a release with `--host-alias`, the Jetson operator can run `sudo bash ~/roboat-gcs/current/deploy/network/install-easy-name.sh` with Pilot in disarmed Simulation. The installer configures the `roboat.local` alias via `ROBOAT_HOST_ALIASES`, redirects hotspot TCP port 443 to 8443, and issues a new CA. For rollback, restore the backed-up hostname, `/etc/hosts` and TLS directory, and remove the drop-in and port-443 unit. [Jetson setup and rollback](docs/jetson-wifi.md#ground-control-easy-name)
+
+Copy the new public CA over SSH and trust it on each phone or laptop, even if the old Pilot CA was already trusted. On Windows, run these commands in PowerShell and then open `https://roboat.local/` in Edge or Chrome.
 
 ```powershell
+scp aimmvip@10.42.43.1:/etc/roboat/tls/roboat-pilot-ca.crt "$env:TEMP\roboat-pilot-ca.crt"
 certutil -user -addstore Root "$env:TEMP\roboat-pilot-ca.crt"
 ```
+
+### Use an Xbox controller
+
+In the trusted HTTPS dashboard, select **Use Xbox controller** and press a controller button so the browser detects it.
 
 - Center the left stick and release **RB** and **B** before clicking **Arm controls**. Hold **RB** to drive with the stick and release it to brake. **B** disarms.
 - The D-pad changes thrust by five percentage points per tap. On a keyboard, use **+**, **=**, or **−**. Use **Settings** to change bindings while disarmed.

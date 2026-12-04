@@ -2,6 +2,22 @@
 
 The Jetson uses the open `IU Guest` network for its own internet access through the Realtek RTL8822CE on `wlP1p1s0`. The wired `Roboat-EAP` profile on `end0` (10.42.43.1/24, shared/NAT for the boat subnet) is unchanged and still carries SSH, Pilot, and the boat network.
 
+## Ground Control easy name
+
+Deploy the Ground Control release with repeatable `--host-alias NAME` support first. Keep Pilot in online Simulation with propulsion and the actuator disarmed and both motor outputs at zero. On the Jetson, run:
+
+```bash
+sudo bash ~/roboat-gcs/current/deploy/network/install-easy-name.sh
+```
+
+The installer sets the hostname to `roboat` and restarts Avahi to announce `roboat.local`. Pass a different lowercase hostname as the first argument to use that name followed by `.local`. The `100-easy-name.conf` drop-in sets `ROBOAT_HOST_ALIASES`, the comma-separated equivalent of `--host-alias NAME`. The boot-enabled `roboat-https-443.service` redirects inbound TCP traffic for `10.42.43.1:443` to 8443 and adds a destination NAT rule for Jetson-local requests to the same address. The installer verifies trusted HTTPS on both ports using `curl --resolve`.
+
+On each phone and laptop, import the new public CA from `/etc/roboat/tls/roboat-pilot-ca.crt` into the device's trusted root store. Then join the Roboat Wi-Fi and open `https://roboat.local/`. Confirm the phone Monitor and laptop Pilot load, and use `https://10.42.43.1:8443/` if `.local` resolution is unavailable. [Windows CA trust steps](../README.md#set-up-the-easy-name-and-trust-the-ca)
+
+### Roll back the easy name
+
+Put Pilot in disarmed Simulation and use the rollback commands printed by the installer. The backup lives under the service user's `~/roboat-gcs/backups/easy-name-<timestamp>/`. Disable and stop `roboat-https-443.service` to remove both NAT rules, then remove its unit file and `roboat-live.service.d/100-easy-name.conf` from `/etc/systemd/system/`. Restore the old hostname, `/etc/hosts`, and `/etc/roboat/tls` from the backup. Restart `avahi-daemon`, run `systemctl daemon-reload`, and restart `roboat-live.service`. Use `https://10.42.43.1:8443/` with the restored CA.
+
 ## Profile
 
 NetworkManager profile `IU-Guest-Uplink` (UUID `dabc6038-71dd-4763-830b-ced4c8bf82ac`):
