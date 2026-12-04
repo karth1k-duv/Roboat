@@ -91,10 +91,11 @@ def text_frame(payload):
 
 
 class GcsGateway:
-    def __init__(self, port, done, tiles=None):
+    def __init__(self, port, done, tiles=None, *, satellite=None):
         self.port = port
         self.done = done
         self.tiles = tiles.resolve() if tiles else None
+        self.satellite = satellite
         self._lab_slots = threading.BoundedSemaphore(3)
         self._export_slots = threading.BoundedSemaphore(2)
         self._watch_slot = threading.BoundedSemaphore(1)
@@ -166,7 +167,12 @@ class GcsGateway:
 
     def overview(self):
         with self._lock:
-            return {"lab": self._status, "track": list(self._track), "offline_tiles": self.tiles is not None}
+            return {"lab": self._status, "track": list(self._track), "offline_tiles": self.tiles is not None,
+                    "satellite_tiles": self.satellite is not None}
+
+    def latest_tile_position(self):
+        with self._lock:
+            return (self._track[-1]["lat"], self._track[-1]["lon"]) if self._track else None
 
     def tile(self, path):
         match = TILE_ROUTE.fullmatch(path) if self.tiles is not None else None

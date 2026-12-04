@@ -31,13 +31,57 @@ let looking = false;
 let activeTab = "pilot";
 let zoom = 17;
 // Points at or before this capture time are hidden after "Clear track".
-let trackSince = Number(sessionStorage.getItem("roboat.gps-track-since")) || 0;
+let trackSince = 0;
 const tiles = new Map();
+const tileFailures = new Map();
+const tileRetryMs = 30000;
+const baseLayerKey = "roboat.gps-base-layer";
+const centreKey = "roboat.gps-map-centre";
+const defaultCentre = { lat: 39.774, lon: -86.176 };
+const layerNames = { satellite: "Satellite", plain: "Plain", local: "Local tiles" };
+let baseLayer = preference(baseLayerKey) || "satellite";
+let savedCentre;
+try {
+  trackSince = Number(sessionStorage.getItem("roboat.gps-track-since")) || 0;
+  const saved = JSON.parse(sessionStorage.getItem(centreKey));
+  if (Number.isFinite(saved?.lat) && Number.isFinite(saved?.lon)) savedCentre = saved;
+} catch {
+  // Storage can be unavailable in private or managed browsers.
+}
+let centre = savedCentre || defaultCentre;
+let lastKnownPosition = savedCentre;
+let following = true;
+let drawPending = false;
 
 map.insertAdjacentHTML("afterbegin", '<div class="gcs-map-options"><button type="button" data-layer="local" aria-pressed="true">Local Sensor View</button><button type="button" data-layer="gps" aria-pressed="false">GPS map</button></div>');
-map.insertAdjacentHTML("beforeend", '<div data-geo hidden><div class="gcs-map-options"><label>Map zoom <input type="range" data-zoom min="12" max="22" value="17"></label><button type="button" data-clear-track>Clear track</button></div><canvas data-track role="img" aria-label="GPS position history and horizontal uncertainty"></canvas><p data-map-message role="status"></p></div>');
+map.insertAdjacentHTML("beforeend", `<div data-geo hidden>
+  <div class="gcs-map-options">
+    <button type="button" data-base-layer="satellite" aria-pressed="true">Satellite</button>
+    <button type="button" data-base-layer="plain" aria-pressed="false">Plain</button>
+    <button type="button" data-base-layer="local" aria-pressed="false" hidden>Local tiles</button>
+    <button type="button" data-follow-boat aria-pressed="true">Follow boat</button>
+    <button type="button" data-zoom-step="-1" aria-label="Zoom out">−</button>
+    <label>Map zoom <input type="range" data-zoom min="3" max="20" value="17"></label>
+    <button type="button" data-zoom-step="1" aria-label="Zoom in">+</button>
+    <button type="button" data-clear-track>Clear track</button>
+    <button type="button" data-save-map>Save map for offline</button>
+  </div>
+  <div class="gcs-track-view">
+    <canvas data-track role="img" aria-label="GPS position history and horizontal uncertainty"></canvas>
+    <div data-map-attribution hidden>Tiles © Esri — Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community</div>
+  </div>
+  <p data-map-message role="status"></p>
+  <p data-map-save-status role="status" hidden></p>
+</div>`);
 const geo = $("[data-geo]");
 const canvas = $("[data-track]");
+const zoomInput = $("[data-zoom]");
+const followButton = $("[data-follow-boat]");
+const saveMapButton = $("[data-save-map]");
+const mapAttribution = $("[data-map-attribution]");
+const mapMessage = $("[data-map-message]");
+const mapSaveStatus = $("[data-map-save-status]");
+const layerButtons = geo.querySelectorAll("[data-base-layer]");
 for (const button of map.querySelectorAll("[data-layer]")) {
   button.addEventListener("click", () => {
     const geographic = button.dataset.layer === "gps";
@@ -48,16 +92,65 @@ for (const button of map.querySelectorAll("[data-layer]")) {
     else window.dispatchEvent(new Event("resize"));
   });
 }
-$("[data-zoom]").addEventListener("input", event => {
-  zoom = Number(event.target.value);
-  draw();
-});
+for (const button of layerButtons) {
+  button.addEventListener("click", () => {
+    baseLayer = button.dataset.baseLayer;
+    preference(baseLayerKey, baseLayer);
+    draw();
+  });
+}
+followButton.addEventListener("click", () => followBoat(!following));
+zoomInput.addEventListener("input", () => setZoom(Number(zoomInput.value)));
+for (const button of geo.querySelectorAll("[data-zoom-step]")) {
+  button.addEventListener("click", () => setZoom(zoom + Number(button.dataset.zoomStep)));
+}
 $("[data-clear-track]").addEventListener("click", () => {
   trackSince = (overview.track || []).at(-1)?.timestamp || Date.now() / 1000;
-  sessionStorage.setItem("roboat.gps-track-since", String(trackSince));
+  try { sessionStorage.setItem("roboat.gps-track-since", String(trackSince)); } catch { /* Keep the in-memory cutoff. */ }
   draw();
 });
+saveMapButton.addEventListener("click", saveMap);
 new ResizeObserver(draw).observe(canvas);
+
+const pointers = new Map();
+let pinch;
+const pointerDistance = () => {
+  const [a, b] = pointers.values();
+  return Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
+};
+canvas.style.touchAction = "none";
+canvas.addEventListener("pointerdown", event => {
+  if (event.button !== 0 || pointers.size === 2) return;
+  canvas.setPointerCapture(event.pointerId);
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (pointers.size === 2) pinch = { zoom, distance: pointerDistance() };
+});
+canvas.addEventListener("pointermove", event => {
+  const previous = pointers.get(event.pointerId);
+  if (!previous) return;
+  const x = event.clientX, y = event.clientY;
+  const dx = x - previous.x, dy = y - previous.y;
+  if (!dx && !dy) return;
+  pointers.set(event.pointerId, { x, y });
+  if (pinch) {
+    setZoom(pinch.zoom + Math.log2(pointerDistance() / pinch.distance));
+    return;
+  }
+  if (following) followBoat(false);
+  const [px, py] = mercator(centre.lat, centre.lon, zoom);
+  setCentre(unproject(px - dx, py - dy, zoom));
+  draw();
+});
+for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+  canvas.addEventListener(name, event => {
+    if (pointers.delete(event.pointerId)) pinch = undefined;
+  });
+}
+canvas.addEventListener("wheel", event => {
+  event.preventDefault();
+  setZoom(zoom - Math.sign(event.deltaY));
+}, { passive: false });
+canvas.addEventListener("dblclick", () => setZoom(zoom + 1));
 
 cells.innerHTML = '<h3>Navigation and system</h3><dl class="gcs-data-list" data-pilot-readings></dl>';
 sensors.innerHTML = '<div class="gcs-sensor-grid" data-sensor-cards></div>';
@@ -232,53 +325,167 @@ function mercator(lat, lon, z) {
   return [(lon + 180) / 360 * n, (1 - Math.asinh(Math.tan(radians)) / Math.PI) / 2 * n];
 }
 
-function tile(z, x, y) {
+function unproject(x, y, z) {
+  const world = 256 * 2 ** z;
+  const lon = ((x % world + world) % world) / world * 360 - 180;
+  const radians = Math.PI * (1 - 2 * Math.max(0, Math.min(1, y / world)));
+  const lat = Math.atan(Math.sinh(radians)) * 180 / Math.PI;
+  return { lat, lon };
+}
+
+function setCentre(position) {
+  if (centre.lat === position.lat && centre.lon === position.lon) return;
+  centre = { lat: position.lat, lon: position.lon };
+  try { sessionStorage.setItem(centreKey, JSON.stringify(centre)); } catch { /* Keep the in-memory centre. */ }
+}
+
+function setZoom(z) {
+  zoom = Math.max(3, Math.min(20, Math.round(z)));
+  zoomInput.value = String(zoom);
+  draw();
+}
+
+function followBoat(on) {
+  following = on;
+  followButton.setAttribute("aria-pressed", String(on));
+  const last = overview.track?.at(-1);
+  if (on && last) setCentre(last);
+  draw();
+}
+
+function hasFix(record, point) {
+  return record?.valid === true && point && point.timestamp === record.capture_seconds;
+}
+
+async function saveMap() {
+  mapSaveStatus.hidden = false;
+  const pw = $("#password")?.value.trim();
+  if (!pw) {
+    mapSaveStatus.textContent = "Enter the pilot password on the Pilot tab to save the map.";
+    return;
+  }
+  saveMapButton.disabled = true;
+  mapSaveStatus.textContent = "Starting map save…";
+  try {
+    const position = following && hasFix(latest("gps"), overview.track?.at(-1)) ? {} : centre;
+    const response = await fetch("/api/gcs/tiles/prefetch", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Pilot-Password": pw },
+      body: JSON.stringify(position),
+      cache: "no-store", credentials: "same-origin", mode: "same-origin", signal: AbortSignal.timeout(4000),
+    });
+    let progress = await response.json();
+    if (!response.ok) throw new Error(progress.error || "Unable to save the map.");
+    while (progress.state === "running") {
+      const { done, total, fetched, cached, failed } = progress;
+      mapSaveStatus.textContent = `Saving map: ${done}/${total} tiles (fetched ${fetched}, already cached ${cached}, failed ${failed})`;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      progress = await gcsRequest("/tiles/prefetch");
+    }
+    const { tiles: cached, bytes } = progress.cache;
+    mapSaveStatus.textContent = `${progress.message} ${cached} tiles cached (${(bytes / 1e6).toFixed(1)} MB)`;
+  } catch (error) {
+    mapSaveStatus.textContent = error.message;
+  } finally {
+    saveMapButton.disabled = false;
+  }
+}
+
+function tilePath(layer, z, x, y) {
   const n = 2 ** z;
   if (y < 0 || y >= n) return null;
-  const path = "/tiles/" + z + "/" + ((x % n + n) % n) + "/" + y + ".png";
-  if (!tiles.has(path)) {
-    if (tiles.size >= 32) tiles.delete(tiles.keys().next().value);
-    const img = new Image();
-    img.onload = draw;
-    img.src = path;
-    tiles.set(path, img);
+  const key = `${z}/${(x % n + n) % n}/${y}`;
+  return layer === "satellite" ? `/api/gcs/tiles/sat/${key}.jpg` : `/tiles/${key}.png`;
+}
+
+function tile(path) {
+  if (!path || tileFailures.has(path)) return null;
+  const cached = tiles.get(path);
+  if (cached) {
+    tiles.delete(path);
+    tiles.set(path, cached);
+    return cached;
   }
-  return tiles.get(path);
+  if (tiles.size >= 150) tiles.delete(tiles.keys().next().value);
+  const img = new Image();
+  img.onload = draw;
+  img.onerror = () => {
+    if (tiles.get(path) === img) tiles.delete(path);
+    tileFailures.set(path, performance.now() + tileRetryMs);
+    draw();
+  };
+  tiles.set(path, img);
+  img.src = path;
+  return img;
 }
 
 function draw() {
-  if (geo.hidden || canvas.clientWidth < 100) return;
-  const width = canvas.clientWidth || 500;
-  const height = canvas.clientHeight || 300;
+  if (drawPending) return;
+  drawPending = true;
+  requestAnimationFrame(() => {
+    drawPending = false;
+    drawMap();
+  });
+}
+
+function drawMap() {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  if (geo.hidden || !width || !height) return;
   const ratio = Math.min(window.devicePixelRatio || 1, 2);
-  canvas.width = width * ratio;
-  canvas.height = height * ratio;
+  const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
+  if (canvas.width !== pixelsWide) canvas.width = pixelsWide;
+  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  ctx.scale(ratio, ratio);
+  ctx.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
   ctx.fillStyle = "#152a34";
   ctx.fillRect(0, 0, width, height);
-  const gps = dataOf(latest("gps"));
+  const receiver = latest("gps");
   const fullTrack = overview.track || [];
   const kept = fullTrack.filter(point => point.timestamp > trackSince);
   // Keep the current position visible even right after clearing.
   const track = kept.length ? kept : fullTrack.slice(-1);
   const last = track.at(-1);
-  const note = $("[data-map-message]");
-  if (!last) {
-    const gnss = gnssState(latest("gps"));
-    note.textContent = !overview.lab ? "GPS map unavailable · recorder offline."
-      : gnss.badge === "No fix" ? gnss.label + " · waiting for a position fix."
-      : gnss.current ? "Waiting for a position fix." : "GPS " + gnss.label.toLowerCase() + ".";
-    return;
+  const fix = hasFix(receiver, last);
+  const gps = fix ? dataOf(receiver) : {};
+  if (last) {
+    lastKnownPosition = last;
+    if (following) setCentre(last);
   }
-  const [x, y] = mercator(last.lat, last.lon, zoom);
+
+  const layer = (baseLayer === "satellite" && overview.satellite_tiles) ||
+    (baseLayer === "local" && overview.offline_tiles) ? baseLayer : "plain";
+  for (const button of layerButtons) {
+    const name = button.dataset.baseLayer;
+    button.hidden = name === "local" && !overview.offline_tiles;
+    button.setAttribute("aria-pressed", String(name === layer));
+  }
+  mapAttribution.hidden = layer !== "satellite";
+  const [x, y] = mercator(centre.lat, centre.lon, zoom);
   const left = x - width / 2, top = y - height / 2;
-  if (overview.offline_tiles) {
-    for (let tx = Math.floor(left / 256); tx <= Math.floor((left + width) / 256); tx++) {
-      for (let ty = Math.floor(top / 256); ty <= Math.floor((top + height) / 256); ty++) {
-        const img = tile(zoom, tx, ty);
-        if (img?.complete && img.naturalWidth) ctx.drawImage(img, tx * 256 - left, ty * 256 - top, 256, 256);
+  const now = performance.now();
+  for (const [path, until] of tileFailures) {
+    if (until <= now) tileFailures.delete(path);
+  }
+  let satelliteMissing = false;
+  if (layer !== "plain") {
+    for (let tx = Math.floor(left / 256); tx < Math.ceil((left + width) / 256); tx++) {
+      for (let ty = Math.floor(top / 256); ty < Math.ceil((top + height) / 256); ty++) {
+        const path = tilePath(layer, zoom, tx, ty);
+        const img = tile(path);
+        const dx = tx * 256 - left, dy = ty * 256 - top;
+        if (img?.naturalWidth) {
+          ctx.drawImage(img, dx, dy, 256, 256);
+        } else {
+          if (layer === "satellite" && tileFailures.has(path)) satelliteMissing = true;
+          const px = Math.floor(tx / 2), py = Math.floor(ty / 2);
+          const parent = tiles.get(tilePath(layer, zoom - 1, px, py));
+          if (parent?.naturalWidth) {
+            const halfWidth = parent.naturalWidth / 2, halfHeight = parent.naturalHeight / 2;
+            ctx.drawImage(parent, (tx - 2 * px) * halfWidth, (ty - 2 * py) * halfHeight,
+              halfWidth, halfHeight, dx, dy, 256, 256);
+          }
+        }
       }
     }
   }
@@ -314,42 +521,57 @@ function draw() {
   };
   let travelled = 0;
   for (let index = 1; index < track.length; index++) travelled += Math.hypot(...metres(track[index - 1], track[index]));
-  // Course arrow from the last ~10 s of movement, shown once it exceeds GPS jitter.
-  const recent = track.filter(point => point.timestamp >= last.timestamp - 10)[0];
-  const [east, north] = recent ? metres(recent, last) : [0, 0];
-  if (Math.hypot(east, north) >= 2) {
-    const angle = Math.atan2(east, north);
+  if (last) {
+    const [bx, by] = canvasPoint(last);
+    if (Number.isFinite(gps.horizontal_accuracy_m) && gps.horizontal_accuracy_m >= 0) {
+      const metersPerPixel = 40075016.7 * Math.cos(last.lat * Math.PI / 180) / (256 * 2 ** zoom);
+      const radius = Math.min(height * 2, gps.horizontal_accuracy_m / Math.max(.001, metersPerPixel));
+      ctx.beginPath();
+      ctx.fillStyle = "#72d9c440";
+      ctx.arc(bx, by, radius, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+    // Use the recent displacement once it exceeds GPS jitter if course is unavailable.
+    const recent = track.find(point => point.timestamp >= last.timestamp - 10);
+    const [east, north] = metres(recent, last);
+    let angle;
+    if (Number.isFinite(gps.course_over_ground_deg) && gps.ground_speed_mps >= 0.3) {
+      angle = gps.course_over_ground_deg * Math.PI / 180;
+    } else if (Math.hypot(east, north) >= 2) {
+      angle = Math.atan2(east, north);
+    }
     ctx.save();
-    ctx.translate(width / 2, height / 2);
-    ctx.rotate(angle);
-    ctx.fillStyle = "#b5ffec";
+    ctx.translate(bx, by);
     ctx.beginPath();
-    ctx.moveTo(0, -22);
-    ctx.lineTo(8, -8);
-    ctx.lineTo(-8, -8);
-    ctx.closePath();
+    if (angle === undefined) {
+      ctx.arc(0, 0, 5, 0, 2 * Math.PI);
+    } else {
+      ctx.rotate(angle);
+      ctx.moveTo(0, -13);
+      ctx.lineTo(9, 10);
+      ctx.lineTo(0, 6);
+      ctx.lineTo(-9, 10);
+      ctx.closePath();
+    }
+    ctx.fillStyle = fix ? "#b5ffec" : "#91a8ae";
+    ctx.strokeStyle = "#101c22";
+    ctx.lineWidth = 2;
     ctx.fill();
+    ctx.stroke();
     ctx.restore();
   }
-  if (Number.isFinite(gps.horizontal_accuracy_m) && gps.horizontal_accuracy_m >= 0) {
-    const metersPerPixel = 40075016.7 * Math.cos(last.lat * Math.PI / 180) / (256 * 2 ** zoom);
-    const radius = Math.min(height * 2, gps.horizontal_accuracy_m / Math.max(.001, metersPerPixel));
-    ctx.beginPath();
-    ctx.fillStyle = "#72d9c440";
-    ctx.arc(width / 2, height / 2, radius, 0, 2 * Math.PI);
-    ctx.fill();
-  }
-  ctx.beginPath();
-  ctx.fillStyle = gps.fix ? "#b5ffec" : "#91a8ae";
-  ctx.arc(width / 2, height / 2, 5, 0, 2 * Math.PI);
-  ctx.fill();
-  note.textContent = [
-    last.simulated ? "Simulated" : gps.fix ? "GPS fix" : "Last known position",
-    last.lat.toFixed(6) + ", " + last.lon.toFixed(6),
-    travelled.toFixed(1) + " m since " + (trackSince ? "clear" : "start"),
-    overview.offline_tiles ? "Offline tiles" : "Track only",
-    Number.isFinite(gps.horizontal_accuracy_m) ? available(gps.horizontal_accuracy_m, " m") + " accuracy" : "Accuracy unavailable",
-  ].join(" · ");
+  const coordinates = point => `${point.lat.toFixed(6)}, ${point.lon.toFixed(6)}`;
+  const message = fix ? [last.simulated ? "Simulated" : "GPS fix", coordinates(last)] : [
+    "No GPS fix", gnssState(receiver).label,
+    lastKnownPosition ? "showing last known position " + coordinates(lastKnownPosition)
+      : "showing default location (Purdue Indianapolis)",
+  ];
+  if (last) message.push(travelled.toFixed(1) + " m since " + (trackSince ? "clear" : "start"));
+  if (fix) message.push(Number.isFinite(gps.horizontal_accuracy_m)
+    ? available(gps.horizontal_accuracy_m, " m") + " accuracy" : "Accuracy unavailable");
+  message.push(layerNames[layer]);
+  if (satelliteMissing) message.push("satellite unavailable offline");
+  mapMessage.textContent = message.join(" · ");
 }
 
 async function poll() {
