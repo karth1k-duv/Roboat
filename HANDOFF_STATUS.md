@@ -47,7 +47,8 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## In progress
 
-- The `uno-monitor` worktree has local Pilot changes pending integration and deployment. Simulation keeps the configured Uno port open for STOP and neutral U92 exchanges. Sensors, Testing, and the recorder can show the physical controller feedback while simulated controls stay virtual. See [run evidence](docs/development-handoff.md#current-state).
+- **Uno monitor, pending deployment (`bfe4c3d`).** Simulation keeps the configured Uno port open for STOP and neutral U92 exchanges while the controls stay virtual. Sensors, Testing, and the recorder can show the physical controller feedback with the `uno-monitor` source.
+- **Sensor rates and Servo labels, pending merge and deployment (`10055d1`).** Motor and safety share a 20 Hz poll and publish changes with a 0.5 s heartbeat in both Pilot modes. The ZED preview requests 30 fps per camera with a 15 fps fallback and reports delivered capture fps. The Jetson unit files request OAK RGB at 30 fps, depth at 15 fps, raw IMU at 200 Hz, and GPS at 5 Hz over 38400 baud. Ground Control uses Servo in operator text. [Ground Control guide](docs/ground-control.md) · [Propulsion Lab guide](docs/propulsion-testing.md)
 
 ## Blocked (needs the boat or sensors)
 
@@ -83,7 +84,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - Motor selector and balance.
   - Minn Kota inversion.
   - U92 on D10/D11 at 1500 µs ±400 µs.
-  - Xbox X makes one actuator move.
+  - Xbox X makes one servo move.
   - Arming survives tab switches, with a neutral link pause.
   
   See [docs/ground-control.md](docs/ground-control.md) and [docs/hardware.md](docs/hardware.md).
@@ -97,7 +98,9 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## Test evidence
 
+- **Merge working tree (`bfe4c3d` + `10055d1`).** The combined recorder tests cover 20 Hz polling, ACK-only deduplication, warning and reason changes, the 0.5 s heartbeat, and Uno capture time and provenance. `git diff --check` passed. Python discovery is pending because the local sandbox denied access to the installed Python. [Recorder tests](tests/test_gcs_experiments.py) · [Fake serial tests](tests/test_uno_monitor.py)
 - **Uno monitor, run `uno-monitor-windows-20261204`:** Both Python discovery commands passed 303 tests. Fake serial verified neutral-only monitor frames, separate Pilot and Uno state, retry and reconnect, STOP and close before opening the drive link, and live motor and safety observations with monitor provenance. The JavaScript readout check passed for monitor, drive, and disconnected states. Desktop and phone layout and real Uno reset, PWM, and watchdog behavior remain pending. [Fake serial tests](tests/test_uno_monitor.py)
+- Offline run `rates-servo-windows-20261204` on the working tree based on `849f4f8` passed 302 tests with both Python discovery commands. The tests cover ZED fallback and reported fps, rate flag wiring, UBX command bytes and binary filtering, 20 Hz motor and safety polling with deduplication, and Servo text with the existing API and binding keys. The two Node camera browser tests passed. Desktop and phone rendering remains unchecked because sandboxed Edge could not start its renderer and the computer-use browser host was unavailable. Bench checks remain for both ZEDs on the shared USB hub, OAK rates, GPS rate acceptance and traffic, and live Uno cadence.
 - `python -m unittest discover -s tests` passed 295 tests on the Windows laptop at `152da2c`.
 - **Local mock check:** run `python server.py --simulate --simulation-only` on 127.0.0.1:8099. All tabs rendered with no page scroll at 1440×900 and at a 375×812 phone. Inter and JetBrains Mono loaded. `/mobile` redirected to `/#pilot`. An Automation plan, start and stop worked through the page origin with `motor_output: false`, while Pilot stayed disarmed with PWM 0/0. The restyle agent also captured 24 screenshots: 6 tabs at 4 sizes, with no box-shadows, gradients, blur or pill shapes.
 - **Jetson, after the MAXN reboot:**

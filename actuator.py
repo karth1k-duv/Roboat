@@ -16,7 +16,7 @@ class ActuatorInterlock:
         self.reset()
 
     def reset(self):
-        self._reset("Actuator session ended. Arm again.")
+        self._reset("Servo session ended. Arm again.")
 
     def _reset(self, reason):
         if self.lease is not None:
@@ -33,7 +33,7 @@ class ActuatorInterlock:
         if self.lease is None:
             return
         if now >= self.deadline:
-            self._reset("Actuator heartbeat timed out. Arm again.")
+            self._reset("Servo heartbeat timed out. Arm again.")
 
     def status(self):
         return {
@@ -45,11 +45,11 @@ class ActuatorInterlock:
 
     def arm(self, previous_lease, now, heartbeat_timeout):
         if not self.status()["online"]:
-            raise ActuatorRejected("Waiting for the bench actuator link.")
+            raise ActuatorRejected("Waiting for the bench servo link.")
         if self.pending_position is not None or self.armed:
-            raise ActuatorRejected("An actuator command is already armed or pending.")
+            raise ActuatorRejected("A servo command is already armed or pending.")
         if self.lease is not None and self.lease != previous_lease:
-            raise ActuatorRejected("Another page is controlling the actuator.")
+            raise ActuatorRejected("Another page is controlling the servo.")
         self.lease = secrets.token_urlsafe(18)
         self.deadline = now + heartbeat_timeout if heartbeat_timeout is not None else float("inf")
         self.armed = True
@@ -59,10 +59,10 @@ class ActuatorInterlock:
         if self.lease is None or lease != self.lease:
             if self.ended_lease is not None and lease == self.ended_lease:
                 raise ActuatorRejected(self.end_reason)
-            raise ActuatorRejected("Actuator session ended. Arm again.")
+            raise ActuatorRejected("Servo session ended. Arm again.")
         if position is not None:
             if position not in ("A", "B") or not self.armed:
-                raise ActuatorRejected("Arm the actuator before choosing A or B.")
+                raise ActuatorRejected("Arm the servo before choosing A or B.")
             self.armed = False
             self.pending_position = position
         if heartbeat_timeout is not None:

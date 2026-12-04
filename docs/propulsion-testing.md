@@ -1,6 +1,6 @@
 # Propulsion Lab
 
-The lab records supervised trials and compares their results. Drive the boat with [Pilot](hardware.md), and use the lab to start or stop **recording**. The lab runs in a separate process and has no drive, arm, STOP, actuator, or ESC command route.
+The lab records supervised trials and compares their results. Drive the boat with [Pilot](hardware.md), and use the lab to start or stop **recording**. The lab runs in a separate process and has no drive, arm, STOP, servo, or ESC command route.
 
 ## Practice offline
 
@@ -29,7 +29,11 @@ bash "$stage/deploy/install-propulsion-lab.sh" "$stage" <revision> /dev/serial/b
 
 The installer checks the USB vendor before opening the port and starts a separate boot-enabled service. Find the USB device name with `ls -l /dev/serial/by-id/`. Keep the receiver on its own USB path. The lab reads the Uno feedback through Pilot HTTP on the Jetson and the GPS directly through its own serial port. For an optional ZED trial, validate the installed SDK and camera placement, then add `--zed-serial SERIAL` to a standalone lab launch. Verify camera access alongside the preview before relying on concurrent recording.
 
-To try the OAK-D Pro W IMU, add `--imu-output PATH` to the DepthAI v3 `oak_preview.py` command. Use `oak-imu.json` beside the JPEG in an existing directory. The optional `--imu-rate HZ` accepts 25, 50, 100, or 200 Hz and defaults to 100 Hz. Launch the lab with `--oak-imu PATH` pointing to that same file. Choose one IMU source per lab launch and use hardware sources only outside `--simulate`. Both IMU flags are opt-in, and the deployed services do not yet pass them. IMU output is unverified on the boat.
+The recorder checks motor and safety state in the same Pilot status snapshot every 50 ms (20 Hz), matching Pilot's serial period. It records changes on the next successful poll and repeats unchanged values every 0.5 s.
+
+The Jetson recorder requests 5 Hz navigation on the u-blox GPS with `--gps-rate-hz 5`. Standalone launches leave the receiver rate alone unless you pass the flag. The setting lives in RAM and the recorder reapplies it when the serial port reopens. At 38400 baud with 8N1 framing, the serial budget is 3840 bytes/s or 768 bytes per 5 Hz update. An example with six 82-byte NMEA sentences per update uses 2460 bytes/s, about 64% of the budget. Actual traffic depends on the enabled messages and the number of GSV sentences. Check that the receiver accepts the request and delivers 5 Hz on the boat.
+
+The Jetson OAK service uses `--fps 30 --depth-fps 15 --imu-rate 200` and writes `oak-imu.json` for the recorder. The IMU rate is the raw sensor setting. The sidecar writes window averages and the recorder polls the file every 0.1 s. For standalone use, pass `--imu-output PATH` to `oak_preview.py` and `--oak-imu PATH` to the lab. The optional `--imu-rate HZ` accepts 25, 50, 100, or 200 Hz and defaults to 100 Hz. Choose one IMU source per lab launch and use hardware sources only outside `--simulate`.
 
 ## Record a supervised trial
 

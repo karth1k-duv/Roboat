@@ -4,7 +4,7 @@ The Jetson uses the open `IU Guest` network for its own internet access through 
 
 ## Ground Control easy name
 
-Deploy the Ground Control release with repeatable `--host-alias NAME` support first. Keep Pilot in online Simulation with propulsion and the actuator disarmed and both motor outputs at zero. On the Jetson, run:
+Deploy the Ground Control release with repeatable `--host-alias NAME` support first. Keep Pilot in online Simulation with propulsion and the servo disarmed and both motor outputs at zero. On the Jetson, run:
 
 ```bash
 sudo bash ~/roboat-gcs/current/deploy/network/install-easy-name.sh
@@ -91,7 +91,7 @@ To revert, remove the drop-in, run `sudo systemctl daemon-reload`, run `sudo ip 
 - `tailscale netcheck`: UDP available, nearest DERP Chicago. `tailscale ping -c 3` to the only peer online at the time got pongs through DERP (Dallas), 45–205 ms, and did not establish a direct path.
 - `systemctl restart tailscaled` recreated rule 5240 from the drop-in, and the node was online again within about 2 s. No live `network is unreachable` dial errors appeared after the restart. The only remaining ones were older buffered log lines being uploaded.
 - Firewall: tailscaled added its standard `ts-input`, `ts-forward`, and `ts-postrouting` chains. The `ts-postrouting` MASQUERADE matches only Tailscale's `0x40000` mark. The `nm-shared-end0` MASQUERADE is still present.
-- Pilot over trusted HTTPS from Windows, with no certificate bypass: `/`, `/api/gcs/health`, and `/api/gcs/overview` returned 200. `/api/status` reported `simulated: true`, `armed: false`, `firmware_armed: false`, actuator `armed: false`, and requested PWM 0/0. `POST /api/arm` without the password returned 401. `roboat-live`, `roboat-monitor`, `roboat-oak-preview`, and `roboat-propulsion-lab` were active.
+- Pilot over trusted HTTPS from Windows, with no certificate bypass: `/`, `/api/gcs/health`, and `/api/gcs/overview` returned 200. `/api/status` reported `simulated: true`, `armed: false`, `firmware_armed: false`, `actuator.armed: false`, and requested PWM 0/0. `POST /api/arm` without the password returned 401. `roboat-live`, `roboat-monitor`, `roboat-oak-preview`, and `roboat-propulsion-lab` were active.
 
 ## Pending
 

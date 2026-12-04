@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from camera_preview import CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview
 from roboat.sensors.oak_preview import DEFAULT_FPS as OAK_RGB_FPS
@@ -24,22 +25,31 @@ class _Frame:
 
 
 class _Camera:
-    def __init__(self, done, *, fail_read=False):
+    def __init__(self, done, *, fail_read=False, fast_failure=None):
         self.done = done
         self.fail_read = fail_read
         self.open_count = 0
         self.release_count = 0
+        self.requested_fps = None
+        self.fast_failure = fast_failure
 
     def open(self, *_args):
         self.open_count += 1
+        return self.fast_failure != "open"
+
+    def set(self, property_id, value):
+        if property_id == _CV.CAP_PROP_FPS:
+            self.requested_fps = value
         return True
 
-    def set(self, *_args):
-        return True
+    def get(self, property_id):
+        assert property_id == _CV.CAP_PROP_FPS
+        return 15 if self.fast_failure == "readback" else self.requested_fps
 
     def read(self):
-        time.sleep(0.01)
-        if self.done.is_set() or self.fail_read:
+        slow = self.fast_failure == "slow" or self.requested_fps == 15
+        time.sleep(1 / 15 if slow else 0.01)
+        if self.done.is_set() or self.fail_read or self.fast_failure == "read":
             return False, None
         return True, _Frame()
 
@@ -55,15 +65,17 @@ class _CV:
     IMWRITE_JPEG_QUALITY = 5
     error = RuntimeError
 
-    def __init__(self, done, *, fail_read=False, fail_encode=False):
+    def __init__(self, done, *, fail_read=False, fail_encode=False, fast_failure=None):
         self.done = done
         self.fail_read = fail_read
         self.fail_encode = fail_encode
+        self.fast_failure = fast_failure
         self.cameras = []
         self.encode_count = 0
 
     def VideoCapture(self):
-        camera = _Camera(self.done, fail_read=self.fail_read)
+        camera = _Camera(self.done, fail_read=self.fail_read,
+                         fast_failure=None if self.cameras else self.fast_failure)
         self.cameras.append(camera)
         return camera
 
@@ -106,16 +118,37 @@ class CameraPreviewTest(unittest.TestCase):
                 self.assertFalse(status["dropped_frames_measurable"])
                 self.assertEqual(len(cv.cameras), 1)
                 self.assertEqual(cv.cameras[0].open_count, 1)
+                self.assertEqual(cv.cameras[0].requested_fps, 30)
             finally:
                 done.set()
                 preview._thread.join(timeout=1)
+
+    def test_falls_back_to_15_when_30_cannot_open_negotiate_or_deliver(self):
+        for failure in ("open", "readback", "read", "slow"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                device = Path(directory) / "video0"
+                device.touch()
+                done = threading.Event()
+                cv = _CV(done, fast_failure=failure)
+                with patch("camera_preview._CAPTURE_CHECK_SECONDS", 0.15):
+                    preview = CameraPreview(cv, device, done)
+                    try:
+                        self.wait_for(lambda: len(cv.cameras) == 2 and preview.status()["capture_fps"] is not None)
+                        self.assertEqual(cv.cameras[0].release_count, 1)
+                        self.assertEqual(cv.cameras[1].requested_fps, 15)
+                        self.assertTrue(preview.status()["valid"])
+                        self.assertLess(preview.status()["capture_fps"], 20)
+                        self.assertEqual(preview.jpeg(), JPEG)
+                    finally:
+                        done.set()
+                        preview._thread.join(timeout=1)
 
     def test_camera_read_failure_is_reported(self):
         with tempfile.TemporaryDirectory() as directory:
             device = Path(directory) / "video0"
             device.touch()
             done = threading.Event()
-            preview = CameraPreview(_CV(done, fail_read=True), device, done, name="ZED 2")
+            preview = CameraPreview(_CV(done, fail_read=True), device, done, name="ZED 2", capture_fps=15)
             try:
                 self.wait_for(lambda: preview.status()["read_failures"] > 0)
                 status = preview.status()
@@ -227,7 +260,7 @@ class CameraRouteTest(unittest.TestCase):
                 return response.status, response.read()
 
     def test_rgb_and_depth_routes_work_without_a_recorder_gateway(self):
-        self.assertGreaterEqual(DEFAULT_PREVIEW_FPS, 15)
+        self.assertEqual(DEFAULT_PREVIEW_FPS, 30)
         self.assertGreaterEqual(OAK_RGB_FPS, 15)
         code, response = self.get("/api/gcs/cameras")
         self.assertEqual(code, 200)

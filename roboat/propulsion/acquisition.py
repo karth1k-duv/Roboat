@@ -5,6 +5,8 @@ import json
 import math
 import time
 
+from roboat.telemetry.gcs_sources import publish
+
 
 MOTOR_PERIOD_SECONDS = 0.05
 MOTOR_HEARTBEAT_SECONDS = 0.5
@@ -112,30 +114,69 @@ def _monitor_sample(status, received_seconds):
     return ack if valid else received_seconds, valid, data
 
 
+def safety_observation(status, received_seconds=None):
+    """Return the source, capture time, validity, and payload for safety feedback."""
+    if received_seconds is None:
+        received_seconds = time.time()
+    if status is not None and status.get("simulated") is False:
+        actuator = status.get("actuator")
+        return "pilot-state", received_seconds, True, {
+            "provenance": "controller_feedback", "online": status.get("online") is True,
+            "drive_armed": status.get("armed") is True, "firmware_armed": status.get("firmware_armed") is True,
+            "actuator_armed": isinstance(actuator, dict) and actuator.get("armed") is True,
+            "applied_left_pwm": status.get("left"), "applied_right_pwm": status.get("right"),
+        }
+    if status is not None and status.get("simulated") is True:
+        capture, valid, motor = _monitor_sample(status, received_seconds)
+        safety = {
+            key: motor[key] for key in (
+                "provenance", "provenance_detail", "uno_mode", "online", "warning",
+                "applied_left_pwm", "applied_right_pwm", "u92_applied",
+            )
+        }
+        safety.update(drive_armed=False, firmware_armed=motor["armed"], actuator_armed=None)
+        if not valid:
+            safety["reason"] = motor["reason"]
+        source = "uno-monitor" if motor["uno_mode"] == "monitor" else "pilot-state"
+        return source, capture, valid, safety
+    reason = "Pilot status is unreachable." if status is None else "Pilot status has no operating mode."
+    return "pilot-state", received_seconds, False, {"provenance": "unavailable", "reason": reason}
+
+
 def poll_motor(recorder, shutdown, port, *, status_reader=_pilot_status,
                clock=time.time, monotonic=time.monotonic):
     previous_key = None
+    previous_safety = None
+    last_safety_ingest = None
     last_ingest = None
     while not shutdown.is_set():
         started = monotonic()
         try:
             status = status_reader(port)
-            capture, valid, data = motor_sample(status, clock())
+            received = clock()
+            capture, valid, data = motor_sample(status, received)
         except (OSError, HTTPException, ValueError, OverflowError, RecursionError):
-            capture, valid, data = clock(), False, {
+            status = None
+            received = clock()
+            capture, valid, data = received, False, {
                 "provenance": "unavailable", "reason": "Pilot status is unavailable."
             }
-        # A new target can appear in status before a new controller ACK.
-        key = (data["reason"], data.get("warning")) if not valid else (
-            data.get("motor_sample_seconds") or capture,
-            data["requested_left_pwm"], data["requested_right_pwm"],
-        )
+        # A new ACK time alone is not a change in motor state.
+        key = valid, {name: value for name, value in data.items()
+                      if name not in ("status_received_seconds", "motor_sample_seconds")}
+        safety_source, safety_capture, safety_valid, safety_data = safety_observation(status, received)
+        safety = safety_source, safety_valid, safety_data
         now = monotonic()
         if last_ingest is None or key != previous_key or now - last_ingest >= MOTOR_HEARTBEAT_SECONDS:
             source = "uno-monitor" if data.get("uno_mode") == "monitor" else "pilot-status"
             recorder.ingest("motor", source, capture, valid, data)
             previous_key = key
             last_ingest = now
+        if (last_safety_ingest is None or safety != previous_safety
+                or now - last_safety_ingest >= MOTOR_HEARTBEAT_SECONDS):
+            publish(recorder, "safety", safety_source, safety_capture, safety_valid, safety_data)
+            previous_safety = safety
+            last_safety_ingest = now
         shutdown.wait(max(0, MOTOR_PERIOD_SECONDS - (monotonic() - started)))
 
 

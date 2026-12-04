@@ -125,7 +125,7 @@ class CatalogTests(unittest.TestCase):
 
 
 class AuxiliarySourceTests(unittest.TestCase):
-    def test_pilot_observations_heartbeat_twice_per_system_and_camera_sample(self):
+    def test_network_is_polled_twice_per_system_and_camera_sample(self):
         seconds = 0
         done = Event()
         paths = []
@@ -155,16 +155,59 @@ class AuxiliarySourceTests(unittest.TestCase):
         self.assertEqual([at for at, path in paths if path == "/api/status"], [0, 0.5, 1, 1.5])
         for kind in ("system", "camera"):
             self.assertEqual([row[2] for row in rows if row[0] == kind], [100, 101])
-        safety = [row[2:] for row in rows if row[0] == "safety"]
-        self.assertEqual([row[0] for row in safety], [100, 100.5, 101, 101.5])
-        self.assertFalse(safety[0][1])
-        self.assertEqual(safety[0][2]["provenance"], "unavailable")
-        self.assertEqual(safety[0][2]["reason"], "Uno not connected: Pilot did not report monitor status.")
-        self.assertEqual(safety[0][1:], safety[1][1:])
-        self.assertEqual(safety[0][1:], safety[2][1:])
-        self.assertEqual(safety[-1][1:], (False, {
-            "provenance": "unavailable", "reason": "Pilot status is unreachable.",
-        }))
+        network = [row[2:] for row in rows if row[0] == "network"]
+        self.assertEqual([row[0] for row in network], [100, 100.5, 101, 101.5])
+        self.assertEqual([row[1] for row in network], [True, True, True, False])
+        self.assertEqual(network[-1][2]["reason"], "Pilot status is unreachable")
+        self.assertFalse(any(row[0] == "safety" for row in rows))
+
+    def test_motor_poll_publishes_monitor_changes_and_missing_feedback(self):
+        tick = 0
+        done = Event()
+        warning = "Unexpected Uno feedback."
+        disconnect_reasons = ("Uno link timed out.", "Uno port unavailable.")
+
+        def wait(delay):
+            nonlocal tick
+            self.assertAlmostEqual(delay, 0.05)
+            tick += 1
+            if tick == 17:
+                done.set()
+
+        def status_reader(_port):
+            if tick == 16:
+                raise OSError("offline")
+            if tick == 15:
+                return {"simulated": True}
+            uno = {
+                "mode": "monitor", "connected": tick < 13, "last_reply_seconds": 99.99 + tick / 20,
+                "applied": [0, 0], "u92_applied": [0, 0], "firmware_armed": False,
+                "warning": warning if tick >= 2 else None,
+            }
+            if tick >= 13:
+                uno["reason"] = disconnect_reasons[tick - 13]
+            return {"simulated": True, "uno": uno}
+
+        done.wait = wait
+        recorder = TrialRecorder(".", "test-revision")
+        with patch.object(recorder, "ingest") as ingest, patch.object(recorder, "ingest_sample") as ingest_sample:
+            acquisition.poll_motor(recorder, done, 8080, status_reader=status_reader,
+                                   clock=lambda: 100 + tick / 20, monotonic=lambda: tick / 20)
+
+        motor = [call.args for call in ingest.call_args_list]
+        safety = [call.args for call in ingest_sample.call_args_list]
+        for rows in (motor, safety):
+            # ACK-only changes wait for the heartbeat. Warnings and reasons publish immediately.
+            self.assertEqual([round(row[2], 2) for row in rows],
+                             [99.99, 100.09, 100.59, 100.65, 100.7, 100.75, 100.8])
+            self.assertEqual([row[1] for row in rows[:5]], ["uno-monitor"] * 5)
+            self.assertEqual([row[3] for row in rows], [True, True, True, False, False, False, False])
+            self.assertEqual(rows[1][4]["warning"], warning)
+            self.assertEqual([row[4]["reason"] for row in rows[3:5]], list(disconnect_reasons))
+            self.assertEqual(rows[5][4]["reason"], "Uno not connected: Pilot did not report monitor status.")
+        self.assertEqual(safety[5][4]["provenance"], "unavailable")
+        self.assertEqual(safety[-1][1], "pilot-state")
+        self.assertEqual(safety[-1][4], {"provenance": "unavailable", "reason": "Pilot status is unreachable."})
 
 
 class ExperimentRecordingTests(unittest.TestCase):

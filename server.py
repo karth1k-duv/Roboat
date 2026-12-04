@@ -17,7 +17,9 @@ import threading
 import time
 
 from actuator import ActuatorInterlock, ActuatorRejected
-from camera_preview import CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, preview_rate
+from camera_preview import (
+    CameraPreview, DEFAULT_CAPTURE_FPS, DEFAULT_PREVIEW_FPS, SharedJpegPreview, frame_rate, preview_rate,
+)
 from gate import GateSimulation
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, host_alias, lab_route, listener_host, same_origin_browser
@@ -314,7 +316,7 @@ class Control:
                     return {**self.actuator.status(), **timing, "lease": self.actuator.lease}
                 position = body.get("position") if action == "position" else None
                 if action == "position" and position not in ("A", "B"):
-                    raise Rejected(400, "Choose actuator position A or B.")
+                    raise Rejected(400, "Choose servo position A or B.")
                 self.actuator.update(lease, now, timeout, position)
                 return {**self.actuator.status(), **timing}
             except ActuatorRejected as error:
@@ -1205,8 +1207,10 @@ def main():
         "--camera", action="append", default=[], metavar="DEVICE",
         help="ZED video device for preview, e.g. /dev/video0 (repeat for multiple cameras)",
     )
+    parser.add_argument("--camera-capture-fps", type=frame_rate, default=DEFAULT_CAPTURE_FPS,
+                        help="requested ZED capture rate (default 30, falls back to 15)")
     parser.add_argument("--camera-preview-fps", type=preview_rate, default=DEFAULT_PREVIEW_FPS,
-                        help="maximum ZED and shared RGB preview rate (default 15, capped at 30)")
+                        help="maximum ZED and shared RGB preview rate (default 30, capped at 30)")
     parser.add_argument("--bind", default="127.0.0.1", help="local Wi-Fi IPv4 address")
     parser.add_argument("--hotspot-bind", default=os.environ.get("ROBOAT_HOTSPOT_BIND"),
                         metavar="IP", help="also listen on this specific private hotspot address")
@@ -1348,6 +1352,7 @@ def main():
     camera_previews = {
         f"/api/camera/{index}.jpg": CameraPreview(
             cv2, device, done, name=f"ZED {index}", preview_fps=args.camera_preview_fps,
+            capture_fps=args.camera_capture_fps,
         )
         for index, device in enumerate(args.camera, start=1)
     }

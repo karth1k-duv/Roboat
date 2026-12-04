@@ -46,13 +46,13 @@ Power the Uno as usual over USB and connect only the supply negative to Uno GND.
 
 Disconnect the D4 switch. With propulsion power disconnected and the servo detached from its linkage, upload the sketch and start the normal `python server.py --serial PORT --pilot-password-file PATH` service with your Uno device path. Update both the sketch and the server for live servo control. The existing `--simulate` flag lets you test the same controls without an Uno.
 
-When a live Uno port is configured, Simulation monitors the board with zero-output STOP and supported neutral U92 frames. Simulator drive and actuator controls stay in the virtual boat. Pilot waits 2.2 seconds after opening the port because USB can reset the Uno. Switching modes closes and reopens the port, so the reset may recur.
+When a live Uno port is configured, Simulation monitors the board with zero-output STOP and supported neutral U92 frames. Simulator drive and servo controls stay in the virtual boat. Pilot waits 2.2 seconds after opening the port because USB can reset the Uno. Switching modes closes and reopens the port, so the reset may recur.
 
-1. Enter the pilot password and click **Arm actuator**. Drive controls can stay disarmed.
-2. Select **Up** (A) or **Down** (B), or press **T** on the keyboard or **X** on an enabled Xbox controller to select the other position. The arm allows one move. To change the key or button, open **Settings** and edit **Toggle actuator** for the relevant device.
+1. Enter the pilot password and click **Arm servo**. Drive controls can stay disarmed.
+2. Select **Up** (A) or **Down** (B), or press **T** on the keyboard or **X** on an enabled Xbox controller to select the other position. The arm allows one move. To change the key or button, open **Settings** and edit **Toggle servo** for the relevant device.
 3. In Real time, the panel shows the Uno-acknowledged commanded position. The servo holds that position while the pilot page and serial link remain active. Check that **STOP** and loss of the serial link both command B while the Uno and servo still have power. Simulation also starts and stops at **Down** (B).
 
-The Uno commands **Down** (B, 1700 µs) at startup. Arm the actuator and select **Up** (A) to command 1400 µs. Each arm allows one move. STOP returns to **Down** and disarms. In Real time, loss of the browser heartbeat for 350 ms or loss of actuator frames to the Uno for 300 ms also returns to **Down** and disarms. The servo session ends when the Pilot page loses focus or the operator leaves Pilot. Adjust `SERVO_POSITION_A_US` and `SERVO_POSITION_B_US` in the sketch and upload again to change them.
+The Uno commands **Down** (B, 1700 µs) at startup. Arm the servo and select **Up** (A) to command 1400 µs. Each arm allows one move. STOP returns to **Down** and disarms. In Real time, loss of the browser heartbeat for 350 ms or loss of servo frames to the Uno for 300 ms also returns to **Down** and disarms. The servo session ends when the Pilot page loses focus or the operator leaves Pilot. Adjust `SERVO_POSITION_A_US` and `SERVO_POSITION_B_US` in the sketch and upload again to change them.
 
 ## ZED 2i mounting and dry check
 

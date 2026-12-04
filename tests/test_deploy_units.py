@@ -43,6 +43,13 @@ class DeployUnitsTest(unittest.TestCase):
         self.assertIn("--bind 127.0.0.1", start[0])
         self.assertIn("--hotspot-https-only", start[0])
 
+    def test_camera_and_gps_drop_ins_request_fast_sensor_rates(self):
+        oak = (SYSTEMD / "roboat-oak-preview.service.d" / "50-rotate-180.conf").read_text(encoding="utf-8")
+        recorder = (SYSTEMD / "roboat-propulsion-lab.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
+        for flag, rate in (("--fps", "30"), ("--depth-fps", "15"), ("--imu-rate", "200")):
+            self.assertIn(f"{flag} {rate}", oak)
+        self.assertIn("--gps-rate-hz 5", recorder)
+
     def test_installer_refuses_while_armed_or_recording(self):
         guard = INSTALLER.index('pilot_idle || fail')
         self.assertLess(guard, INSTALLER.index('if [[ ${1:-} == --rollback ]]'))

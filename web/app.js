@@ -341,7 +341,7 @@ function renderActuator() {
   const position = { A: "Up", B: "Down" }[info?.position] ?? "unknown";
   setText(ui.actuatorStatus, actuatorNotice || (info?.online
     ? `${label} ${position}. Arm for one position change.`
-    : "Actuator link unavailable."));
+    : "Servo link unavailable."));
 }
 
 function clearActuator(message = "") {
@@ -376,7 +376,7 @@ async function actuatorRequest(action, position) {
     if (status) status.actuator = data;
   } catch (error) {
     if (actuatorAction !== controller) return;
-    clearActuator(error.name === "AbortError" ? "Actuator request timed out." : error.message);
+    clearActuator(error.name === "AbortError" ? "Servo request timed out." : error.message);
   } finally {
     clearTimeout(timer);
     if (actuatorAction === controller) actuatorAction = null;
@@ -403,7 +403,7 @@ async function sendActuatorHeartbeat() {
     if (error.status) {
       clearActuator(error.message);
     } else if (active.timeout !== null && performance.now() - active.lastConfirmed >= active.timeout) {
-      clearActuator("Actuator heartbeat timed out. Arm again.");
+      clearActuator("Servo heartbeat timed out. Arm again.");
     }
   } finally {
     clearTimeout(timer);
@@ -822,7 +822,7 @@ function leaveControls(message = "Controls stopped when the page lost focus.") {
   clearKeyboardThrust();
   clearInputs();
   // The servo session is short-lived; leaving Pilot still ends it.
-  if (actuatorSession || actuatorAction) clearActuator("Actuator disarmed when leaving Pilot.");
+  if (actuatorSession || actuatorAction) clearActuator("Servo disarmed when leaving Pilot.");
   if (session?.pad) session.pad.thrust.direction = 0;
   if (session?.gate) stopPilot(message);
   else inputChanged();

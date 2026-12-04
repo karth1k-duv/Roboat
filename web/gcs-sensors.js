@@ -731,7 +731,7 @@ document.addEventListener("gcs:pilot-status", event => {
   status = event.detail || {};
   const arming = $("#gcs-arming");
   const actuatorArmed = status.actuator?.armed;
-  arming.textContent = status.armed || status.firmware_armed ? "Drive armed" : actuatorArmed ? "Actuator armed" : "Disarmed";
+  arming.textContent = status.armed || status.firmware_armed ? "Drive armed" : actuatorArmed ? "Servo armed" : "Disarmed";
   arming.dataset.armed = String(Boolean(status.armed || status.firmware_armed || actuatorArmed));
 });
 document.addEventListener("gcs:stream", event => {

@@ -24,8 +24,10 @@ class ServerMainTest(unittest.TestCase):
         self.previous_sigterm = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, self.previous_sigterm)
 
-    def run_main(self, environment=None, *flags):
-        argv = ["server.py", "--simulate", "--simulation-only", "--pilot-password-file", str(self.password_file), *flags]
+    def run_main(self, environment=None, *flags, simulation_only=True):
+        argv = ["server.py", "--simulate", "--pilot-password-file", str(self.password_file), *flags]
+        if simulation_only:
+            argv.append("--simulation-only")
         home = self.directory / "home"
         with (patch.dict(os.environ, environment or {}, clear=True), patch.object(Path, "home", return_value=home),
               patch.object(sys, "argv", argv), redirect_stdout(StringIO())):
@@ -42,6 +44,19 @@ class ServerMainTest(unittest.TestCase):
     def test_uses_home_defaults_without_service_directories(self):
         self.run_main()
         self.assert_paths(server.DEFAULT_ACTIVE_PATH, self.directory / "home/roboat-gcs/tiles/sat")
+
+    def test_camera_rate_options_reach_the_preview_provider(self):
+        cv2 = MagicMock()
+        for flags, capture, preview in (((), 30, 30),
+                                        (("--camera-capture-fps", "45", "--camera-preview-fps", "12"), 45, 12),
+                                        (("--camera-preview-fps", "60"), 30, 30)):
+            with (self.subTest(flags=flags), patch.dict(sys.modules, {"cv2": cv2}),
+                  patch.object(server, "CameraPreview") as camera):
+                self.run_main(None, "--camera", "fake-camera", *flags, simulation_only=False)
+                camera.assert_called_once()
+                self.assertIs(camera.call_args.args[0], cv2)
+                self.assertEqual(camera.call_args.kwargs["capture_fps"], capture)
+                self.assertEqual(camera.call_args.kwargs["preview_fps"], preview)
 
     def test_uses_systemd_state_and_cache_directories(self):
         self.run_main(self.service_environment)

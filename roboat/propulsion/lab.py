@@ -229,7 +229,8 @@ def start_sources(recorder, args, shutdown):
     if args.gps_port:
         from roboat.sensors.gps import iter_gps
 
-        worker(acquire_adapter, "gps", "usb-gnss", iter_gps, args.gps_port, baud=args.gps_baud)
+        worker(acquire_adapter, "gps", "usb-gnss", iter_gps, args.gps_port,
+               baud=args.gps_baud, rate_hz=args.gps_rate_hz)
     if args.oak_imu:
         from roboat.sensors.oak_imu import iter_oak_imu
 
@@ -245,6 +246,8 @@ def _interrupt(_signum, _frame):
 
 
 def main():
+    from roboat.sensors.gps import GPS_RATE_CHOICES
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8084)
     parser.add_argument("--runs", type=Path, default=REPO / "runs")
@@ -254,12 +257,16 @@ def main():
     parser.add_argument("--no-pilot", action="store_true", help="Disable Pilot polling for a sensor-only session.")
     parser.add_argument("--gps-port", help="GPS-only device path. Use its stable USB by-id name on Jetson.")
     parser.add_argument("--gps-baud", type=int, default=38400)
+    parser.add_argument("--gps-rate-hz", type=int, choices=GPS_RATE_CHOICES, metavar="HZ",
+                        help="set the u-blox navigation rate in RAM (1–10 Hz, default leaves it unchanged)")
     parser.add_argument("--zed", action="store_true", help="Enable optional ZED SDK IMU acquisition.")
     parser.add_argument("--zed-serial", type=int, help="Select a ZED camera by serial number and enable its IMU.")
     parser.add_argument("--oak-imu", type=Path, help="Read the IMU JSON published by oak_preview --imu-output.")
     args = parser.parse_args()
     if args.simulate and (args.gps_port or args.zed or args.zed_serial is not None or args.oak_imu):
         parser.error("Simulation cannot be combined with hardware sources.")
+    if args.gps_rate_hz is not None and not args.gps_port:
+        parser.error("--gps-rate-hz requires --gps-port.")
     if args.oak_imu and (args.zed or args.zed_serial is not None):
         parser.error("Choose one IMU source: --oak-imu or --zed/--zed-serial.")
     if not 1 <= args.port <= 65535 or not 1 <= args.pilot_port <= 65535 or args.gps_baud <= 0:

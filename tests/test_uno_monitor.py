@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 
 from roboat.propulsion.acquisition import poll_motor
 from roboat.propulsion.recording import TrialRecorder
-from roboat.telemetry.gcs_sources import pilot_observations
 from server import Control, PilotHandler, SERIAL_PERIOD, UNO_RESET_SECONDS, run_link
 
 
@@ -304,8 +303,6 @@ class UnoMonitorTests(unittest.TestCase):
                 with patch.object(shutdown, "wait", side_effect=wait):
                     poll_motor(recorder, shutdown, 8080, status_reader=lambda port: pilot,
                                clock=lambda: at, monotonic=self.clock.monotonic)
-                pilot_observations(recorder, 8080, get=lambda port, path: pilot,
-                                   clock=lambda: at, monotonic=self.clock.monotonic)
                 with patch("roboat.propulsion.recording.time.time", return_value=at):
                     return recorder.snapshot()
 
@@ -321,6 +318,9 @@ class UnoMonitorTests(unittest.TestCase):
             data = record["data"]
             self.assertEqual(data["provenance"], "controller_feedback")
             self.assertEqual(data["provenance_detail"], "Pilot in Simulation, Uno in monitor mode")
+            self.assertEqual(data["uno_mode"], "monitor")
+            self.assertEqual(data["u92_applied"], [0, 0])
             self.assertEqual((data["applied_left_pwm"], data["applied_right_pwm"]), (0, 0))
         self.assertFalse(recorded["latest"]["safety"]["data"]["firmware_armed"])
         self.assertFalse(recorded["latest"]["safety"]["data"]["drive_armed"])
+        self.assertIsNone(recorded["latest"]["safety"]["data"]["actuator_armed"])

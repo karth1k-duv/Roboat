@@ -14,15 +14,23 @@ from typing import NamedTuple
 _JPEG_MAX_BYTES = 2 * 1024 * 1024
 _STALE_AFTER_SECONDS = 2.0
 _RATE_WINDOW_SECONDS = 10.0
-DEFAULT_PREVIEW_FPS = 15.0
+DEFAULT_PREVIEW_FPS = 30.0
 MAX_PREVIEW_FPS = 30.0
+DEFAULT_CAPTURE_FPS = 30.0
+FALLBACK_CAPTURE_FPS = 15.0
+_CAPTURE_CHECK_SECONDS = 2.0
+_MIN_CAPTURE_RATE_FRACTION = 0.90
+
+
+def frame_rate(value):
+    fps = float(value)
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("Frame rate must be finite and positive")
+    return fps
 
 
 def preview_rate(value):
-    fps = float(value)
-    if not math.isfinite(fps) or fps <= 0:
-        raise ValueError("Preview rate must be finite and positive")
-    return min(fps, MAX_PREVIEW_FPS)
+    return min(frame_rate(value), MAX_PREVIEW_FPS)
 
 
 class PreviewFrame(NamedTuple):
@@ -140,10 +148,10 @@ class CameraPreview(_PreviewSource):
     """Capture one V4L2 stream and retain only its latest JPEG preview."""
 
     def __init__(self, cv, device, done, name=None, *, preview_fps=DEFAULT_PREVIEW_FPS,
-                 capture_fps=15.0):
+                 capture_fps=DEFAULT_CAPTURE_FPS):
         super().__init__(preview_fps)
         self._lock = threading.Condition()
-        self._capture_fps = capture_fps
+        self._capture_fps = frame_rate(capture_fps)
         self._device = device
         self._done = done
         self._cv = cv
@@ -173,25 +181,33 @@ class CameraPreview(_PreviewSource):
 
     def _capture(self):
         cv = self._cv
+        capture_fps = preferred_fps = self._capture_fps
         while not self._done.is_set():
             camera = cv.VideoCapture()
             try:
                 # V4L2 in OpenCV expects a /dev/video device, even when configured by USB port.
                 video_device = Path(self._device).resolve(strict=True)
                 if camera.open(str(video_device), cv.CAP_V4L2):
-                    with self._lock:
-                        self._status.online = True
-                        self._status.last_error = None
-                    self._read_frames(cv, camera)
+                    self._read_frames(cv, camera, capture_fps)
                 else:
                     self._failure("open_failures", "Camera could not be opened")
             except Exception as error:
                 self._failure("open_failures", str(error))
             finally:
                 with self._lock:
+                    # Keep a working fallback across reconnects, but retry the
+                    # requested mode if neither rate could produce any frames.
+                    if self._status._capture_times:
+                        preferred_fps = capture_fps
                     self._status.online = False
                     self._frame = None
+                    self._status._capture_times.clear()
+                    self._status._preview_times.clear()
                 camera.release()
+            if capture_fps > FALLBACK_CAPTURE_FPS:
+                capture_fps = FALLBACK_CAPTURE_FPS
+                continue
+            capture_fps = preferred_fps
             self._done.wait(2)
 
     def _failure(self, kind, error):
@@ -199,13 +215,22 @@ class CameraPreview(_PreviewSource):
             setattr(self._status, kind, getattr(self._status, kind) + 1)
             self._status.last_error = error or kind
 
-    def _read_frames(self, cv, camera):
+    def _read_frames(self, cv, camera, capture_fps):
         camera.set(cv.CAP_PROP_FRAME_WIDTH, 1344)
         camera.set(cv.CAP_PROP_FRAME_HEIGHT, 376)
-        camera.set(cv.CAP_PROP_FPS, self._capture_fps)
+        camera.set(cv.CAP_PROP_FPS, capture_fps)
+        reported_fps = camera.get(cv.CAP_PROP_FPS)
+        minimum_fps = capture_fps * _MIN_CAPTURE_RATE_FRACTION
+        fast = capture_fps > FALLBACK_CAPTURE_FPS
+        if fast and 0 < reported_fps < minimum_fps:
+            return
+        with self._lock:
+            self._status.online = True
+            self._status.last_error = None
         interval = 1.0 / self.preview_fps
         slack = 0.12 * interval
         next_preview = None
+        window_start, window_frames = None, 0
         while not self._done.is_set():
             try:
                 ok, stereo = camera.read()
@@ -220,6 +245,16 @@ class CameraPreview(_PreviewSource):
             epoch = time.time()
             with self._lock:
                 self._status.capture(monotonic)
+            if fast:
+                if window_start is None:
+                    window_start = monotonic
+                else:
+                    window_frames += 1
+                    elapsed = monotonic - window_start
+                    if elapsed >= _CAPTURE_CHECK_SECONDS:
+                        if window_frames / elapsed < minimum_fps:
+                            return
+                        window_start, window_frames = monotonic, 0
             if next_preview is not None and monotonic < next_preview - slack:
                 with self._lock:
                     self._status.throttled_frames += 1

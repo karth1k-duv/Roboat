@@ -27,7 +27,7 @@ The makerspace Pilot uses HTTPS directly over Wi-Fi and starts in **Simulation**
 2. Under **Motors**, pick **All four**, **Minn Kotas only**, or **U92s only**. Motors that aren't selected stay stopped.
 3. **Thrust command** sets the ceiling per motor. It starts at 15 %; 100 % is full output. **Minn Kota balance** and **U92 balance** lower the faster side of each pair by up to 30 %. These settings are saved in your browser.
 4. **STOP**, **Space**, **Esc**, or Xbox **B** disarms everything. If the link drops for 0.3 s, the Uno stops the Minn Kotas and returns the U92s to neutral.
-5. Xbox **X** arms the servo, moves it to the other position, and disarms it again.
+5. Xbox **X** arms the servo, moves it to the other position, and disarms it again. In Pilot, **Arm servo** enables one **Up** or **Down** move.
 
 In Simulation the same controls drive a simulated boat around the practice buoys on **Map**, over a checkerboard fixed to the water. **GPS map** shows the recorded track with a direction arrow and distance; **Clear track** starts it fresh.
 

@@ -6,8 +6,6 @@ from pathlib import Path
 import shutil
 import time
 
-from roboat.propulsion.acquisition import motor_sample
-
 
 CAMERA_FIELDS = (
     "name", "provider", "valid", "online", "sequence", "capture_seconds", "timestamp_source",
@@ -93,15 +91,12 @@ def poll_auxiliary(recorder, shutdown, port, *, pilot=True, get=get_json,
 def pilot_observations(recorder, port, *, get=get_json, clock=time.time, monotonic=time.monotonic):
     start = monotonic()
     try:
-        status = get(port, "/api/status")
+        get(port, "/api/status")
     except (OSError, HTTPException, ValueError, RecursionError):
         at = clock()
         publish(recorder, "network", "pilot-loopback", at, False, {
             "provenance": "unavailable", "scope": "pilot_loopback_http",
             "reason": "Pilot status is unreachable",
-        })
-        publish(recorder, "safety", "pilot-state", at, False, {
-            "provenance": "unavailable", "reason": "Pilot status is unreachable.",
         })
     else:
         at = clock()
@@ -109,31 +104,6 @@ def pilot_observations(recorder, port, *, get=get_json, clock=time.time, monoton
             "provenance": "measured", "scope": "pilot_loopback_http",
             "latency_ms": round((monotonic() - start) * 1000, 2),
         })
-        if status.get("simulated") is False:
-            actuator = status.get("actuator")
-            publish(recorder, "safety", "pilot-state", at, True, {
-                "provenance": "controller_feedback", "online": status.get("online") is True,
-                "drive_armed": status.get("armed") is True, "firmware_armed": status.get("firmware_armed") is True,
-                "actuator_armed": isinstance(actuator, dict) and actuator.get("armed") is True,
-                "applied_left_pwm": status.get("left"), "applied_right_pwm": status.get("right"),
-            })
-        elif status.get("simulated") is True:
-            capture, valid, motor = motor_sample(status, at)
-            safety = {
-                key: motor[key] for key in (
-                    "provenance", "provenance_detail", "uno_mode", "online", "warning",
-                    "applied_left_pwm", "applied_right_pwm", "u92_applied",
-                )
-            }
-            safety.update(drive_armed=False, firmware_armed=motor["armed"], actuator_armed=None)
-            if not valid:
-                safety["reason"] = motor["reason"]
-            source = "uno-monitor" if motor["uno_mode"] == "monitor" else "pilot-state"
-            publish(recorder, "safety", source, capture, valid, safety)
-        else:
-            publish(recorder, "safety", "pilot-state", at, False, {
-                "provenance": "unavailable", "reason": "Pilot status has no operating mode.",
-            })
 
 
 def camera_observations(recorder, port, *, get=get_json, clock=time.time):
