@@ -18,6 +18,10 @@ On each MD30C Rev 2.0, set **JP6 to EXT PWM**. JP4 can be in either position wit
 
 Fit a **10 kΩ pull-down from PWM to signal GND at each driver** to hold the command low while the Uno resets or is unplugged. Place it at the driver input and verify the input stays low in both conditions before enabling propulsion power.
 
+### U92 underwater thrusters
+
+The two ApisQueen U92 ESC signal leads go to **D10 (U92-1, left)** and **D11 (U92-2, right)**, each with its ground to Uno GND. Keep each ESC's red (BEC) lead off the Uno 5 V rail. The sketch drives both pins with Servo-library pulses at 1500 µs neutral and ±400 µs at full command (1100–1900 µs). It writes neutral before attaching each pin, on disarm and on the 300 ms watchdog. Pilot commands the U92s separately from the Minn Kotas through the **Motors** selector. To reverse one U92, flip `U92_LEFT_INVERTED` or `U92_RIGHT_INVERTED` and re-upload with propulsion power off. The Minn Kotas use `LEFT_INVERTED` and `RIGHT_INVERTED` the same way; both are `true` after the 2026-12-03 water test.
+
 ## Connect propulsion power
 
 With propulsion power disconnected, connect each driver's power input to its protected battery supply branch and each motor's two leads to that driver's motor output pair. Both drivers can share one suitable 12 V battery. Use the terminal labels to distinguish the battery inputs from the motor outputs. The motor current flows through the driver power wiring.

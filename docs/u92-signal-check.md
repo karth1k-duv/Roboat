@@ -1,6 +1,8 @@
 # U92 receiver signal check
 
-This page covers the offline trace analyzer and a supervised bench check with only the signal side connected. Live U92 control stays disabled: the `u92_pair` configuration in [propulsion-tests.json](../config/propulsion-tests.json) has an empty Pilot mapping, and no firmware in this repository drives D10 or D11. Do not write, compile, or upload motor-output firmware for the U92s as part of this check.
+This page covers the offline trace analyzer and a supervised bench check with only the signal side connected.
+
+**Update 2026-12-03:** the Uno sketch now drives the U92 ESCs on D10 (U92-1, left) and D11 (U92-2, right) with Servo pulses at 1500 µs ±400 µs, and Pilot commands them (see [HANDOFF_STATUS.md](../HANDOFF_STATUS.md)). The pin table and wiring status below describe the earlier stock sketch. A receiver trace is still the way to measure the ESCs' real neutral and signal-loss behavior. Until that is done, 1500 µs is the usual bidirectional-ESC convention, not a measured value.
 
 ## Wiring status
 

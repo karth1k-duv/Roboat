@@ -1,6 +1,6 @@
 # Roboat merge plan: one live Ground Control Station on `main`
 
-Status: plan only. No code, branches or worktrees were changed. Written 2026-12-02 from `main` @ `17e2a41`.
+Status: §2 merge executed and pushed on 2026-12-03 (rollback tag `pre-unify-main`). Progress on the §6 tasks is tracked in [HANDOFF_STATUS.md](HANDOFF_STATUS.md). T8 shipped with a simpler design than §7 at the owner's request. Written 2026-12-02 from `main` @ `17e2a41`.
 
 ## 1. What is in this folder
 

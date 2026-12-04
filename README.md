@@ -1,6 +1,8 @@
 # Roboat
 
-Roboat runs a pilot dashboard on the boat's Jetson and uses an Arduino Uno to control two motors and a two-position servo. The dashboard also runs a two-buoy practice gate in Simulation.
+Roboat runs a pilot dashboard on the boat's Jetson and uses an Arduino Uno to control two Minn Kota motors, two ApisQueen U92 underwater thrusters, and a two-position servo. The dashboard also runs a two-buoy practice gate and free driving in Simulation.
+
+For what is deployed right now and what still needs checking on the boat, see [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
 
 Working away from the boat? Start with the [offline simulation guide](docs/offline-simulation.md) for Gate and Slalom replay, simulated ESP32 telemetry, and ROS 2 topics.
 
@@ -19,6 +21,16 @@ Join the private Roboat Wi-Fi network. At the makerspace it is **EF2-Roboat2.4**
 
 The makerspace Pilot uses HTTPS directly over Wi-Fi and starts in **Simulation**. The [live-pilot HTTPS installer](deploy/install-live-pilot-https.sh) configures the existing `roboat-live.service` without replacing its certificate or password.
 
+## Drive the boat
+
+1. Enter the pilot password, choose **Real time** under **Operating mode**, and click **Arm controls**. Pilot always starts in **Simulation** after a restart.
+2. Under **Motors**, pick **All four**, **Minn Kotas only**, or **U92s only**. Motors that aren't selected stay stopped.
+3. **Thrust command** sets the ceiling per motor. It starts at 15 %; 100 % is full output. **Minn Kota balance** and **U92 balance** lower the faster side of each pair by up to 30 %. These settings are saved in your browser.
+4. **STOP**, **Space**, **Esc**, or Xbox **B** disarms everything. If the link drops for 0.3 s, the Uno stops the Minn Kotas and returns the U92s to neutral.
+5. Xbox **X** arms the servo, moves it to the other position, and disarms it again.
+
+In Simulation the same controls drive a simulated boat around the practice buoys on **Map**, over a checkerboard fixed to the water. **GPS map** shows the recorded track with a direction arrow and distance; **Clear track** starts it fresh.
+
 ## Practice a gate
 
 1. In the pilot dashboard, enter the pilot password and select **Simulation** under **Operating mode**.
@@ -32,6 +44,8 @@ python server.py --simulate --pilot-password-file PATH
 ```
 
 ## Deploy to the Jetson
+
+The live Pilot runs from release directories under `~/roboat-gcs/releases/` that systemd drop-ins select. [HANDOFF_STATUS.md](HANDOFF_STATUS.md) lists the current ones and how to roll back. The script below installs the older `roboat-sim.service` flow; replacing it with one installer for the live services is task T2 in [MERGE_PLAN.md](MERGE_PLAN.md).
 
 Connect the Windows laptop to **Roboat-Pilot**. From the Roboat checkout in PowerShell, run the deployment script.
 
@@ -68,7 +82,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8080 aimmvip@10.4
 
 ## Hardware and live data
 
-- **Real time** uses the Uno on `/dev/ttyACM0` by default on the Jetson. Override it with `--live-port` or `ROBOAT_LIVE_PORT`. Switching modes disarms the controls and clears the active pilot session.
+- **Real time** uses the Uno on `/dev/ttyACM0` by default. The Jetson service passes the Uno's `/dev/serial/by-id/` path with `--live-port` (or set `ROBOAT_LIVE_PORT`). Switching modes disarms the controls and clears the active pilot session.
 - **Cameras** shows previews from the devices configured with `--camera DEVICE`. **No signal** means the service has no recent frame.
 - **Map** uses a calibrated boat-relative detection feed in Real time. Set `--map-observations PATH` or `ROBOAT_MAP_OBSERVATIONS` and follow the [snapshot format](docs/software-plan.md#boat-relative-dashboard-map).
 - **Telemetry** shows 60 seconds of PWM duty. Current values are estimates based on PWM. See the [hardware and bench guide](docs/hardware.md) for wiring, servo setup, camera mounting, PWM limits, and launch checks.
