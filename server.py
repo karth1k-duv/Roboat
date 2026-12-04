@@ -63,6 +63,9 @@ ARMED_IDLE_TIMEOUT = 60.0
 SERIAL_PERIOD = 0.05
 SERIAL_TIMEOUT = 0.08
 SERIAL_STALE = 0.25
+UNO_RESET_SECONDS = 2.2
+UNO_MONITOR_RETRY_SECONDS = 2.0
+UNO_MONITOR_TIMEOUT = SERIAL_PERIOD / 2
 STOP, ARM, DRIVE = range(3)
 ACTUATOR_REST_POSITION = "B"
 REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?( U1)?\r?\n")
@@ -107,9 +110,19 @@ class Control:
         self.u92_target = (0, 0)
         self.u92_applied = (0, 0)
         self.u92_available = False
+        self._clear_uno("Uno not connected: no Arduino port configured.")
         self.gate = None
         # Manual driving in Simulation moves this boat around the practice buoys.
         self.free_drive = None
+
+    def _clear_uno(self, reason):
+        self.uno_last_ack = None
+        self.uno = {
+            "mode": None, "reason": reason,
+            "firmware_armed": None, "applied": None, "u92_applied": None,
+            "supports_actuator": None, "supports_u92": None,
+            "last_reply_seconds": None, "warning": None,
+        }
 
     def _disarm(self, reason="Stopped by the pilot."):
         self.lease = None
@@ -141,6 +154,11 @@ class Control:
 
     def _status(self):
         online = self.last_ack is not None
+        uno_age = None if self.uno_last_ack is None else time.monotonic() - self.uno_last_ack
+        uno = {**self.uno, "age_seconds": uno_age}
+        uno["connected"] = uno_age is not None and uno_age < SERIAL_STALE and uno["reason"] is None
+        if uno["reason"] is None and not uno["connected"]:
+            uno["reason"] = "Uno not connected: serial reply timed out."
         estimated_left = abs(self.applied[0]) * MOTOR_MODEL_AMPS / 255
         estimated_right = abs(self.applied[1]) * MOTOR_MODEL_AMPS / 255
         return {
@@ -168,6 +186,7 @@ class Control:
             "estimated_amps_total": round(estimated_left + estimated_right, 2) if online else None,
             "simulated": self.simulated,
             "mode_transition": self.mode_request is not None,
+            "uno": uno,
             "actuator": self.actuator.status(),
             "gate": (self.gate or self.free_drive).status() if self.gate or self.free_drive else None,
         }
@@ -191,6 +210,7 @@ class Control:
                 self.serial_lost()
                 self.gate = None
                 self.free_drive = None
+                self._clear_uno("Uno not connected: Pilot is changing mode.")
                 self.mode_request = requested
                 self.wake_link.set()
                 self.poll_link.set()
@@ -352,6 +372,24 @@ class Control:
             self.u92_available = available
             self.u92_applied = outputs
 
+    def uno_state(self, mode, reason):
+        with self.lock:
+            if self.mode_request is None:
+                self.uno.update(mode=mode, reason=reason)
+
+    def uno_feedback(self, mode, link, enabled, applied, u92_applied, *, warning=None):
+        with self.lock:
+            if self.mode_request is not None:
+                return
+            self.uno_last_ack = time.monotonic()
+            self.uno.update(
+                mode=mode, reason=None, last_reply_seconds=time.time(),
+                firmware_armed=enabled, applied=applied, u92_applied=u92_applied,
+                supports_actuator=link.supports_actuator, supports_u92=link.supports_u92,
+            )
+            if warning is not None:
+                self.uno["warning"] = warning
+
     def serial_lost(self):
         with self.lock:
             self.u92_applied = (0, 0)
@@ -365,15 +403,22 @@ class Control:
 
 
 class ArduinoLink:
-    def __init__(self, serial_module, port):
+    def __init__(self, serial_module, port, *, timeout=SERIAL_TIMEOUT):
         self.port = serial_module.Serial(
-            port, 115200, timeout=SERIAL_TIMEOUT, write_timeout=SERIAL_TIMEOUT
+            port, 115200, timeout=timeout, write_timeout=timeout
         )
         self.message_id = 0
         self.supports_actuator = False
         self.supports_u92 = False
 
     def exchange(self, mode, outputs=(0, 0)):
+        return self._exchange_drive(mode, outputs)
+
+    def monitor_stop(self):
+        # Report even an unsafe but well-formed reply to STOP.
+        return self._exchange_drive(STOP, (0, 0), monitor=True)
+
+    def _exchange_drive(self, mode, outputs, *, monitor=False):
         self.message_id = self.message_id % 999999 + 1
         frame = f"B1 {self.message_id} {mode} {outputs[0]} {outputs[1]}\n".encode("ascii")
         if self.port.write(frame) != len(frame):
@@ -385,9 +430,11 @@ class ArduinoLink:
         if (
             message_id != self.message_id
             or not all(-255 <= pwm <= 255 for pwm in (left, right))
-            or (mode == STOP and enabled)
-            or (mode != DRIVE and (left or right))
-            or (not enabled and (left or right))
+            or (not monitor and (
+                (mode == STOP and enabled)
+                or (mode != DRIVE and (left or right))
+                or (not enabled and (left or right))
+            ))
         ):
             raise OSError("Unexpected Arduino reply.")
         self.supports_actuator = match.group(5) is not None
@@ -463,20 +510,99 @@ class SimulatedLink:
         return self.position
 
 
-def run_link(control, done, serial_module, port):
+class UnoMonitor:
+    """Poll the Uno from the simulation loop with only neutral serial commands."""
+
+    def __init__(self, control, serial_module, port):
+        self.control = control
+        self.serial_module = serial_module
+        self.port = port
+        self.link = None
+        self.ready_at = 0.0
+        self.retry_at = 0.0
+        if not port:
+            control.uno_state(None, "Uno not connected: no Arduino port configured.")
+        elif serial_module is None:
+            control.uno_state("monitor", "Uno not connected: pySerial is unavailable.")
+
+    def poll(self, now):
+        if not self.port or self.serial_module is None or now < self.retry_at:
+            return
+        if self.retry_at:
+            # A failed close must be retried before another handle can be opened.
+            if not self.close():
+                self.retry_at = time.monotonic() + UNO_MONITOR_RETRY_SECONDS
+                return
+            self.retry_at = 0.0
+        try:
+            if self.link is None:
+                self.link = ArduinoLink(self.serial_module, self.port, timeout=UNO_MONITOR_TIMEOUT)
+                # A USB open may reset the Uno. Keep simulated physics ticking during boot.
+                self.ready_at = time.monotonic() + UNO_RESET_SECONDS
+                self.control.uno_state("monitor", "Uno not connected: waiting for the Arduino to boot.")
+                return
+            if now < self.ready_at:
+                return
+            if self.ready_at:
+                self.link.port.reset_input_buffer()
+                self.ready_at = 0.0
+
+            enabled, applied = self.link.monitor_stop()
+            if enabled or any(applied):
+                warning = ("Uno reported armed after STOP in Simulation." if enabled else
+                           "Uno reported non-neutral output after STOP in Simulation.")
+                self.control.uno_feedback("monitor", self.link, enabled, applied, None, warning=warning)
+                enabled, applied = self.link.monitor_stop()
+            u92_applied = self.link.exchange_u92((0, 0)) if self.link.supports_u92 else None
+            warning = None
+            if enabled:
+                warning = "Uno reported armed after STOP in Simulation."
+            elif any(u92_applied or ()):
+                warning = "Uno reported non-neutral U92 output in Simulation."
+            self.control.uno_feedback("monitor", self.link, enabled, applied, u92_applied, warning=warning)
+        except OSError as error:
+            self.control.uno_state("monitor", f"Uno not connected: {error}")
+            self.close()
+            self.retry_at = time.monotonic() + UNO_MONITOR_RETRY_SECONDS
+
+    def close(self):
+        if self.link is None:
+            return True
+        try:
+            self.link.monitor_stop()
+        except OSError:
+            pass
+        try:
+            self.link.close()
+        except OSError as error:
+            self.control.uno_state("monitor", f"Uno not connected: could not close port ({error})")
+            return False
+        self.link = None
+        return True
+
+
+def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
     last_error = None
+    monitor = None
     while not done.is_set():
+        if monitor is not None:
+            if not monitor.close():
+                done.wait(UNO_MONITOR_RETRY_SECONDS)
+                continue
+            monitor = None
         simulated = control.select_link_mode()
         link = None
         try:
             if simulated:
                 link = SimulatedLink()
+                monitor = UnoMonitor(control, serial_module, port if not control.simulation_only else None)
             else:
-                if serial_module is None or not port:
+                drive_port = port or fallback_drive_port
+                if serial_module is None or not drive_port:
                     raise OSError("Real time requires pySerial and a configured Arduino port.")
-                link = ArduinoLink(serial_module, port)
-                # Opening a classic Uno/Nano USB port can reset the board.
-                if not control.wake_link.wait(2.2):
+                control.uno_state("drive", "Uno not connected: waiting for the Arduino to boot.")
+                link = ArduinoLink(serial_module, drive_port)
+                if not control.wake_link.wait(UNO_RESET_SECONDS):
                     link.port.reset_input_buffer()
 
             hardware_lease = None
@@ -498,20 +624,30 @@ def run_link(control, done, serial_module, port):
                 enabled, applied = link.exchange(mode, outputs)
                 hardware_lease = lease if enabled else None
                 control.serial_feedback(lease if mode != STOP else None, enabled, applied)
+                u92_applied = None
                 if link.supports_u92:
-                    control.u92_feedback(True, link.exchange_u92(u92 if enabled else (0, 0)))
+                    u92_applied = link.exchange_u92(u92 if enabled else (0, 0))
+                    control.u92_feedback(True, u92_applied)
+                if not simulated:
+                    control.uno_feedback("drive", link, enabled, applied, u92_applied)
                 if not control.poll_link.is_set():
                     control.exchange_actuator(link)
+                if monitor is not None and not done.is_set() and not control.wake_link.is_set():
+                    monitor.poll(time.monotonic())
                 if last_error is not None:
                     print("Arduino link restored. Arm again to drive.", flush=True)
                     last_error = None
                 control.poll_link.wait(max(0.0, SERIAL_PERIOD - (time.monotonic() - started)))
         except OSError as error:
+            if not simulated:
+                control.uno_state("drive", f"Uno not connected: {error}")
             if str(error) != last_error:
                 print(f"Arduino link unavailable ({error})", flush=True)
                 last_error = str(error)
         finally:
             control.serial_lost()
+            if monitor is not None and monitor.close():
+                monitor = None
             if link is not None:
                 try:
                     link.exchange(STOP)
@@ -1061,10 +1197,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--serial", metavar="PORT", help="Arduino USB device, e.g. COM5")
-    mode.add_argument("--simulate", action="store_true", help="no Arduino or drivers")
+    mode.add_argument("--simulate", action="store_true", help="start in Simulation without live drive")
     mode.add_argument("--list-ports", action="store_true", help="list all USB serial ports")
     parser.add_argument("--live-port", metavar="PORT", default=os.environ.get("ROBOAT_LIVE_PORT"),
-                        help="Arduino port available when the service starts with --simulate")
+                        help="Arduino port monitored in Simulation and used for drive in Real time")
     parser.add_argument(
         "--camera", action="append", default=[], metavar="DEVICE",
         help="ZED video device for preview, e.g. /dev/video0 (repeat for multiple cameras)",
@@ -1164,6 +1300,7 @@ def main():
         import serial as serial_module
         from serial.tools import list_ports
     except ImportError:
+        serial_module = None
         if not args.simulate:
             parser.error("install pySerial with: python -m pip install -r requirements.txt")
     if args.list_ports:
@@ -1184,8 +1321,7 @@ def main():
         except OSError as error:
             parser.error(f"could not load hotspot TLS certificate and key: {error}")
     live_port = args.serial or args.live_port
-    if live_port is None and not args.simulation_only and sys.platform.startswith("linux"):
-        live_port = "/dev/ttyACM0"
+    fallback_drive_port = "/dev/ttyACM0" if not args.simulation_only and sys.platform.startswith("linux") else None
 
     if args.camera:
         try:
@@ -1260,7 +1396,8 @@ def main():
                     daemon=True,
                 ).start()
         worker = threading.Thread(
-            target=run_link, args=(control, done, serial_module, live_port), daemon=True
+            target=run_link, args=(control, done, serial_module, live_port),
+            kwargs={"fallback_drive_port": fallback_drive_port}, daemon=True,
         )
 
         def terminate(_signum, _frame):

@@ -22,7 +22,7 @@ Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automat
 
 | Source | Data path |
 | --- | --- |
-| Arduino Uno | Pilot already owns the serial link. The recorder reads requested and applied PWM through Pilot status. |
+| Arduino Uno | Pilot owns the serial link. The recorder reads controller feedback through Pilot status. |
 | ZED cameras | Pilot opens each configured preview once. Testing and Sensors share the RGB feeds and camera health. The host timestamps frames on receive. Intentional preview throttling is distinct from dropped capture frames. ZED depth requires the ZED SDK. |
 | OAK-D Pro W | The `roboat.sensors.oak_preview` provider owns the camera. Pilot reads its JPEG via `--oak-preview FILE` and reports the host file write time. With stereo depth enabled, Pilot also serves the depth JPEG and host-receive timestamp from `--oak-depth-dir DIR`. |
 | USB GNSS | The recorder keeps receiver ground speed, position, UTC, and host receipt time. GGA can add fix quality, satellites, and HDOP. GST can provide an estimate in meters when the receiver emits it. |
@@ -69,6 +69,8 @@ python -m unittest discover -s tests -v
 ```
 
 The Pilot serves the GCS and uses `--gcs-lab-port` to reach the independent recorder on loopback. The existing propulsion recorder installer remains the basis for a Jetson deployment. Confirm camera session ownership and serial device identities before enabling hardware sources. For a ZED SDK-only IMU test, run the recorder separately and release the corresponding camera preview first.
+
+With `--live-port` or `ROBOAT_LIVE_PORT` set, Pilot keeps the Uno in monitor mode while the virtual boat runs in Simulation. The Uno receives zero-output STOP frames and neutral U92 frames when supported. Sensors, Testing, and the recorder show the actual Uno feedback and report a reason if the link drops. Switching to Real time closes the monitor port before opening it for drive.
 
 The preview and release keep experiment recording independent of the pilot. Validate GPS accuracy fields, camera concurrency, OAK PoE, installed IMU calibration, and physical STOP on the Jetson with propulsion isolated. Radar, FLIR, full Wi-Fi measurements and actual electrical data need their own bench evidence.
 

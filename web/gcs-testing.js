@@ -1,12 +1,17 @@
 import { gcsRequest } from "/gcs-client.js";
-import { mountCameraCards } from "/gcs-sensors.js";
+import { mountCameraCards, renderUnoReadout } from "/gcs-sensors.js";
 
 const $ = (root, selector) => root.querySelector(selector);
 const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
 const esc = encodeURIComponent;
 const fmt = (v, d = 2) => Number.isFinite(v) ? v.toFixed(d) : "—";
 const sourceStates = new Map([["live","Live"],["stale","Stale"],["invalid","Invalid"],["not_fitted","Not fitted"],["not_configured","Not configured"],["waiting","No data yet"]]);
-const sourceLabel = (record, simulated, health) => record?.valid !== true ? sourceStates.get(health?.state) || "Unavailable" : (simulated || record.data?.provenance === "simulated" ? "Simulated" : record.data?.provenance === "controller_feedback" ? "Controller feedback" : "Measured");
+function sourceLabel(record, simulated, health) {
+  if (record?.valid !== true) return sourceStates.get(health?.state) || "Unavailable";
+  if (record.data?.uno_mode === "monitor") return "Uno monitor";
+  if (simulated || record.data?.provenance === "simulated") return "Simulated";
+  return record.data?.provenance === "controller_feedback" ? "Controller feedback" : "Measured";
+}
 const measurements = [
   ["Speed", "gps", "ground_speed_mps", "m/s"], ["Yaw rate", "imu", "yaw_rate_dps", "°/s"],
   ["Voltage", "measurements", "voltage_v", "V"], ["Current", "measurements", "current_a", "A"],
@@ -50,12 +55,14 @@ function mountTesting(root) {
    <label>Notes <span class="gcs-muted">(optional)</span><textarea data-notes maxlength="1000" rows="3"></textarea></label>
    <button type="submit" data-start disabled>Start recording</button></form>
    <div data-active hidden><strong>Recording</strong><p data-runid></p><label>Marker label<input data-marker maxlength="80" placeholder="e.g. wave or maneuver"></label><button type="button" data-mark>Save marker</button><button type="button" data-stop>Stop recording</button></div><p class="gcs-notice" role="status" data-message></p></section>
-  <section class="gcs-card"><div class="gcs-panel-head"><h3 data-live-title>Live measurements</h3><span data-live-mode class="gcs-muted">Waiting for recorder</span></div><div data-live-cameras class="gcs-camera-cards" hidden></div><div data-live class="gcs-measure-grid"></div><canvas data-live-chart role="img" aria-label="Recent live measurements"></canvas></section></div>`;
+  <section class="gcs-card"><div class="gcs-panel-head"><h3 data-live-title>Live measurements</h3><span data-live-mode class="gcs-muted">Waiting for recorder</span></div><div data-live-cameras class="gcs-camera-cards" hidden></div><div data-uno><dl class="gcs-data-list"></dl></div><div data-live class="gcs-measure-grid"></div><canvas data-live-chart role="img" aria-label="Recent live measurements"></canvas></section></div>`;
   const category = $(root, "[data-category]"), experiment = $(root, "[data-experiment]"), form = $(root, "[data-form]");
   const cameraCards = $(root, "[data-live-cameras]");
+  const unoReadout = $(root, "[data-uno]");
   const updateCameras = mountCameraCards(cameraCards,
     () => category.value === "camera" && !cameraCards.closest("[hidden]"));
   let status = null, online = false, busy = false, seq = 0, history = [], sourceCategory = null;
+  let uno = null;
   const msg = (s, error = false) => { const n = $(root, "[data-message]"); n.textContent = s; n.dataset.error = String(error); };
   function fill(select, items, placeholder) { const signature=JSON.stringify([placeholder,items]); if(select.dataset.signature===signature)return; const old=select.value, frag = document.createDocumentFragment(); frag.append(new Option(placeholder, "")); for (const x of items) frag.append(new Option(x.label, x.id)); select.replaceChildren(frag); select.dataset.signature=signature; if (items.some(x => x.id === old)) select.value = old; }
   function choices() { return status?.categories?.length ? status.categories : [{id:"propulsion",label:"Propulsion",experiments:status?.test_types || [],sources:["gps","imu","motor","measurements"]}, {id:"camera",label:"Camera",experiments:[],sources:["camera"]}]; }
@@ -82,9 +89,10 @@ function mountTesting(root) {
     const liveMode = $(root, "[data-live-mode]");
     $(root, "[data-live-title]").textContent = cameraView ? "Live cameras" : "Live measurements";
     cameraCards.hidden = !cameraView;
-    box.hidden = canvas.hidden = liveMode.hidden = cameraView;
+    box.hidden = canvas.hidden = liveMode.hidden = unoReadout.hidden = cameraView;
     updateCameras();
     if (cameraView) return;
+    renderUnoReadout(unoReadout.firstElementChild, uno);
     const latest=status?.latest || {}; box.replaceChildren();
     const vals=[];
     for (const [label,key,field,unit] of measurements) { const rec=latest[key], value=rec?.valid===true?rec.data?.[field]:null; const item=el("article",undefined,"gcs-reading"); item.append(el("span",label),el("strong",fmt(value,field.includes("pwm")?0:2)),el("small",unit+" · "+sourceLabel(rec,status?.simulated,status?.source_status?.[key]))); box.append(item); vals.push(Number.isFinite(value)?value:null); }
@@ -99,6 +107,7 @@ function mountTesting(root) {
   category.addEventListener("change", () => { renderCategories(); drawLive(); }); experiment.addEventListener("change",renderCategories); $(root,"[data-config]").addEventListener("change",renderCategories); $(root,"[data-sources]").addEventListener("change",renderCategories);
   form.addEventListener("submit",e=>{e.preventDefault(); if($(root,"[data-start]").disabled)return; const cat=category.value, body={category:cat,test_type:experiment.value,sources:[...root.querySelectorAll("[data-sources] input:checked")].map(x=>x.value),notes:$(root,"[data-notes]").value}; if(cat==="propulsion")body.configuration=$(root,"[data-config]").value; void command("/lab/start",body);});
   $(root,"[data-stop]").addEventListener("click",()=>void command("/lab/stop",{})); $(root,"[data-mark]").addEventListener("click",()=>{const label=$(root,"[data-marker]").value.trim();if(label)void command("/lab/marker",{label});});
+  document.addEventListener("gcs:pilot-status", event => { uno = event.detail?.uno; });
   window.addEventListener("resize",drawLive); void poll(); setInterval(poll,2000); document.addEventListener("gcs:tab",e=>{if(e.detail?.tab==="testing")void poll();});
 }
 

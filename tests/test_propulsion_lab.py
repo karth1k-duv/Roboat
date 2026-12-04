@@ -204,7 +204,7 @@ class AcquisitionTests(unittest.TestCase):
     def test_motor_reports_specific_invalid_reasons(self):
         real = {"online": True, "mode_transition": False, "simulated": False, "left": 0, "right": 0}
         cases = (
-            ({"simulated": True}, "Pilot is in Simulation mode; no Uno controller feedback."),
+            ({"simulated": True}, "Uno not connected: Pilot did not report monitor status."),
             ({"mode_transition": True}, "Pilot is changing mode."),
             ({"online": False}, "Pilot reports no recent Uno serial acknowledgement."),
             ({"motor_sample_seconds": 10}, "Uno controller feedback is older than 1 s."),
@@ -244,7 +244,7 @@ class AcquisitionTests(unittest.TestCase):
             self.assertEqual([call.args[2] for call in ingest.call_args_list], [100, 100.5, 101, 101.1, 101.6])
             self.assertTrue(all(not call.args[3] for call in ingest.call_args_list))
             self.assertEqual(simulated_snapshots[0]["source_status"]["motor"], {
-                "state": "invalid", "reason": "Pilot is in Simulation mode; no Uno controller feedback.",
+                "state": "invalid", "reason": "Uno not connected: Pilot did not report monitor status.",
             })
             with patch("roboat.propulsion.recording.time.time", return_value=101.95):
                 status = recorder.snapshot()

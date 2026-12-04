@@ -363,6 +363,23 @@ const inventoryMap = {
   motor: ["Arduino Uno", "Pilot controller feedback"],
   measurements: ["Electrical and motor instruments", "Measured voltage, current, RPM and temperature"],
 };
+function unoReadings(uno) {
+  const outputs = values => Array.isArray(values) ? values.join(" / ") : "Unavailable";
+  return [
+    ["Pilot link role", uno?.mode === "monitor" ? "Simulation monitor" : uno?.mode === "drive" ? "Real time drive" : "Unavailable"],
+    ["Last reply age", available(uno?.age_seconds, " s", 2)],
+    ["Firmware", typeof uno?.firmware_armed === "boolean" ? (uno.firmware_armed ? "Armed" : "Disarmed") : "Unavailable"],
+    ["Applied PWM (L / R)", outputs(uno?.applied)],
+    ["Applied U92 (L / R)", outputs(uno?.u92_applied)],
+    ...(uno?.reason ? [["Connection", uno.reason]] : []),
+    ...(uno?.warning ? [["Warning", uno.warning]] : []),
+  ];
+}
+
+export function renderUnoReadout(node, uno) {
+  list(node, [["Arduino Uno", uno?.connected ? "Connected" : "Disconnected"], ...unoReadings(uno)]);
+}
+
 function render() {
   const gps = dataOf(latest("gps")), imu = dataOf(latest("imu"));
   const power = dataOf(latest("measurements")), system = dataOf(latest("system"));
@@ -396,6 +413,10 @@ function render() {
       ];
       let state = record?.valid && data.provenance === "simulated" ? "Simulated"
         : sourceBadges.get(health?.state) || (record?.valid ? "Valid" : "Unavailable");
+      if (kind === "motor") {
+        card(container, title, [...unoReadings(status.uno), ...details], status.uno?.connected ? "Connected" : "Disconnected");
+        continue;
+      }
       if (kind === "gps") {
         // Receiver diagnostics stay visible indoors; position and speed only come from valid fixes.
         const gnss = gnssState(record), raw = gnss.current ? record.data || {} : {};
@@ -707,7 +728,7 @@ async function poll() {
 
 document.addEventListener("gcs:tab", event => { activeTab = event.detail.tab; render(); void poll(); });
 document.addEventListener("gcs:pilot-status", event => {
-  status = event.detail;
+  status = event.detail || {};
   const arming = $("#gcs-arming");
   const actuatorArmed = status.actuator?.armed;
   arming.textContent = status.armed || status.firmware_armed ? "Drive armed" : actuatorArmed ? "Actuator armed" : "Disarmed";

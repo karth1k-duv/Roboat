@@ -47,7 +47,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## In progress
 
-- Nothing is running. Everything is on `main`. The only other remote branch is `claude`, the collaborator branch from [AGENTS.md](AGENTS.md).
+- The `uno-monitor` worktree has local Pilot changes pending integration and deployment. Simulation keeps the configured Uno port open for STOP and neutral U92 exchanges. Sensors, Testing, and the recorder can show the physical controller feedback while simulated controls stay virtual. See [run evidence](docs/development-handoff.md#current-state).
 
 ## Blocked (needs the boat or sensors)
 
@@ -97,6 +97,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## Test evidence
 
+- **Uno monitor, run `uno-monitor-windows-20261204`:** Both Python discovery commands passed 303 tests. Fake serial verified neutral-only monitor frames, separate Pilot and Uno state, retry and reconnect, STOP and close before opening the drive link, and live motor and safety observations with monitor provenance. The JavaScript readout check passed for monitor, drive, and disconnected states. Desktop and phone layout and real Uno reset, PWM, and watchdog behavior remain pending. [Fake serial tests](tests/test_uno_monitor.py)
 - `python -m unittest discover -s tests` passed 295 tests on the Windows laptop at `152da2c`.
 - **Local mock check:** run `python server.py --simulate --simulation-only` on 127.0.0.1:8099. All tabs rendered with no page scroll at 1440×900 and at a 375×812 phone. Inter and JetBrains Mono loaded. `/mobile` redirected to `/#pilot`. An Automation plan, start and stop worked through the page origin with `motor_output: false`, while Pilot stayed disarmed with PWM 0/0. The restyle agent also captured 24 screenshots: 6 tabs at 4 sizes, with no box-shadows, gradients, blur or pill shapes.
 - **Jetson, after the MAXN reboot:**

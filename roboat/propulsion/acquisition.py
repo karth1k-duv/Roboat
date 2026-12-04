@@ -38,6 +38,8 @@ def _pilot_status(port):
 
 def motor_sample(status, received_seconds):
     """Map the Pilot's read-only snapshot to controller feedback and named estimates."""
+    if status.get("simulated") is True:
+        return _monitor_sample(status, received_seconds)
     applied = (_pwm(status.get("left")), _pwm(status.get("right")))
     requested = (_pwm(status.get("requested_left_pwm")), _pwm(status.get("requested_right_pwm")))
     online = status.get("online") is True and status.get("mode_transition") is False
@@ -61,9 +63,7 @@ def motor_sample(status, received_seconds):
         estimate = status.get(name)
         data[name] = estimate if valid and _finite(estimate) else None
     if not valid:
-        if status.get("simulated") is True:
-            data["reason"] = "Pilot is in Simulation mode; no Uno controller feedback."
-        elif status.get("mode_transition") is True:
+        if status.get("mode_transition") is True:
             data["reason"] = "Pilot is changing mode."
         elif status.get("online") is not True:
             data["reason"] = "Pilot reports no recent Uno serial acknowledgement."
@@ -74,6 +74,42 @@ def motor_sample(status, received_seconds):
         else:
             data["reason"] = "Pilot must be online in Real time with recent controller feedback."
     return ack if valid and recent_ack else received_seconds, valid, data
+
+
+def _monitor_sample(status, received_seconds):
+    uno = status.get("uno")
+    if not isinstance(uno, dict):
+        uno = {}
+    reported = uno.get("applied")
+    applied = tuple(map(_pwm, reported)) if isinstance(reported, (list, tuple)) and len(reported) == 2 else (None, None)
+    ack = uno.get("last_reply_seconds")
+    recent_ack = _finite(ack) and received_seconds - 1.0 <= ack <= received_seconds + 0.05
+    online = (uno.get("connected") is True and uno.get("mode") == "monitor"
+              and status.get("mode_transition") is not True)
+    valid = online and recent_ack and None not in applied
+    data = {
+        "mode": "simulation",
+        "online": online,
+        "armed": uno.get("firmware_armed") if valid else None,
+        "provenance": "controller_feedback" if valid else "unavailable",
+        "provenance_detail": "Pilot in Simulation, Uno in monitor mode",
+        "uno_mode": uno.get("mode"),
+        "pwm_scope": "pilot_two_channel",
+        "status_received_seconds": received_seconds,
+        "motor_sample_seconds": ack if recent_ack else None,
+        "estimated_amps_left": None,
+        "estimated_amps_right": None,
+        "estimated_amps_total": None,
+        "u92_applied": uno.get("u92_applied") if valid else None,
+        "warning": uno.get("warning"),
+    }
+    data.update(zip(OUTPUT_FIELDS, (0, 0, *applied) if valid else (None,) * 4))
+    if not valid:
+        data["reason"] = uno.get("reason") or (
+            "Uno not connected: Pilot did not report monitor status." if not online else
+            "Uno monitor reply is stale or incomplete."
+        )
+    return ack if valid else received_seconds, valid, data
 
 
 def poll_motor(recorder, shutdown, port, *, status_reader=_pilot_status,
@@ -90,13 +126,14 @@ def poll_motor(recorder, shutdown, port, *, status_reader=_pilot_status,
                 "provenance": "unavailable", "reason": "Pilot status is unavailable."
             }
         # A new target can appear in status before a new controller ACK.
-        key = data["reason"] if not valid else (
+        key = (data["reason"], data.get("warning")) if not valid else (
             data.get("motor_sample_seconds") or capture,
             data["requested_left_pwm"], data["requested_right_pwm"],
         )
         now = monotonic()
         if last_ingest is None or key != previous_key or now - last_ingest >= MOTOR_HEARTBEAT_SECONDS:
-            recorder.ingest("motor", "pilot-status", capture, valid, data)
+            source = "uno-monitor" if data.get("uno_mode") == "monitor" else "pilot-status"
+            recorder.ingest("motor", source, capture, valid, data)
             previous_key = key
             last_ingest = now
         shutdown.wait(max(0, MOTOR_PERIOD_SECONDS - (monotonic() - started)))

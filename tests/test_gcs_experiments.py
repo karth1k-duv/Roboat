@@ -157,9 +157,9 @@ class AuxiliarySourceTests(unittest.TestCase):
             self.assertEqual([row[2] for row in rows if row[0] == kind], [100, 101])
         safety = [row[2:] for row in rows if row[0] == "safety"]
         self.assertEqual([row[0] for row in safety], [100, 100.5, 101, 101.5])
-        self.assertEqual(safety[0][1:], (False, {
-            "provenance": "unavailable", "reason": "Pilot is in Simulation mode; live safety state is unavailable.",
-        }))
+        self.assertFalse(safety[0][1])
+        self.assertEqual(safety[0][2]["provenance"], "unavailable")
+        self.assertEqual(safety[0][2]["reason"], "Uno not connected: Pilot did not report monitor status.")
         self.assertEqual(safety[0][1:], safety[1][1:])
         self.assertEqual(safety[0][1:], safety[2][1:])
         self.assertEqual(safety[-1][1:], (False, {
