@@ -232,6 +232,9 @@ function cameraView(camera) {
         ...(record.depth ? [["Depth", record.depth.reason]] : []),
         ...(record.kind === "depth" ? [
           ["Center distance", available(record.center_depth_m, " m", 2)],
+          ["Nearest distance", available(record.min_m, " m", 2)],
+          ["Median distance", available(record.median_m, " m", 2)],
+          ["Farthest distance", available(record.max_m, " m", 2)],
           ["Valid depth", available(Number.isFinite(record.valid_fraction) ? record.valid_fraction * 100 : null, "%")],
         ] : []),
       ]);
@@ -669,14 +672,14 @@ async function poll() {
   looking = true;
   try {
     const begin = performance.now();
-    await gcsRequest("/health");
-    latency = performance.now() - begin;
-    const results = await Promise.allSettled([
+    const [healthResult, overviewResult, cameraResult] = await Promise.allSettled([
+      gcsRequest("/health").then(() => performance.now() - begin),
       gcsRequest("/overview"),
       gcsRequest("/cameras"),
     ]);
-    overview = results[0].value || {};
-    cameras = results[1].value?.cameras || [];
+    latency = healthResult.value ?? null;
+    overview = overviewResult.value || {};
+    cameras = cameraResult.value?.cameras || cameras;
     const options = cameras.map(camera => [camera.name, camera.url]);
     const signature = JSON.stringify(options);
     if (cameraSelect.dataset.signature !== signature) {
@@ -687,10 +690,6 @@ async function poll() {
     }
     labelPreviews();
     selectPreview();
-  } catch {
-    latency = null;
-    overview = {};
-    cameras = [];
   } finally {
     looking = false;
     document.dispatchEvent(new Event("gcs:cameras"));

@@ -1,10 +1,15 @@
+from contextlib import closing
+from http.client import HTTPConnection
+import json
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
 
-from camera_preview import CameraPreview, SharedJpegPreview
+from camera_preview import CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview
+from roboat.sensors.oak_preview import DEFAULT_FPS as OAK_RGB_FPS
+from server import Control, OAK_DEPTH_JPEG, OAK_DEPTH_JSON, PilotServer
 
 
 JPEG = b"\xff\xd8mock-jpeg\xff\xd9"
@@ -184,6 +189,77 @@ class SharedJpegPreviewTest(unittest.TestCase):
             path.unlink()
             self.assertIsNone(preview.jpeg())
             self.assertGreater(preview.status()["read_failures"], 0)
+
+
+class CameraRouteTest(unittest.TestCase):
+    def setUp(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rgb = directory / "oak-preview.jpg"
+        self.rgb.write_bytes(JPEG)
+        self.depth = directory / "oak-depth.jpg"
+        self.depth.write_bytes(JPEG)
+        self.metadata = directory / "oak-depth.json"
+        self.summary = {
+            "schema_version": 1, "depth_units": "meters", "time_source": "host_receive",
+            "capture_seconds": time.time(), "width": 320, "height": 200, "rotate_180": False,
+            "valid_fraction": 0.7, "min_m": 0.5, "median_m": 1.0, "max_m": 2.0, "center_depth_m": 1.1,
+        }
+        self.metadata.write_text(json.dumps(self.summary), encoding="utf-8")
+        control = Control(100, simulated=True, pilot_password="test-key", simulation_only=True)
+        self.rgb_route = "/api/camera/oak.jpg"
+        previews = {
+            self.rgb_route: SharedJpegPreview(self.rgb, "OAK RGB"),
+            OAK_DEPTH_JPEG: SharedJpegPreview(self.depth, "OAK depth"),
+        }
+        self.pilot = self.enterContext(PilotServer(("127.0.0.1", 0), control, previews, oak_depth_path=self.metadata))
+        worker = threading.Thread(target=self.pilot.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(self.pilot.shutdown)
+
+    def connection(self):
+        return closing(HTTPConnection("127.0.0.1", self.pilot.server_port, timeout=2))
+
+    def get(self, path, headers=None):
+        with self.connection() as connection:
+            connection.request("GET", path, headers=headers or {})
+            with connection.getresponse() as response:
+                return response.status, response.read()
+
+    def test_rgb_and_depth_routes_work_without_a_recorder_gateway(self):
+        self.assertGreaterEqual(DEFAULT_PREVIEW_FPS, 15)
+        self.assertGreaterEqual(OAK_RGB_FPS, 15)
+        code, response = self.get("/api/gcs/cameras")
+        self.assertEqual(code, 200)
+        self.assertEqual(self.get("/api/gcs/cameras", {"Host": "invalid.test"})[0], 403)
+        rgb, depth = json.loads(response)["cameras"]
+        self.assertEqual(rgb["timestamp_source"], "file_mtime")
+        self.assertEqual(depth["timestamp_source"], "host_receive")
+        self.assertGreaterEqual(depth["age_seconds"], 0)
+        self.assertTrue(depth["valid"])
+        self.assertEqual(depth["center_depth_m"], self.summary["center_depth_m"])
+        self.assertEqual(self.get(rgb["url"]), (200, JPEG))
+        self.assertEqual(self.get(depth["url"]), (200, JPEG))
+        self.assertEqual(json.loads(self.get(OAK_DEPTH_JSON)[1]), self.summary)
+
+    def test_mjpeg_sends_another_frame_on_the_same_connection(self):
+        code, response = self.get("/api/gcs/cameras")
+        self.assertEqual(code, 200)
+        stream = json.loads(response)["cameras"][0]["stream_url"]
+        with self.connection() as connection:
+            connection.request("GET", stream + "?t=123")
+            with connection.getresponse() as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.getheader("Content-Type"), "multipart/x-mixed-replace; boundary=frame")
+                for expected in (JPEG, NEW_JPEG):
+                    self.assertEqual(response.readline(), b"--frame\r\n")
+                    self.assertEqual(response.readline(), b"Content-Type: image/jpeg\r\n")
+                    self.assertEqual(response.readline(), f"Content-Length: {len(expected)}\r\n".encode("ascii"))
+                    self.assertEqual(response.readline(), b"\r\n")
+                    self.assertEqual(response.read(len(expected)), expected)
+                    self.assertEqual(response.readline(), b"\r\n")
+                    if expected == JPEG:
+                        self.rgb.write_bytes(NEW_JPEG)
 
 
 if __name__ == "__main__":

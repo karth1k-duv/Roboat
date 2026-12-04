@@ -811,7 +811,10 @@ class PilotHandler(BaseHTTPRequestHandler):
                 self.reply(200, result)
             return
         gateway = getattr(self.server, "gcs", None)
-        if self.path.startswith(SATELLITE_ROUTE) or self.path == SATELLITE_ROUTE.rstrip("/"):
+        if self.path == "/api/gcs/cameras":
+            if self.gcs_host() is not None:
+                self.reply(200, {"cameras": self.server.camera_status()})
+        elif self.path.startswith(SATELLITE_ROUTE) or self.path == SATELLITE_ROUTE.rstrip("/"):
             if self.gcs_host() is not None:
                 key = parse_tile_path(self.path)
                 cache = gateway.satellite if gateway else None
@@ -828,8 +831,6 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(200, gateway.health())
         elif self.path == "/api/gcs/stream":
             gateway.stream(self)
-        elif self.path == "/api/gcs/cameras":
-            self.reply(200, {"cameras": self.server.camera_status()})
         elif self.path == "/api/gcs/overview":
             if self.gcs_host() is not None:
                 self.reply(200, gateway.overview())

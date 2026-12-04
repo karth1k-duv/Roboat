@@ -164,11 +164,21 @@ export function attachCameraImage(image, path, streamUrl, onSignal = () => {}) {
   let streaming = false;
   let timer = null;
   let requestedAt = 0;
+  let retryStreamAt = 0;
   image.hidden = true;
+
+  function startStream() {
+    streaming = true;
+    image.src = `${streamUrl}?t=${Date.now()}`;
+  }
 
   function poll() {
     if (!active || streaming) return;
     const now = Date.now();
+    if (streamUrl && now >= retryStreamAt) {
+      startStream();
+      return;
+    }
     if (!requestedAt || now - requestedAt >= 1500) {
       requestedAt = now;
       image.src = `${path}?t=${now}`;
@@ -192,6 +202,7 @@ export function attachCameraImage(image, path, streamUrl, onSignal = () => {}) {
     showSignal(false);
     if (streaming) {
       streaming = false;
+      retryStreamAt = Date.now() + 5000;
       poll();
     }
   });
@@ -201,14 +212,14 @@ export function attachCameraImage(image, path, streamUrl, onSignal = () => {}) {
     active = next;
     if (!active) {
       clearTimeout(timer);
+      streaming = false;
       image.removeAttribute("src");
       requestedAt = 0;
       showSignal(false);
       return;
     }
-    streaming = Boolean(streamUrl);
-    if (streaming) image.src = `${streamUrl}?t=${Date.now()}`;
-    else poll();
+    retryStreamAt = 0;
+    poll();
   };
 }
 
