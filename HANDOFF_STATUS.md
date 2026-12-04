@@ -4,7 +4,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## Completed
 
-- **Batch 2 (G1–G4)** is on branch `claude-project-thread-vrnkg9`, not yet merged to `main`:
+- **Batch 2 (G1–G4)** is merged to `main` (2026-12-04, fast-forward from the session branch, which was then deleted):
   - Camera images and OAK depth in Sensors and Testing. Previews stream as MJPEG at 15 fps by default and fall back to single JPEGs while retrying the stream.
   - Sensor mount geometry is versioned and editable in **Settings → Sensor positions**. Saves need the Pilot password and keep the earlier versions. The source of truth is now `config/sensor-mounts.json`; the old YAML file is gone (see Decisions).
   - Satellite GPS map with an offline tile cache. Prefetch needs the Pilot password.
@@ -28,7 +28,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## In progress
 
-- Nothing is running. The integration branch is pushed and waits for a pull request to `main`.
+- Nothing is running. Everything is on `main`. The only other remote branch is `claude`, the collaborator branch from [AGENTS.md](AGENTS.md).
 
 ## Blocked (needs the boat or sensors)
 
@@ -38,10 +38,9 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## Next
 
-1. Open a pull request from `claude-project-thread-vrnkg9` to `main` and merge it after review.
-2. On every phone and laptop, trust the **new** CA from `/etc/roboat/tls/roboat-pilot-ca.crt`. The old CA no longer matches. On Windows, use the README steps. Windows `curl` needs `--ssl-no-revoke` with this private CA.
-3. Do the bench check with sensors attached: camera fps and latency in Sensors and Testing, OAK depth, a mount save in Settings, then an Automation run. Automation stays virtual.
-4. G5 (ZED SDK as the single owner of each camera) and G6 (extrinsic checks against measured buoys), from the task manifest.
+1. On every phone and laptop, trust the **new** CA from `/etc/roboat/tls/roboat-pilot-ca.crt`. The old CA no longer matches. On Windows, use the README steps. Windows `curl` needs `--ssl-no-revoke` with this private CA.
+2. Do the bench check with sensors attached: camera fps and latency in Sensors and Testing, OAK depth, a mount save in Settings, then an Automation run. Automation stays virtual.
+3. G5 (ZED SDK as the single owner of each camera) and G6 (extrinsic checks against measured buoys), from the task manifest.
 
 ## Decisions
 
