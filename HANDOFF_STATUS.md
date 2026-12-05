@@ -115,6 +115,7 @@ These entries record earlier checkpoints on `main`, including release `da3ad3f` 
 
 ## Blocked (needs the boat or sensors)
 
+- **Both Minn Kota MD30C motor drivers are fried (reported 2026-12-05).** No water runs until replacements are bought next semester. Find the cause before buying (per-driver fusing, reversed polarity or missing flyback protection, stall current, PWM pins floating without the 10 kΩ pull-downs) so the new pair doesn't fail the same way. Software work continues in simulation (Phases 3–4).
 - **OAK** needs a proper PoE supply. Then raise its rates in Settings and find the steady ceiling.
 - **ZED video** is capped by USB 2 until USB 3 cables arrive. The ladder steps up on its own.
 - **No GPS fix indoors.** Outdoor checks: fix accuracy, the 10 Hz delivered rate, the satellite tile cache, and Go to point.
