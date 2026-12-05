@@ -25,5 +25,5 @@ These rules apply to Codex and Claude Code on both developers’ computers. Star
 
 - Read [HANDOFF_STATUS.md](HANDOFF_STATUS.md) first. It holds the current state, decisions, rollback and test evidence, and both agents keep it current.
 - Ground Control is at `https://roboat.local` on the hotspot (Tailscale: `roboat-jetson`). Deploy a commit with `deploy/install-gcs.sh RELEASE.tgz COMMIT` from a `git archive`, and roll back with `--rollback`. Ask the owner before deploying, rebooting, or installing anything on the Jetson.
-- The look is fixed: Purdue black and gold with Inter and JetBrains Mono. Green, amber and red are only for hardware state. Keep the shell locked to the viewport, and check desktop and phone.
+- The look is fixed: Purdue black and gold with IBM Plex Sans and IBM Plex Mono (bundled in web/fonts). Green, amber and red are only for hardware state. Keep the shell locked to the viewport, and check desktop and phone.
 - The remote already has a `claude` branch, so a `claude/...` branch can't be pushed. Use dash-separated session branch names.
