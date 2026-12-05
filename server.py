@@ -22,8 +22,8 @@ import time
 
 from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import (
-    CameraPreview, DEFAULT_EXPORT_FPS, DEFAULT_PREVIEW_FPS, SharedJpegPreview, ZED_PROFILES, export_rate, frame_rate,
-    preview_rate,
+    CameraPreview, DEFAULT_EXPORT_ENCODING, DEFAULT_EXPORT_FPS, DEFAULT_PREVIEW_FPS, EXPORT_ENCODINGS,
+    SharedJpegPreview, ZED_PROFILES, export_rate, frame_rate, preview_rate,
 )
 from gate import GateSimulation
 from roboat.autonomy.goto import (
@@ -2018,7 +2018,9 @@ def main():
                         help="also publish full ZED frames for perception as DIR/<mount id>.rbf "
                              "(also ROBOAT_ZED_FRAME_DIR)")
     parser.add_argument("--zed-export-fps", type=export_rate, default=DEFAULT_EXPORT_FPS, metavar="FPS",
-                        help="maximum ZED frame export rate, 1 to 15 (default 10)")
+                        help="ZED frame export rate cap, 1 to 120; 0 (default) exports every captured frame")
+    parser.add_argument("--zed-export-encoding", choices=EXPORT_ENCODINGS, default=DEFAULT_EXPORT_ENCODING,
+                        help="raw (default) writes BGR pixels with no encode or decode; jpeg is smaller")
     parser.add_argument("--bind", default="127.0.0.1", help="local Wi-Fi IPv4 address")
     parser.add_argument("--hotspot-bind", default=os.environ.get("ROBOAT_HOTSPOT_BIND"),
                         metavar="IP", help="also listen on this specific private hotspot address")
@@ -2174,7 +2176,7 @@ def main():
             return {}
         camera_id = ZED_CAMERA_IDS[index]
         return {"frame_export": args.zed_frame_dir / f"{camera_id}.rbf", "camera_id": camera_id,
-                "export_fps": args.zed_export_fps}
+                "export_fps": args.zed_export_fps, "export_encoding": args.zed_export_encoding}
 
     camera_previews = {
         f"/api/camera/{index}.jpg": CameraPreview(

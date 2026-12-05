@@ -85,5 +85,9 @@ def snapshot_record(objects, *, run_id, source, sequence, capture_seconds, revis
 
 
 def write_snapshot(path, record):
-    """Atomically replace path with the record as a single JSON line."""
-    write_atomic(path, (record.to_json() + "\n").encode("utf-8"))
+    """Atomically replace path with the record as a single JSON line.
+
+    It is rewritten after every frame and is only useful while fresh, so it is
+    not fsynced; the atomic replace alone keeps readers from a partial line.
+    """
+    write_atomic(path, (record.to_json() + "\n").encode("utf-8"), fsync=False)

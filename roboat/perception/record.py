@@ -1,8 +1,9 @@
 """Record shared camera frames to disk for replay, labeling, and evidence.
 
 Polls the .rbf frame files that roboat-live exports and saves each new
-frame's JPEG bytes unchanged as <out>/<camera>/<sequence>.jpg (a -N suffix
-keeps an earlier file when the exporter restarted and reused a sequence). Each
+frame as <out>/<camera>/<sequence>.jpg (JPEG frames, bytes unchanged) or
+<sequence>.png (raw bgr24 frames, losslessly; a -N suffix keeps an earlier
+file when the exporter restarted and reused a sequence). Each
 saved frame appends a camera_frame record to <out>/index.jsonl. Reads files
 only; never touches cameras or motors. Stdlib only.
 """
@@ -15,9 +16,11 @@ import os
 from pathlib import Path
 import re
 import signal
+import struct
 import sys
 import threading
 import time
+import zlib
 
 from roboat.core.records import Record, write_record
 from roboat.perception import frames
@@ -26,6 +29,22 @@ from roboat.perception import frames
 LOGGER = logging.getLogger("roboat.perception.record")
 CAMERA_ID = re.compile(r"[a-z][a-z0-9_]{0,31}")
 DEFAULT_CAMERAS = ("zed_front", "zed_rear")
+
+
+def _png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(data, zlib.crc32(kind)))
+
+
+def png_from_bgr24(width, height, payload, *, level=1):
+    """A lossless 8-bit RGB PNG of raw interleaved BGR rows, stdlib only (replay and label tools read it)."""
+    bgr = bytes(payload)
+    rgb = bytearray(bgr)
+    rgb[0::3], rgb[2::3] = bgr[2::3], bgr[0::3]
+    stride = width * 3
+    rows = b"".join(b"\x00" + rgb[row * stride:(row + 1) * stride] for row in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", zlib.compress(rows, level))
+            + _png_chunk(b"IEND", b""))
 
 
 class Recorder:
@@ -57,15 +76,18 @@ class Recorder:
     def close(self):
         self._index.close()
 
-    def _save(self, camera, header, jpeg):
+    def _save(self, camera, header, payload):
         directory = self.out_dir / camera
         directory.mkdir(exist_ok=True)
+        extension = ".jpg"
+        if frames.encoding(header) == "bgr24":
+            payload, extension = png_from_bgr24(header["width"], header["height"], payload), ".png"
         sequence, suffix = header["sequence"], 0
         while True:
-            name = f"{sequence}.jpg" if suffix == 0 else f"{sequence}-{suffix}.jpg"
+            name = f"{sequence}{extension}" if suffix == 0 else f"{sequence}-{suffix}{extension}"
             try:
                 with (directory / name).open("xb") as handle:
-                    handle.write(jpeg)
+                    handle.write(payload)
                 break
             except FileExistsError:
                 suffix += 1
@@ -88,7 +110,7 @@ class Recorder:
                 if self._signatures.get(camera) == signature:
                     continue
                 self._signatures[camera] = signature
-                header, jpeg = frames.read_frame(path)
+                header, payload = frames.read_frame(path)
             except FileNotFoundError:
                 continue
             except (OSError, ValueError) as error:
@@ -100,7 +122,7 @@ class Recorder:
                 continue
             self._last_sequence[camera] = header["sequence"]
             try:
-                self._save(camera, header, jpeg)
+                self._save(camera, header, payload)
             except (OSError, ValueError) as error:
                 self.errors += 1
                 LOGGER.warning("%s frame %s not saved: %s", camera, header["sequence"], error)

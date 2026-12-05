@@ -1,8 +1,11 @@
+from collections import Counter
 import copy
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from roboat.perception import detector
 
@@ -199,9 +202,149 @@ class DetectPixelTest(unittest.TestCase):
         self.assertEqual(len(found), 2)
         self.assertGreaterEqual(found[0].score, found[1].score)
 
+    def test_boxes_and_centers_are_in_full_image_pixels(self):
+        image = gray_image()
+        cv2.rectangle(image, (500, 230), (529, 269), DISC_BGR["orange"], -1)
+        cv2.rectangle(image, (40, 100), (59, 119), DISC_BGR["orange"], -1)
+        found = sorted(detector.detect(image, self.config), key=lambda item: item.u)
+        self.assertEqual([item.bbox for item in found], [(40, 100, 20, 20), (500, 230, 30, 40)])
+        self.assertEqual([(item.u, item.v) for item in found], [(49.5, 109.5), (514.5, 249.5)])
+        self.assertEqual([item.area for item in found], [396, 1196])  # the opening trims each corner pixel
+
     def test_rejects_non_bgr_input(self):
         with self.assertRaises(ValueError):
             detector.detect(np.zeros((10, 10), np.uint8), self.config)
+
+
+class BackendSelectionTest(unittest.TestCase):
+    def test_cuda_needs_the_module_gpu_mats_and_a_device(self):
+        def no_driver():
+            raise RuntimeError("no CUDA driver")
+
+        def cv(count=None, *, gpumat=True):
+            module = SimpleNamespace(cuda=SimpleNamespace(getCudaEnabledDeviceCount=count))
+            if gpumat:
+                module.cuda_GpuMat = object
+            return module
+
+        self.assertFalse(detector.cuda_usable(SimpleNamespace()))
+        self.assertFalse(detector.cuda_usable(cv(lambda: 1, gpumat=False)))
+        self.assertFalse(detector.cuda_usable(cv(lambda: 0)))
+        self.assertFalse(detector.cuda_usable(cv(no_driver)))
+        self.assertTrue(detector.cuda_usable(cv(lambda: 1)))
+
+
+if HAVE_CV:
+    class FakeGpuMat:
+        """A GpuMat that keeps its pixels in a numpy array."""
+
+        def __init__(self, array=None):
+            self.array = array
+
+        def upload(self, array):
+            self.array = np.array(array)
+
+        def download(self):
+            return self.array.copy()
+
+    class FakeCuda:
+        """cv2.cuda done on the CPU, optionally failing at one call, to test the GPU wiring and fallback."""
+
+        def __init__(self, fail_on=None):
+            self.calls = Counter()
+            self.fail_on = fail_on
+
+        def _call(self, name):
+            self.calls[name] += 1
+            if name == self.fail_on:
+                raise cv2.error(f"fake CUDA failure in {name}")
+
+        def getCudaEnabledDeviceCount(self):
+            return 1
+
+        def cvtColor(self, mat, code):
+            self._call("cvtColor")
+            return FakeGpuMat(cv2.cvtColor(mat.array, code))
+
+        def inRange(self, mat, low, high):
+            self._call("inRange")
+            return FakeGpuMat(cv2.inRange(mat.array, np.array(low, np.uint8), np.array(high, np.uint8)))
+
+        def bitwise_or(self, a, b):
+            self._call("bitwise_or")
+            return FakeGpuMat(cv2.bitwise_or(a.array, b.array))
+
+        def bitwise_and(self, a, b):
+            self._call("bitwise_and")
+            return FakeGpuMat(cv2.bitwise_and(a.array, b.array))
+
+        def createMorphologyFilter(self, operation, _type, kernel):
+            self._call("createMorphologyFilter")
+            cuda = self
+
+            class Filter:
+                def apply(self, mat):
+                    cuda._call("apply")
+                    return FakeGpuMat(cv2.morphologyEx(mat.array, operation, kernel))
+
+            return Filter()
+
+
+@unittest.skipUnless(HAVE_CV, "needs numpy and OpenCV")
+class CudaBackendTest(unittest.TestCase):
+    def setUp(self):
+        detector.reset_backend()
+        self.addCleanup(detector.reset_backend)
+        config = detector.load_config(COLORS)
+        # A cutoff row exercises the GPU keep mask; red has two hue ranges, so masks are OR-ed too.
+        self.config = detector.DetectorConfig(**{**config.__dict__, "ignore_above_fraction": 0.2})
+        self.image = gray_image()
+        for index, (name, bgr) in enumerate(DISC_BGR.items()):
+            cv2.circle(self.image, (60 + 100 * index, 180), 14, bgr, -1)
+        cv2.circle(self.image, (300, 30), 14, DISC_BGR["green"], -1)  # above the cutoff
+        self.cpu = detector.detect(self.image, self.config)
+        self.assertEqual(detector.backend(), "cpu" if not detector.cuda_usable(cv2) else "cuda")
+        self.assertTrue(cv2.useOptimized())
+        detector.reset_backend()
+
+    def use(self, fake):
+        self.enterContext(mock.patch.object(cv2, "cuda", fake))
+        self.enterContext(mock.patch.object(cv2, "cuda_GpuMat", FakeGpuMat, create=True))
+
+    def test_the_gpu_path_gives_the_cpu_results(self):
+        fake = FakeCuda()
+        self.use(fake)
+        self.assertEqual(detector.backend(), "cuda")
+        self.assertEqual(detector.detect(self.image, self.config), self.cpu)
+        self.assertEqual(fake.calls["cvtColor"], 1)
+        self.assertEqual(fake.calls["bitwise_and"], len(self.config.classes))
+        self.assertEqual(fake.calls["apply"], 2 * len(self.config.classes))
+        # Morphology filters are built once per thread, not once per frame.
+        self.assertEqual(detector.detect(self.image, self.config), self.cpu)
+        self.assertEqual(fake.calls["createMorphologyFilter"], 2)
+        self.assertEqual(detector.backend(), "cuda")
+
+    def test_any_cuda_error_falls_back_to_the_cpu_for_good(self):
+        for failing in ("cvtColor", "inRange", "apply"):
+            with self.subTest(failing=failing):
+                detector.reset_backend()
+                fake = FakeCuda(fail_on=failing)
+                with mock.patch.object(cv2, "cuda", fake),                         mock.patch.object(cv2, "cuda_GpuMat", FakeGpuMat, create=True):
+                    self.assertEqual(detector.backend(), "cuda")
+                    with self.assertLogs("roboat.perception.detector", "WARNING") as logs:
+                        self.assertEqual(detector.detect(self.image, self.config), self.cpu)
+                        self.assertEqual(detector.detect(self.image, self.config), self.cpu)
+                    self.assertEqual(len(logs.records), 1, "the fallback is logged once")
+                    self.assertIn("fake CUDA failure", logs.output[0])
+                    self.assertEqual(fake.calls[failing], 1, "CUDA is not tried again")
+                    self.assertEqual(detector.backend(), "cpu")
+
+    def test_concurrent_detection_matches_sequential(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: detector.detect(self.image, self.config), range(8)))
+        self.assertTrue(all(result == self.cpu for result in results))
 
 
 if __name__ == "__main__":

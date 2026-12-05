@@ -7,8 +7,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from camera_preview import CameraPreview, export_rate
-from roboat.perception.frames import read_frame
+from camera_preview import CameraPreview, export_encoding, export_rate
+from roboat.perception.frames import encoding, read_frame
 
 
 PREVIEW_JPEG = b"\xff\xd8preview\xff\xd9"
@@ -16,12 +16,21 @@ EXPORT_JPEG = b"\xff\xd8full-side-by-side\xff\xd9"
 
 
 class _Frame:
+    count = 0
+
     def __init__(self, width, height):
         self.shape = (height, width, 3)
+        _Frame.count += 1
+        self.tag = _Frame.count % 251
 
     def __getitem__(self, key):
         # The preview crops the left eye; return a new frame so the export's frame stays whole.
         return _Frame(key[1].stop, self.shape[0])
+
+    def __buffer__(self, _flags):
+        # Raw export: rows of BGR bytes, filled with a per-frame value so a test can tell frames apart.
+        height, width, _ = self.shape
+        return memoryview(bytes([self.tag]) * (width * height * 3))
 
 
 class _Camera:
@@ -60,6 +69,9 @@ class _Encoded:
 
     def tobytes(self):
         return self.payload
+
+    def __buffer__(self, _flags):
+        return memoryview(self.payload)
 
 
 class _CV:
@@ -121,7 +133,7 @@ class CameraPreviewExportTest(unittest.TestCase):
     def test_exports_the_full_side_by_side_frame_at_the_export_rate(self):
         cv = _CV(self.done)
         path = self.directory / "zed_front.rbf"
-        preview = self.start(cv, frame_export=path, camera_id="zed_front", export_fps=5)
+        preview = self.start(cv, frame_export=path, camera_id="zed_front", export_fps=5, export_encoding="jpeg")
         self.wait_for(lambda: preview.status()["exported_frames"] >= 3)
         started = time.time()
         header, jpeg = read_frame(path)
@@ -130,6 +142,7 @@ class CameraPreviewExportTest(unittest.TestCase):
         self.assertEqual((header["width"], header["height"], header["layout"]), (2560, 720, "side_by_side"))
         self.assertEqual(header["mode"], "HD720 2560x720@60")
         self.assertEqual(header["source"], str(self.device))
+        self.assertEqual(encoding(header), "jpeg")
         self.assertGreaterEqual(header["sequence"], 3)
         self.assertLessEqual(abs(started - header["capture_seconds"]), 2)
         self.assertTrue(all(shape == (720, 2560, 3) and quality == 90 for shape, quality in cv.exports))
@@ -147,7 +160,8 @@ class CameraPreviewExportTest(unittest.TestCase):
         gate = threading.Event()
         self.addCleanup(gate.set)
         cv = _CV(self.done, export_gate=gate)
-        preview = self.start(cv, frame_export=self.directory / "zed_rear.rbf", camera_id="zed_rear", export_fps=15)
+        preview = self.start(cv, frame_export=self.directory / "zed_rear.rbf", camera_id="zed_rear",
+                             export_encoding="jpeg")
         self.wait_for(lambda: len(cv.exports) == 1)
         sequence = preview.status()["sequence"]
         self.wait_for(lambda: preview.status()["export_skipped"] >= 3 and preview.status()["sequence"] > sequence + 3)
@@ -164,7 +178,8 @@ class CameraPreviewExportTest(unittest.TestCase):
         ):
             with self.subTest(failure=name):
                 with self.assertLogs("camera_preview", "WARNING") as logs:
-                    preview = CameraPreview(cv, self.device, self.done, frame_export=path, export_fps=10)
+                    preview = CameraPreview(cv, self.device, self.done, frame_export=path, export_fps=10,
+                                            export_encoding="jpeg")
                     try:
                         self.wait_for(lambda: preview.status()["export_failures"] >= 3)
                         status = preview.status()
@@ -188,6 +203,35 @@ class CameraPreviewExportTest(unittest.TestCase):
         self.assertEqual(cv.exports, [])
         self.assertEqual(sorted(path.name for path in self.directory.iterdir()), ["video0"])
 
+    def test_default_export_writes_every_captured_frame_raw(self):
+        cv = _CV(self.done)
+        path = self.directory / "zed_front.rbf"
+        preview = self.start(cv, frame_export=path, camera_id="zed_front")
+        self.wait_for(lambda: preview.status()["exported_frames"] >= 20)
+        status = preview.status()
+        self.assertEqual(preview.jpeg(), PREVIEW_JPEG)
+        # Stop capture first so reading the file never races the next replace.
+        self.done.set()
+        preview._thread.join(timeout=2)
+        header, payload = read_frame(path)
+        self.assertEqual((encoding(header), header["width"], header["height"]), ("bgr24", 2560, 720))
+        self.assertEqual(len(payload), 2560 * 720 * 3)
+        self.assertEqual(len(set(bytes(payload[:: 4096]))), 1)
+        self.assertEqual(cv.exports, [], "raw export never encodes")
+        # No rate cap: about as many frames are exported as are captured (60 fps here) once the stream is up.
+        self.assertGreaterEqual(status["exported_frames"] + status["export_skipped"], 20)
+        self.assertEqual(status["export_failures"], 0)
+
+    def test_sequence_counts_the_frames_written(self):
+        cv = _CV(self.done)
+        path = self.directory / "zed_front.rbf"
+        preview = self.start(cv, frame_export=path)
+        self.wait_for(lambda: preview.status()["exported_frames"] >= 2)
+        self.done.set()
+        preview._thread.join(timeout=2)
+        first = read_frame(path)[0]["sequence"]
+        self.assertEqual(first, preview.status()["exported_frames"])
+
     def test_camera_id_defaults_to_the_file_name(self):
         cv = _CV(self.done)
         preview = self.start(cv, frame_export=self.directory / "zed_front.rbf")
@@ -196,13 +240,20 @@ class CameraPreviewExportTest(unittest.TestCase):
 
 
 class ExportRateTest(unittest.TestCase):
-    def test_export_rate_is_limited_to_1_to_15_fps(self):
+    def test_export_rate_is_every_frame_or_a_1_to_120_fps_cap(self):
+        self.assertEqual(export_rate("0"), 0.0)
         self.assertEqual(export_rate("10"), 10.0)
         self.assertEqual(export_rate(1), 1.0)
-        self.assertEqual(export_rate(15), 15.0)
-        for value in ("0.5", "16", "nan", "0", "-1"):
+        self.assertEqual(export_rate(120), 120.0)
+        for value in ("0.5", "121", "nan", "inf", "-1"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 export_rate(value)
+
+    def test_export_encoding(self):
+        self.assertEqual(export_encoding("raw"), "raw")
+        self.assertEqual(export_encoding("jpeg"), "jpeg")
+        with self.assertRaises(ValueError):
+            export_encoding("png")
 
 
 if __name__ == "__main__":
