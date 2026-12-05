@@ -1,6 +1,6 @@
 # Roboat 2027 software plan
 
-Use this plan when adding or reviewing Roboat code. Complete each milestone through the regular entry points, exercise failure cases without hardware, and record the hardware, dataset, and rule checks separately.
+Use this plan when adding or reviewing Roboat code. The phase order for the 2027 season (buoy detection next, then local navigation, the mission runner, task behaviors and the IR profile) is in the [AIMM 2027 game plan](aimm-2027-competition-plan.md#5-software-roadmap). Complete each milestone through the regular entry points, exercise failure cases without hardware, and record the hardware, dataset, and rule checks separately.
 
 The [offline simulation guide](offline-simulation.md) documents the Gate and Slalom simulator, dock receiver, ROS replay, and disconnected Launch fixture. The [competition requirements and inventory](competition-requirements.md) describe where evidence comes from and what still needs bench or organizer review.
 

@@ -118,11 +118,11 @@ These entries record earlier checkpoints on `main`, including release `da3ad3f` 
 2. On the water: calibrate the magnetometer (Settings → Magnetometer) and drive straight above 0.8 m/s with a GPS fix to align it. Then test Go to point with a spotter on the kill switch.
 3. Check which physical ZED is "front", meaning port 2.1 (`ROBOAT_ZED1`). Swap the ports in `/etc/roboat/hardware.env` if the previews are reversed.
 4. Buoy detection on the map, waiting for indy's go-ahead. Then G5 (ZED SDK depth, needs USB 3 cables) and G6.
-5. Follow the [AIMM competition plan](docs/aimm-2027-competition-plan.md) for procurement, scoring, and the proposed dual-OAK layout. Recover the AIMM LiDAR, FLIR interfaces, and ZED cords, then verify USB 3, PoE, and a GPS-free Gate → Slalom → Return. The port OAK is planned, and the RTK purchase is deferred pending water trials. [Hardware and wiring notes](docs/future-sensors.md)
+5. Follow the [AIMM 2027 game plan](docs/aimm-2027-competition-plan.md): Phase 2 is buoy detection (record and label ZED buoy video, detector, replay tool, `boat_map` output). Request the AIMM LiDAR, Boson VPC kits, ZED cords and a second OAK, then verify USB 3, PoE and a GPS-free Gate → Slalom → Return. [Hardware and wiring notes](docs/future-sensors.md)
 
 ## Decisions
 
-- **2027 competition planning.** The candidate race suite uses two OAKs, two ZEDs with up to two more if field tests show a coverage gap, LiDAR, FLIR, and radar, with the practice M9N ashore. AIMM's December 2 reply confirmed the published scoring forms, judging rubrics, and safety checklist. The $5,000 whole-boat budget, field checks, and open scoring interpretations are tracked in the [AIMM plan](docs/aimm-2027-competition-plan.md).
+- **2027 competition plan (2026-12-05, indy).** One autonomy stack, GPS-free by default. Race suite: 2 ZED, 2 OAK, LiDAR, 2 forward FLIRs and a BNO085. No GPS aboard on scored runs (the M9N is practice only), no radar, no third or fourth ZED, and the RTK purchase is cancelled. Go to point stays as a practice tool with no new features. AIMM's December 2 reply confirmed the published scoring forms, judging rubrics and safety checklist; whether the bonuses stack is still open. Points, software phases, electrical plan, $5,000 whole-boat budget and timeline: [AIMM 2027 game plan](docs/aimm-2027-competition-plan.md).
 
 - **Mount file in JSON, not YAML.** The standard library reads it, and atomic, versioned saves need no new dependency. Saved versions go to `/var/lib/roboat-gcs/` on the Jetson.
 - **Host aliases.** The server accepts only listener IPs and the configured aliases (`--host-alias` or `ROBOAT_HOST_ALIASES`). DNS-rebinding protection is unchanged for any other name.

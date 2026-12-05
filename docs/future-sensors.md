@@ -6,21 +6,22 @@ None of these are wired today. The part numbers are suggestions. Check each one 
 
 ## 1. Official sensor configuration (2026-12-04)
 
-This is the boat's sensor suite for now. Everything runs on the Jetson AGX Orin. We add no more computers or cameras beyond the requested OAK until testing shows a need.
+This is the boat's sensor suite for now. Everything runs on the Jetson AGX Orin. The 2027 race suite decided on 2026-12-05 is 2 ZED, 2 OAK, LiDAR, 2 forward FLIRs and a BNO085, with no GPS aboard on scored runs, no radar and no extra ZEDs. The reasons are in the [AIMM 2027 game plan](aimm-2027-competition-plan.md#3-race-sensor-suite).
 
 | Hardware | Placement | Status |
 |---|---|---|
 | ZED 2i #1 | Forward-facing | Installed |
 | ZED 2i #2 | Rear-facing | Installed |
 | OAK-D Pro W PoE | Right-facing | Installed |
-| u-blox NEO-M9N GNSS | Front | Installed |
+| u-blox NEO-M9N GNSS | Front | Installed. Practice only; off the boat for scored runs |
 | Arduino Uno R3 | Drives both Minn Kota MD30Cs, both U92 ESCs and the servo | Installed |
 | Second OAK-D Pro W PoE | Left-facing | **Request** |
 | 360° LiDAR | Elevated centerline | **Request** |
-| RTK GNSS + correction source | Clear-sky location | **Request** |
+| RTK GNSS + correction source | — | **Cancelled** (GPS-free race plan) |
 | Gigabit 802.3at PoE+ switch | Electronics compartment | **Request** |
-| FLIR thermal cameras ×2 | TBD | Deferred |
-| Radar | — | Deferred |
+| FLIR thermal cameras ×2 | Forward, flanking the front ZED, 30° out | On hand. **Request** the Boson VPC interface kits |
+| BNO085 IMU | Centerline, forward of the battery | **Buy** (about $30), backup heading |
+| Radar | — | Shore test only. Not on the race boat |
 
 Measured positions in the boat frame (X forward, Y left, Z up, from the rough top-deck center; inches):
 
@@ -38,7 +39,7 @@ What we can't measure yet: battery voltage, current and energy, the current each
 - **Gigabit 802.3at (PoE+) switch with enough PoE budget for both OAKs.** Each OAK-D Pro W PoE needs a full PoE port, and its IR projector and depth raise the draw. Choose a switch with at least two 802.3at ports and a total PoE budget of 60 W or more, so both OAKs have headroom, plus spare gigabit ports for the LiDAR and the Jetson. A 12 V DC-input model runs straight from the boat battery. Today the OAK runs from USB power on the Jackery, and it crashes and drops off the network under load. This switch fixes that.
 - **Second OAK-D Pro W PoE**, left-facing, to mirror the right one.
 - **360° LiDAR** on an elevated centerline mast, Ethernet to the switch. Check its supply voltage and whether it's PoE-powered or needs its own DC feed.
-- **RTK GNSS with a correction source.** The NEO-M9N can't do RTK. Two options:
+- **RTK GNSS with a correction source.** *Cancelled on 2026-12-05: scored runs are GPS-free, so the money goes back to the boat. Kept here for reference.* The NEO-M9N can't do RTK. Two options:
   - A u-blox ZED-F9P rover on the boat, plus your own ZED-F9P base station on a tripod and a telemetry radio to send corrections. This works anywhere, including the competition site.
   - The rover alone, with corrections from an NTRIP caster over the Jetson's internet link. This only works where a caster and internet are available.
 
@@ -96,7 +97,7 @@ These two items aren't sensors, but they protect the boat while the sensors go i
 - **Leak:** 1–2 leak probes in the electronics box and the lowest point of the hull, for example the Blue Robotics SOS Leak Sensor. Each gives a digital "wet" output.
 - **E-stop status:** wire a spare contact on the kill switch or main relay, through an optocoupler, to a digital input. Ground Control and the logs will then show when the E-stop is pressed. This is status only. It never replaces the hardware cutoff.
 
-### Priority 5: true heading and precise position
+### Priority 5: true heading and precise position (cancelled, see the RTK note above)
 
 - **Part:** a dual-antenna RTK GNSS, for example 2 × u-blox ZED-F9P boards (moving base and rover) with two multiband antennas. Ready-made kits such as ArduSimple simpleRTK2B heading kits combine them.
 - **Mounting:** put the antennas as far apart as practical along the hull (1 m or more; the hull is 96 in long), with a clear view of the sky.

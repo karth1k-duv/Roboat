@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="890" viewBox="0 0 1000 890" role="img" aria-labelledby="title description">
-  <title id="title">Roboat dual-OAK sensor layout</title>
-  <desc id="description">Top view of the reported 96 by 40 inch Roboat hull, bow up. ZED cameras face forward and aft on the centerline. The current starboard OAK and proposed port OAK face outward. Proposed additions include a raised centerline LiDAR, a forward FLIR beside the bow ZED, and an optional FLIR on the aft port quarter.</desc>
+  <title id="title">Roboat race sensor layout</title>
+  <desc id="description">Top view of the reported 96 by 40 inch Roboat hull, bow up. ZED cameras face forward and aft on the centerline. The current starboard OAK and proposed port OAK face outward. Proposed additions include a raised centerline LiDAR and two forward FLIRs flanking the bow ZED, each turned about 30 degrees outward. No GPS receiver is carried on scored runs.</desc>
   <defs>
     <marker id="current-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
       <path d="M0 0 L8 4 L0 8 Z" fill="#292922"/>
@@ -16,8 +16,8 @@
 
   <rect width="1000" height="890" fill="#F9F8F4"/>
   <g font-family="Inter, system-ui, Arial, sans-serif" fill="#262622">
-    <text x="64" y="69" font-size="40" font-weight="750">Roboat dual-OAK sensor layout</text>
-    <text x="65" y="104" font-size="19" fill="#57564E">Top view · Reported 96 × 40 in hull</text>
+    <text x="64" y="69" font-size="40" font-weight="750">Roboat race sensor layout</text>
+    <text x="65" y="104" font-size="19" fill="#57564E">Top view · Reported 96 × 40 in hull · No GPS on scored runs</text>
     <path d="M65 128 H935" stroke="#D9D4C4" stroke-width="2"/>
     <text x="500" y="193" text-anchor="middle" font-size="16" font-weight="700" letter-spacing="2" fill="#57564E">BOW</text>
 
@@ -80,31 +80,31 @@
     <!-- Proposed centerline LiDAR -->
     <circle cx="500" cy="445" r="30" fill="#F4E5BE" stroke="#745822" stroke-width="1.9" stroke-dasharray="5 4"/>
     <circle cx="500" cy="445" r="11.5" fill="#E0CA94" stroke="#745822" stroke-width="2.2" stroke-dasharray="4 3"/>
-    <path d="M530 445 L642 407 H696" fill="none" stroke="#8A7038" stroke-width="1.6"/>
-    <text x="712" y="400" fill="#745822" font-size="23" font-weight="700">360° LiDAR</text>
-    <text x="712" y="428" font-size="17" fill="#57564E">Raised centerline mount</text>
+    <path d="M530 445 L642 418 H696" fill="none" stroke="#8A7038" stroke-width="1.6"/>
+    <text x="712" y="414" fill="#745822" font-size="23" font-weight="700">360° LiDAR</text>
+    <text x="712" y="442" font-size="17" fill="#57564E">Raised centerline mount</text>
 
-    <!-- Proposed thermal camera positions -->
+    <!-- Proposed thermal cameras, flanking the front ZED and turned about 30 degrees outward -->
     <g fill="none" stroke="#745822" stroke-width="2.7" stroke-dasharray="6 4" marker-end="url(#proposed-arrow)">
-      <path d="M448 314 V233"/>
-      <path d="M411 603 L358 647"/>
+      <path d="M452 340 L414 274"/>
+      <path d="M548 340 L586 274"/>
     </g>
     <g fill="#F7E5B9" stroke="#745822" stroke-width="2.3" stroke-dasharray="4 3">
-      <rect x="439" y="316" width="18" height="16" rx="4"/>
-      <rect x="410" y="586" width="18" height="16" rx="4"/>
+      <rect x="443" y="340" width="18" height="16" rx="4"/>
+      <rect x="539" y="340" width="18" height="16" rx="4"/>
     </g>
     <g fill="#745822">
-      <circle cx="448" cy="324" r="3"/>
-      <circle cx="419" cy="594" r="3"/>
+      <circle cx="452" cy="348" r="3"/>
+      <circle cx="548" cy="348" r="3"/>
     </g>
     <g fill="none" stroke="#8A7038" stroke-width="1.6">
-      <path d="M439 324 L353 304 H304"/>
-      <path d="M410 594 L352 589 H304"/>
+      <path d="M443 348 L353 304 H304"/>
+      <path d="M557 348 L647 352 H696"/>
     </g>
     <text x="288" y="298" text-anchor="end" fill="#745822" font-size="23" font-weight="700">FLIR 1</text>
-    <text x="288" y="326" text-anchor="end" font-size="17" fill="#57564E">Forward thermal view</text>
-    <text x="288" y="583" text-anchor="end" fill="#745822" font-size="23" font-weight="700">FLIR 2</text>
-    <text x="288" y="611" text-anchor="end" font-size="17" fill="#57564E">Optional aft-port trial</text>
+    <text x="288" y="326" text-anchor="end" font-size="17" fill="#57564E">Forward thermal, 30° to port</text>
+    <text x="712" y="358" fill="#745822" font-size="23" font-weight="700">FLIR 2</text>
+    <text x="712" y="384" font-size="17" fill="#57564E">Forward thermal, 30° to starboard</text>
 
     <text x="500" y="802" text-anchor="middle" font-size="16" font-weight="700" letter-spacing="2" fill="#57564E">STERN</text>
     <path d="M65 822 H935" stroke="#D9D4C4" stroke-width="2"/>
