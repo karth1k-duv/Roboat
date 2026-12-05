@@ -46,6 +46,44 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - `zed_right`: (0.8509, −0.1778, 0.0762) m.
   - The repo default still holds v1 until the owner confirms the 100° roll.
 
+## Night of 2026-12-04 → 05 (deployed as release `7af072a`)
+
+- **Live on the Jetson:** release `7af072a`, deployed 2026-12-05 about 08:55 UTC with the rollback installer; the previous release is `7794c73`. After the deploy: the page, `/api/gcs/compass`, `/api/gcs/sensor-settings` and `/api/gcs/autopilot/state` returned 200, the Inter font is served, arm without a password returned 401, Pilot was in Simulation and disarmed, and all six roboat services were active. No sensors were attached at the dorm.
+- **Magnetometer:** Settings → Magnetometer runs a 60 s spin calibration (hard and soft iron, a fixed reference axis, turn direction from the gyro, bound to one ZED). The GPS alignment learns only while driving forward. Go to point uses the magnetometer for heading while stopped once it's aligned. It hasn't been calibrated on the boat yet.
+- **Reviews and fixes:**
+  - Claude and Codex reviewed `dfa8398..6d9d2d2`. The fixes are in `cb6fee7` and `c07c5fe`:
+    - stale or wrong-camera magnetometer heading
+    - calibration while armed
+    - reverse-travel alignment
+    - the 40% blind-acquisition cap
+    - sealed run delete
+    - command generation, so no stale serial frame goes out after STOP
+    - GST receiver accuracy, with HDOP as a marked fallback
+    - Host and Origin checks on the legacy routes
+    - installer rollback when a restart fails
+    - the ZED profile ceiling
+    - the settings save order
+  - A third Codex review found more. These are **not fixed yet**:
+    - STOP can be refused when a browser sends neither Origin nor Sec-Fetch-Site (normal same-origin fetches do send Origin);
+    - reverse motion can still be read as heading, and Go to point can take an astern GPS course;
+    - legacy magnetometer files and arming while a calibration is collecting;
+    - the shared command generation couples the servo and propulsion;
+    - GST accuracy is matched to the fix by age, not by epoch;
+    - the installer rollback can leave new units installed;
+    - a failed settings commit leaves live settings changed;
+    - a malformed manifest on delete;
+    - calibration doesn't expire if its ZED disappears.
+  - The partial fixes are parked uncommitted in the worktree `.claude/worktrees/fix-review-4` (branch `claude/fix-review-4`). indy stopped that run, so it's unverified.
+- **UI (frozen by indy, 2026-12-05):**
+  - Pilot has one flush sidebar column that fits without scrolling.
+  - Settings is a section menu.
+  - Inter is used for all text.
+  - On desktop the base text size scales with the window: 16 px at 1440×900 and larger, smaller in smaller windows.
+  - Automation fits the screen without scrolling (`7af072a`).
+  - Don't change the look unless indy asks.
+- **Run delete:** Logs has a Delete button (Pilot password). Runs move to `.trash` inside the archive.
+- **Parked:** ZED SDK depth draft on the local branch `zed-sdk-wip`. It's untested and breaks the Uno-monitor tests as written.
+
 ## In progress
 
 Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the later OAK unit flags were applied directly from `main`.
@@ -84,10 +122,11 @@ Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the
 
 ## Next
 
-1. Buoy detection shown on the map. This waits for the owner's go-ahead because of the agent budget.
-2. On the boat: try Settings → Cameras and sampling, and Go to point in Simulation.
-3. On every phone and laptop, trust the **new** CA from `/etc/roboat/tls/roboat-pilot-ca.crt`.
-4. G5 (ZED SDK depth, which needs USB 3) and G6 (extrinsic checks against measured buoys).
+1. Finish and review the third-round fixes in `claude/fix-review-4`, the STOP-header case first, then deploy them with indy's OK.
+2. On the water: calibrate the magnetometer (Settings → Magnetometer) and drive straight above 0.8 m/s with a GPS fix to align it. Then test Go to point with a spotter on the kill switch.
+3. Check which physical ZED is "front", meaning port 2.1 (`ROBOAT_ZED1`). Swap the ports in `/etc/roboat/hardware.env` if the previews are reversed.
+4. Buoy detection on the map, waiting for indy's go-ahead. Then G5 (ZED SDK depth, needs USB 3 cables) and G6.
+5. Hardware purchases are listed in [docs/future-sensors.md](docs/future-sensors.md): PoE+ switch, USB 3 cables, servo UBEC, MD30C pull-downs, RTK.
 
 ## Decisions
 
