@@ -45,7 +45,7 @@ verify() {
         sleep 1
         [[ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --cacert "$ca" "$pilot/") == 200 ]] || continue
         [[ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --cacert "$ca" "$pilot/api/gcs/health") == 200 ]] || continue
-        [[ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --cacert "$ca" -H 'Content-Type: application/json' -d '{}' "$pilot/api/arm") == 401 ]] || return 1
+        [[ $(curl -s -o /dev/null -w '%{http_code}' --max-time 3 --cacert "$ca" -H "Origin: $pilot" -H 'Content-Type: application/json' -d '{}' "$pilot/api/arm") == 401 ]] || return 1
         status=$(curl -fsS --max-time 3 --cacert "$ca" "$pilot/api/status") || continue
         python3 -c 'import json, sys
 d = json.loads(sys.argv[1])
@@ -61,30 +61,57 @@ sys.exit(0 if d.get("simulated") is True and not d.get("armed") and d.get("left"
 
 switch_to() {
     # Point current at a release directory and record its commit for the units.
-    local target=$1 sensor_unit
+    local target=$1 sensor_unit service failed=0
     # Older releases need their own service arguments when rolling back.
     for sensor_unit in roboat-propulsion-lab.service.d/99-gcs-current.conf \
                        roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service; do
         if [[ -f "$target/deploy/systemd/$sensor_unit" ]]; then
-            install_file "$target/deploy/systemd/$sensor_unit" "$units/$sensor_unit"
+            install_file "$target/deploy/systemd/$sensor_unit" "$units/$sensor_unit" || return 1
         fi
     done
     if [[ ! -f "$target/roboat/core/sensor_settings.py" && -f "$target/roboat/sensors/oak_preview.py" ]]; then
         # The earlier OAK unit launched a standalone copy beside the DepthAI venv.
-        install_file "$target/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py"
+        install_file "$target/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py" || return 1
     fi
-    ln -sfn "$target" "$base/current"
-    printf 'ROBOAT_RELEASE=%s\n' "$(basename "$target")" | sudo tee /etc/roboat/release.env >/dev/null
-    sudo systemctl daemon-reload
-    sudo systemctl restart roboat-propulsion-lab roboat-live
-    sudo systemctl restart roboat-oak-preview
+    ln -sfn "$target" "$base/current" || return 1
+    printf 'ROBOAT_RELEASE=%s\n' "$(basename "$target")" | sudo tee /etc/roboat/release.env >/dev/null || return 1
+    sudo systemctl daemon-reload || return 1
+    for service in roboat-propulsion-lab roboat-live roboat-oak-preview; do
+        service_action restart "$service" || failed=1
+    done
     if [[ -f "$units/roboat-zed-imu.service" ]]; then
         if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then
-            sudo systemctl restart roboat-zed-imu
+            service_action restart roboat-zed-imu || failed=1
         else
-            sudo systemctl stop roboat-zed-imu
+            service_action stop roboat-zed-imu || failed=1
         fi
     fi
+    return "$failed"
+}
+
+service_action() {
+    if sudo systemctl "$@"; then
+        return 0
+    fi
+    say "systemctl $* failed." >&2
+    return 1
+}
+
+activate_release() {
+    local target=$1 restore=$2
+    if switch_to "$target" && verify; then
+        return 0
+    fi
+
+    say "Activation failed for $(basename "$target")." >&2
+    if [[ -n $restore && -d $restore && $restore != "$target" ]]; then
+        say "Switching back to $(basename "$restore")." >&2
+        if switch_to "$restore" && verify; then
+            fail "Restored $(basename "$restore"). Check the journal for the failed release."
+        fi
+        say "Could not verify the restored release $(basename "$restore")." >&2
+    fi
+    fail "Pilot did not pass its checks. Backups are in $backup."
 }
 
 install_file() {
@@ -92,9 +119,9 @@ install_file() {
     local source=$1 target=$2
     if ! sudo cmp -s "$source" "$target" 2>/dev/null; then
         if sudo test -f "$target" && ! sudo test -f "$backup${target}"; then
-            sudo install -D -m 0644 "$target" "$backup${target}"
+            sudo install -D -m 0644 "$target" "$backup${target}" || return 1
         fi
-        sudo install -D -m 0644 "$source" "$target"
+        sudo install -D -m 0644 "$source" "$target" || return 1
         say "updated $target"
     fi
 }
@@ -123,9 +150,8 @@ if [[ ${1:-} == --rollback ]]; then
     previous=$(readlink -f "$base/previous" 2>/dev/null) || fail "No previous release is recorded."
     current=$(readlink -f "$base/current")
     [[ -d $previous ]] || fail "Previous release $previous is missing."
+    activate_release "$previous" "$current"
     ln -sfn "$current" "$base/previous"
-    switch_to "$previous"
-    verify || fail "Rolled back to $(basename "$previous"), but the checks failed. Inspect journalctl -u roboat-live."
     say "Rolled back to $(basename "$previous")."
     exit 0
 fi
@@ -165,15 +191,5 @@ sudo systemctl daemon-reload
 sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks >/dev/null 2>&1
 
 [[ -n $current && -d $current && $current != "$release" ]] && ln -sfn "$current" "$base/previous"
-switch_to "$release"
-if verify; then
-    say "Release ${commit:0:7} is live at $pilot/ in Simulation, disarmed. Previous: $(basename "${current:-none}")."
-    exit 0
-fi
-
-say "Checks failed for ${commit:0:7}; switching back." >&2
-if [[ -n $current && -d $current && $current != "$release" ]]; then
-    switch_to "$current"
-    verify && fail "Restored $(basename "$current"). Inspect journalctl -u roboat-live for the failed release."
-fi
-fail "Pilot did not pass its checks. Backups are in $backup."
+activate_release "$release" "$current"
+say "Release ${commit:0:7} is live at $pilot/ in Simulation, disarmed. Previous: $(basename "${current:-none}")."

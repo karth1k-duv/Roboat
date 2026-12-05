@@ -240,10 +240,9 @@ class CameraPreview(_PreviewSource):
     def configure(self, settings):
         default_profile, default_cap, default_preview = self._defaults
         profile = value_or(settings["profile"], default_profile)
-        cap = default_cap if settings["profile"] == "max" else None
         preview = value_or(settings["preview_fps"], default_preview)
         with self._lock:
-            config = (profile, cap, preview)
+            config = (profile, default_cap, preview)
             if config != self._config:
                 self._config = config
                 self.preview_fps = preview
@@ -296,7 +295,7 @@ class CameraPreview(_PreviewSource):
                     self._failure("open_failures", "No ZED mode matches the profile, rate limit, and USB speed")
                 fallback = None
                 if modes and profile in ZED_EXACT_PROFILES and modes[0].key() != profile:
-                    fallback = f"{profile} is unavailable at this USB speed"
+                    fallback = f"{profile} is unavailable at this USB speed or capture rate limit"
                 for mode in modes:
                     if self._done.is_set() or reopen.is_set():
                         break
@@ -376,7 +375,8 @@ class CameraPreview(_PreviewSource):
             elapsed = monotonic - window_start
             if elapsed >= _CAPTURE_CHECK_SECONDS:
                 measured = window_frames / elapsed
-                if measured < minimum_fps:
+                # A frame on the window boundary can shift the measured count by one.
+                if measured < minimum_fps or (cap is not None and window_frames > cap * elapsed + 1):
                     self._failure("read_failures", f"{mode.label()} delivered {measured:.1f} fps")
                     return
                 window_start, window_frames = monotonic, 0

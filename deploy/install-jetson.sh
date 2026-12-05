@@ -162,7 +162,8 @@ for attempt in range(20):
             page = response.read()
         if status.get("simulated") is True and status.get("online") is True and b'id="link-mode"' in page:
             request = Request(secure_address + "/api/mode", data=b'{"mode":"simulation"}',
-                              headers={"Content-Type": "application/json", "X-Pilot-Password": password})
+                              headers={"Content-Type": "application/json", "X-Pilot-Password": password,
+                                       "Origin": secure_address})
             with urlopen(request, timeout=1, context=tls) as response:
                 if json.load(response).get("simulated") is True:
                     break

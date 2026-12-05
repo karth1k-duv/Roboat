@@ -3,6 +3,7 @@
 import argparse
 from collections import deque
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import IPv4Address, IPv4Network
 import json
@@ -142,6 +143,7 @@ class Control:
         self.wake_link = threading.Event()
         self.poll_link = threading.Event()
         self.lease = None
+        self.command_generation = 0
         self.last_drive = 0.0
         self.link_paused = False
         self.sequence = 0
@@ -185,11 +187,11 @@ class Control:
         }
 
     def _disarm(self, reason="Stopped by the pilot."):
+        self.command_generation += 1
         self._end_goto(reason)
         self.lease = None
         self.link_paused = False
-        self.target = (0, 0)
-        self.u92_target = (0, 0)
+        self._set_targets((0, 0), (0, 0))
         self.actuator.reset()
         if self.gate is not None:
             self.gate.navigator.abort(reason)
@@ -209,8 +211,7 @@ class Control:
                 self._disarm("Pilot link lost for 60 s. Disarmed.")
             else:
                 self._end_goto("Pilot link timed out.")
-                self.target = (0, 0)
-                self.u92_target = (0, 0)
+                self._set_targets((0, 0), (0, 0))
                 self.link_paused = True
         if self._goto_active:
             run = self.autopilot
@@ -228,7 +229,10 @@ class Control:
                 reason = "Go-to-point guidance timed out."
             if reason:
                 self._end_goto(reason)
+        servo_lease = self.actuator.lease
         self.actuator.expire(now)
+        if servo_lease != self.actuator.lease:
+            self.command_generation += 1
 
     def _status(self):
         online = self.last_ack is not None
@@ -303,6 +307,7 @@ class Control:
             if self.mode_request is not None:
                 self.simulated = self.mode_request
                 self.mode_request = None
+                self.command_generation += 1
             self.wake_link.clear()
             return self.simulated
 
@@ -316,6 +321,7 @@ class Control:
             if self.lease is not None or self.firmware_armed:
                 raise Rejected(409, "Controls are busy. Wait for neutral or press Stop.")
             self.lease = secrets.token_urlsafe(18)
+            self.command_generation += 1
             self.last_drive = time.monotonic()
             self.link_paused = False
             self.sequence = 0
@@ -368,8 +374,7 @@ class Control:
             if self.link_paused and (forward or turn):
                 # After a lapse, thrust resumes only after one neutral packet, so a stale
                 # or still-held command cannot restart the motors on its own.
-                self.target = (0, 0)
-                self.u92_target = (0, 0)
+                self._set_targets((0, 0), (0, 0))
                 return self._status()
             self.link_paused = False
             if self.gate is not None:
@@ -381,6 +386,11 @@ class Control:
                 self._apply_drive(forward, turn, power)
             return self._status()
 
+    def _set_targets(self, target, u92_target):
+        if (target, u92_target) != (self.target, self.u92_target):
+            self.target, self.u92_target = target, u92_target
+            self.command_generation += 1
+
     def _apply_drive(self, forward, turn, power):
         self.last_forward = forward
         total_pwm, budget_amps, trim, u92_trim, motors = self.drive_limits
@@ -388,11 +398,12 @@ class Control:
         limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
         if motors == "split":
             # U92s drive forward and back only; the Minn Kotas only turn (opposite thrust).
-            self.target = mix(0, turn, *limits, trim)
-            self.u92_target = mix(forward, 0, *limits, u92_trim)
-            return
-        self.target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
-        self.u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
+            target = mix(0, turn, *limits, trim)
+            u92_target = mix(forward, 0, *limits, u92_trim)
+        else:
+            target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
+            u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
+        self._set_targets(target, u92_target)
 
     @property
     def _goto_active(self):
@@ -402,7 +413,8 @@ class Control:
         if self._goto_active:
             self.autopilot.ended = time.monotonic()
             self.autopilot.status, self.autopilot.reason = status, reason
-            self.target = self.u92_target = (0, 0)
+            self.command_generation += 1
+            self._set_targets((0, 0), (0, 0))
             self.poll_link.set()
 
     def goto_start(self, body, lease):
@@ -472,11 +484,15 @@ class Control:
         position = fix.position if fix is not None and fix.valid and fix.position.valid else None
         target = run.guidance.target if run else None
         distance, bearing = distance_bearing(position, target) if position and target else (None, None)
+        accuracy_source = None
+        if position is not None and finite(fix.accuracy_m) and fix.accuracy_m >= 0:
+            accuracy_source = "estimated" if fix.accuracy_estimated else "simulated" if self.simulated else "measured"
         return {
             "mode": "simulation" if self.simulated else "realtime",
             "armed": self.lease is not None, "active": self._goto_active,
             "status": run.status if run else "idle", "reason": run.reason if run else problem,
-            "gps_problem": problem, "position": asdict(position) if position else None,
+            "gps_problem": problem, "gps_accuracy_source": accuracy_source,
+            "position": asdict(position) if position else None,
             "target": asdict(target) if target else None, "distance_m": distance, "bearing_deg": bearing,
             "heading_deg": run.heading if self._goto_active else self.sim_heading,
             "heading_source": run.heading_source if self._goto_active else "simulation" if self.sim_heading is not None else None,
@@ -660,11 +676,14 @@ class Control:
             try:
                 if action == "arm":
                     self.actuator.arm(lease, now, timeout)
+                    self.command_generation += 1
                     return {**self.actuator.status(), **timing, "lease": self.actuator.lease}
                 position = body.get("position") if action == "position" else None
                 if action == "position" and position not in ("A", "B"):
                     raise Rejected(400, "Choose servo position A or B.")
                 self.actuator.update(lease, now, timeout, position)
+                if position is not None:
+                    self.command_generation += 1
                 return {**self.actuator.status(), **timing}
             except ActuatorRejected as error:
                 raise Rejected(409, str(error)) from error
@@ -674,12 +693,25 @@ class Control:
             self._check_deadlines()
             if not link.supports_actuator:
                 if self.actuator.position is not None:
+                    if self.actuator.lease is not None:
+                        self.command_generation += 1
                     self.actuator.reset()
                     self.actuator.position = None
                 return
-            command = self.actuator.command()
             lease = self.actuator.lease
-        position = link.exchange_actuator(command)
+            generation = self.command_generation
+            command = self.actuator.command()
+        with self.lock:
+            self._check_deadlines()
+            if (self.mode_request is not None or generation != self.command_generation
+                    or lease != self.actuator.lease):
+                # An X frame disarms the firmware, so revoke any pending servo move too.
+                if self.actuator.lease is not None:
+                    self.actuator.reset()
+                    self.command_generation += 1
+                command, lease = "X", None
+            read_reply = link.send_actuator(command)
+        position = read_reply()
         with self.lock:
             self._check_deadlines()
             if self.mode_request is None and self.actuator.lease == lease:
@@ -694,9 +726,10 @@ class Control:
                     self._disarm()
                 else:
                     self.budget_amps = self.max_budget_amps
-                    self.target = mix(
+                    target = mix(
                         forward, turn, self.max_power, self.max_total_pwm, self.budget_amps,
                     )
+                    self._set_targets(target, self.u92_target)
             elif self.gate is None and self.free_drive is not None and self.simulated:
                 combined = tuple(max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
                 self.free_drive.coast(time.monotonic(), combined)
@@ -737,6 +770,7 @@ class Control:
                 firmware_armed=enabled, applied=applied, u92_applied=u92_applied,
                 supports_actuator=link.supports_actuator, supports_u92=link.supports_u92,
             )
+            # Monitor warnings latch across healthy replies and reconnects until a mode change.
             if warning is not None:
                 self.uno["warning"] = warning
 
@@ -753,6 +787,8 @@ class Control:
 
 
 class ArduinoLink:
+    """Send a frame immediately and return its reply reader for the unlocked wait."""
+
     def __init__(self, serial_module, port, *, timeout=SERIAL_TIMEOUT):
         self.port = serial_module.Serial(
             port, 115200, timeout=timeout, write_timeout=timeout
@@ -762,17 +798,20 @@ class ArduinoLink:
         self.supports_u92 = False
 
     def exchange(self, mode, outputs=(0, 0)):
-        return self._exchange_drive(mode, outputs)
+        return self.send_drive(mode, outputs)()
 
     def monitor_stop(self):
         # Report even an unsafe but well-formed reply to STOP.
-        return self._exchange_drive(STOP, (0, 0), monitor=True)
+        return self.send_drive(STOP, (0, 0), monitor=True)()
 
-    def _exchange_drive(self, mode, outputs, *, monitor=False):
+    def send_drive(self, mode, outputs, *, monitor=False):
         self.message_id = self.message_id % 999999 + 1
         frame = f"B1 {self.message_id} {mode} {outputs[0]} {outputs[1]}\n".encode("ascii")
         if self.port.write(frame) != len(frame):
             raise OSError("Incomplete Arduino write.")
+        return partial(self._read_drive, mode, monitor=monitor)
+
+    def _read_drive(self, mode, *, monitor):
         match = REPLY.fullmatch(self.port.read_until(b"\n", size=48))
         if match is None:
             raise OSError("No valid Arduino reply.")
@@ -792,10 +831,16 @@ class ArduinoLink:
         return bool(enabled), (left, right)
 
     def exchange_u92(self, outputs):
+        return self.send_u92(outputs)()
+
+    def send_u92(self, outputs):
         self.message_id = self.message_id % 999999 + 1
         frame = f"U1 {self.message_id} {outputs[0]} {outputs[1]}\n".encode("ascii")
         if self.port.write(frame) != len(frame):
             raise OSError("Incomplete U92 write.")
+        return self._read_u92
+
+    def _read_u92(self):
         match = U92_REPLY.fullmatch(self.port.read_until(b"\n", size=32))
         if match is None:
             raise OSError("No valid U92 reply.")
@@ -805,10 +850,16 @@ class ArduinoLink:
         return left, right
 
     def exchange_actuator(self, command):
+        return self.send_actuator(command)()
+
+    def send_actuator(self, command):
         self.message_id = self.message_id % 999999 + 1
         frame = f"S1 {self.message_id} {command}\n".encode("ascii")
         if self.port.write(frame) != len(frame):
             raise OSError("Incomplete actuator write.")
+        return partial(self._read_actuator, command)
+
+    def _read_actuator(self, command):
         match = ACTUATOR_REPLY.fullmatch(self.port.read_until(b"\n", size=32))
         if match is None:
             raise OSError("No valid actuator reply.")
@@ -840,11 +891,20 @@ class SimulatedLink:
             self.enabled = mode == ARM
         return self.enabled, outputs if self.enabled else (0, 0)
 
+    def send_drive(self, mode, outputs):
+        return partial(self.exchange, mode, outputs)
+
     def close(self):
         pass
 
     def exchange_u92(self, outputs):
         return outputs if self.enabled else (0, 0)
+
+    def send_u92(self, outputs):
+        return partial(self.exchange_u92, outputs)
+
+    def send_actuator(self, command):
+        return partial(self.exchange_actuator, command)
 
     def exchange_actuator(self, command):
         if command == "X":
@@ -992,12 +1052,20 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
                     else:
                         mode, outputs = DRIVE, target
                     u92 = control.u92_target if mode == DRIVE else (0, 0)
-                enabled, applied = link.exchange(mode, outputs)
+                    generation = control.command_generation
+                    read_reply = link.send_drive(mode, outputs)
+                enabled, applied = read_reply()
                 hardware_lease = lease if enabled else None
                 control.serial_feedback(lease if mode != STOP else None, enabled, applied)
                 u92_applied = None
                 if link.supports_u92:
-                    u92_applied = link.exchange_u92(u92 if enabled else (0, 0))
+                    with control.lock:
+                        control._check_deadlines()
+                        if (not enabled or lease is None or lease != control.lease or control.link_paused
+                                or control.mode_request is not None or generation != control.command_generation):
+                            u92 = (0, 0)
+                        read_reply = link.send_u92(u92)
+                    u92_applied = read_reply()
                     control.u92_feedback(True, u92_applied)
                 if not simulated:
                     control.uno_feedback("drive", link, enabled, applied, u92_applied)
@@ -1092,8 +1160,7 @@ class PilotHandler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         stream = path.endswith(".mjpg")
         preview = self.server.camera_previews.get(path[:-5] + ".jpg" if stream else path)
-        # Keep the existing RGB snapshot behavior for legacy Pilot clients.
-        if path in (OAK_DEPTH_JPEG, OAK_DEPTH_JSON) or (stream and path.startswith("/api/camera/")):
+        if path in ("/api/status", "/api/map") or path.startswith("/api/camera/"):
             if self.gcs_host() is None:
                 return
         if self.path == "/api/status":
@@ -1205,6 +1272,8 @@ class PilotHandler(BaseHTTPRequestHandler):
         if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
             self.reply(401, {"error": "Check the pilot password."})
             return
+        if not self.gcs_browser_write(allow_missing_origin=self.path == "/api/stop"):
+            return
         try:
             if self.path == "/api/stop":
                 result = control.stop()
@@ -1303,7 +1372,7 @@ class PilotHandler(BaseHTTPRequestHandler):
         if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
             self.reply(401, {"error": "Check the pilot password."})
             return
-        if not self.gcs_browser_write():
+        if not self.gcs_browser_write(allow_missing_origin=action == "stop"):
             return
         if body_error is not None:
             self.reply(body_error.status, {"error": body_error.message})
@@ -1381,12 +1450,12 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Open Ground Control at the Roboat address."})
         return host
 
-    def gcs_browser_write(self):
+    def gcs_browser_write(self, *, allow_missing_origin=False):
         """Require a same-origin Ground Control page on this listener."""
         host = self.gcs_host()
         if host is None:
             return False
-        if not same_origin_browser(self.headers, host, self.gcs_scheme()):
+        if not same_origin_browser(self.headers, host, self.gcs_scheme(), allow_missing_origin=allow_missing_origin):
             self.reply(403, {"error": "Send this request from the Ground Control page."})
             return False
         return True

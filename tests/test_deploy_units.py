@@ -3,6 +3,9 @@
 import ast
 from pathlib import Path
 import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 
 from server import PAGES
@@ -79,7 +82,7 @@ class DeployUnitsTest(unittest.TestCase):
                 self.assertIn("WorkingDirectory=/home/aimmvip/roboat-gcs/current", active)
         oak = (SYSTEMD / "roboat-oak-preview.service.d" / "50-rotate-180.conf").read_text(encoding="utf-8")
         self.assertIn("-m roboat.sensors.oak_preview", oak)
-        self.assertIn("systemctl restart roboat-oak-preview", INSTALLER)
+        self.assertIn("for service in roboat-propulsion-lab roboat-live roboat-oak-preview", INSTALLER)
 
     def test_zed_imu_publishes_from_current_and_restarts_on_release_switch(self):
         unit = (SYSTEMD / "roboat-zed-imu.service").read_text(encoding="utf-8").splitlines()
@@ -95,14 +98,62 @@ class DeployUnitsTest(unittest.TestCase):
             self.assertIn(setting, unit)
         self.assertRegex(INSTALLER, r"systemctl enable [^\n]*\broboat-zed-imu\b")
         switch = re.search(r"^switch_to\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
-        self.assertLess(switch.index('ln -sfn "$target"'), switch.index("systemctl restart roboat-zed-imu"))
+        self.assertLess(switch.index('ln -sfn "$target"'), switch.index("service_action restart roboat-zed-imu"))
         self.assertIn('if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then', switch)
-        self.assertIn("systemctl stop roboat-zed-imu", switch)
+        self.assertIn("service_action stop roboat-zed-imu", switch)
 
     def test_installer_refuses_while_armed_or_recording(self):
         guard = INSTALLER.index('pilot_idle || fail')
         self.assertLess(guard, INSTALLER.index('if [[ ${1:-} == --rollback ]]'))
-        self.assertLess(INSTALLER.index('recorder_idle || fail'), INSTALLER.index('switch_to "$release"'))
+        self.assertLess(INSTALLER.index('recorder_idle || fail'), INSTALLER.index('activate_release "$release"'))
+
+    def test_activation_rolls_back_on_each_sensor_restart_failure(self):
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("Bash is required to exercise release activation")
+        functions = INSTALLER[INSTALLER.index("say() {"):INSTALLER.index("sudo -n true")]
+        harness = r'''
+set -euo pipefail
+base=$1
+units="$base/units"
+backup="$base/backups"
+ln() { current=$2; }
+verify() { printf 'verified %s\n' "${current##*/}"; }
+sudo() {
+    case "$1 $2" in
+        'tee /etc/roboat/release.env') cat >"$base/release.env" ;;
+        'systemctl daemon-reload') : ;;
+        'systemctl restart')
+            [[ $(<"$base/release.env") == "ROBOAT_RELEASE=${current##*/}" ]] || return 2
+            printf '%s restarted %s\n' "${current##*/}" "$3"
+            [[ ${current##*/} != candidate || $3 != "$failed_service" ]]
+            ;;
+        *) return 2 ;;
+    esac
+}
+failed_service=$2
+activate_release "$base/candidate" "$base/previous"
+'''
+        for service in ("roboat-oak-preview", "roboat-zed-imu"):
+            with self.subTest(service=service), TemporaryDirectory() as directory:
+                base = Path(directory)
+                (base / "units").mkdir()
+                (base / "units/roboat-zed-imu.service").touch()
+                for release in ("candidate", "previous"):
+                    sensors = base / release / "roboat/sensors"
+                    sensors.mkdir(parents=True)
+                    (sensors / "zed_hid_imu.py").touch()
+                result = subprocess.run([bash, "--noprofile", "--norc", "-c", functions + harness,
+                                         "rollback-test", base.as_posix(), service],
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"systemctl restart {service} failed.", result.stderr)
+                self.assertIn("Restored previous", result.stderr)
+                self.assertNotIn("verified candidate", result.stdout)
+                self.assertIn("verified previous", result.stdout)
+                for unit in ("roboat-live", "roboat-propulsion-lab", "roboat-oak-preview", "roboat-zed-imu"):
+                    self.assertIn(f"previous restarted {unit}", result.stdout)
+                self.assertEqual((base / "release.env").read_text(encoding="ascii"), "ROBOAT_RELEASE=previous\n")
 
     def test_live_unit_provisions_writable_state_and_cache(self):
         settings = (SYSTEMD / "roboat-live.service").read_text(encoding="utf-8").splitlines()

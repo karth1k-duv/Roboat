@@ -119,8 +119,9 @@ class GatewayTest(unittest.TestCase):
         run_id = active["active"]["run_id"]
         self.assertEqual(self.browser("POST", base + "/marker", {"label": "Begin"})[0], 200)
         self.assertEqual(self.browser("POST", base + "/note", {"text": "Indoor bench"})[0], 200)
-        self.assertEqual(self.call("POST", "/api/arm")[0], 200)
-        self.assertEqual(self.call("POST", "/api/stop")[0], 200)
+        same_origin = {"Origin": self.origin}
+        self.assertEqual(self.call("POST", "/api/arm", headers=same_origin)[0], 200)
+        self.assertEqual(self.call("POST", "/api/stop", headers=same_origin)[0], 200)
         self.assertTrue(self.browser("GET", base + "/status")[1]["active"])
         self.assertFalse(self.call("GET", "/api/status")[1]["armed"])
         self.assertEqual(self.browser("POST", base + "/stop", {})[0], 200)
@@ -128,7 +129,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(replay["records"][0]["data"]["label"], "Begin")
         for export in ("records.csv", "records.jsonl", "report.json"):
             self.assertEqual(self.browser("GET", f"{base}/runs/{run_id}/{export}")[0], 200, export)
-        self.assertEqual(self.call("POST", "/api/mode", {"mode": "realtime"})[0], 409)
+        self.assertEqual(self.call("POST", "/api/mode", {"mode": "realtime"}, headers=same_origin)[0], 409)
 
     def test_loopback_listener_accepts_localhost_host_and_origin(self):
         local = f"localhost:{self.pilot.server_port}"
@@ -206,6 +207,35 @@ class GatewayTest(unittest.TestCase):
         after = self.call("GET", "/api/status")[1]
         for key in ("armed", "firmware_armed", "left", "right", "simulated", "actuator"):
             self.assertEqual(after[key], before[key], key)
+
+    def test_legacy_reads_require_the_listener_host(self):
+        for route in ("/api/status", "/api/map"):
+            with self.subTest(route=route):
+                self.assertEqual(self.call("GET", route)[0], 200)
+                self.assertEqual(self.call("GET", route, headers={"Host": "foreign.test"})[0], 403)
+
+    def test_legacy_pilot_writes_reject_foreign_host_or_origin(self):
+        routes = ("/api/arm", "/api/drive", "/api/stop", "/api/gate", "/api/mode",
+                  "/api/actuator/arm", "/api/actuator/heartbeat", "/api/actuator/position")
+        with ExitStack() as patches:
+            mocks = [patches.enter_context(patch.object(self.control, name))
+                     for name in ("arm", "drive", "stop", "change_mode", "actuator_request")]
+            for route in routes:
+                for headers in ({"Host": "foreign.test", "Origin": "http://foreign.test"},
+                                {"Origin": "http://foreign.test", "Sec-Fetch-Site": "same-origin"},
+                                {"Origin": self.origin, "Sec-Fetch-Site": "cross-site"}, {}):
+                    with self.subTest(route=route, headers=headers):
+                        self.assertEqual(self.call("POST", route, headers=headers)[0], 403)
+            for mock in mocks:
+                mock.assert_not_called()
+
+    def test_pilot_stop_accepts_same_origin_fetch_metadata_without_origin(self):
+        self.assertEqual(self.call("POST", "/api/arm", headers={"Origin": self.origin})[0], 200)
+        headers = {"Sec-Fetch-Site": "same-origin"}
+        self.assertEqual(self.call("POST", "/api/drive", headers=headers)[0], 403)
+        self.assertEqual(self.call("POST", "/api/stop", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.call("POST", "/api/stop", authorized=False, headers=headers)[0], 401)
+        self.assertFalse(self.call("POST", "/api/stop", headers=headers)[1]["armed"])
 
     def test_listener_hosts_name_only_the_connected_address(self):
         self.assertEqual(listener_hosts(("10.42.43.1", 8443), "https"), {"10.42.43.1:8443"})

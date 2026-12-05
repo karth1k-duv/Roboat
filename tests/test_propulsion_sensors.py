@@ -33,10 +33,15 @@ class GpsTest(unittest.TestCase):
             with self.subTest(rate=rate), self.assertRaises(ValueError):
                 gps.ubx_cfg_rate(rate)
 
+    def test_ubx_gst_frame_writes_usb_key_and_rate_to_ram(self):
+        self.assertEqual(gps.ubx_enable_gst_usb(), bytes.fromhex(
+            "b5 62 06 8a 09 00 00 01 00 00 d6 00 91 20 01 22 53"
+        ))
+
     def test_rate_command_is_sent_once_and_ubx_payload_is_skipped(self):
         serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
         port = serial.Serial.return_value.__enter__.return_value
-        port.write.return_value = 14
+        port.write.side_effect = len
         ack = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
         embedded = sentence(FIX)
         body = struct.pack("<BBH", 0x01, 0x07, len(embedded)) + embedded
@@ -53,7 +58,8 @@ class GpsTest(unittest.TestCase):
                 self.assertEqual(data["status"], "no_fix")
             finally:
                 samples.close()
-        port.write.assert_called_once_with(gps.ubx_cfg_rate(5))
+        self.assertEqual([call.args[0] for call in port.write.call_args_list],
+                         [gps.ubx_enable_gst_usb(), gps.ubx_cfg_rate(5)])
         self.assertEqual(port.read_until.call_count, 3)
 
     def test_active_port_reapplies_file_setting_and_reports_receiver_fallback(self):
@@ -85,7 +91,7 @@ class GpsTest(unittest.TestCase):
                 finally:
                     samples.close()
             self.assertEqual([call.args[0] for call in port.write.call_args_list],
-                             [gps.ubx_cfg_rate(rate) for rate in (10, 5, 2)])
+                             [gps.ubx_enable_gst_usb(), *(gps.ubx_cfg_rate(rate) for rate in (10, 5, 2))])
             serial.Serial.assert_called_once()
 
     def test_valid_fix_uses_receiver_ground_speed_and_utc(self):

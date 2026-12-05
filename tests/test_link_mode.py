@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from server import ARM, Control, PilotServer, Rejected, SimulatedLink, STOP, main, run_link, serve_hotspot
+from server import ARM, DRIVE, ArduinoLink, Control, PilotServer, Rejected, SimulatedLink, STOP, main, run_link, serve_hotspot
 
 
 class LinkModeTest(unittest.TestCase):
@@ -241,6 +241,106 @@ class LinkModeTest(unittest.TestCase):
         self.assertEqual(control.status()["actuator"], {
             "online": True, "position": "B", "armed": False, "pending": False,
         })
+
+    def test_stop_during_b1_reply_wait_sends_neutral_u92(self):
+        self.check_u92_during_b1_reply_wait(stop=True)
+
+    def test_target_change_during_b1_reply_wait_sends_neutral_u92(self):
+        self.check_u92_during_b1_reply_wait(stop=False)
+
+    def check_u92_during_b1_reply_wait(self, *, stop):
+        control = Control(100, simulated=False, pilot_password="test-key")
+        done, entered, release, changed = (threading.Event() for _ in range(4))
+        serial = MagicMock()
+        port = serial.Serial.return_value
+        frames = []
+
+        def write(frame):
+            frames.append(frame.decode("ascii").split())
+            return len(frame)
+
+        def read(*_args, **_kwargs):
+            kind, seq, *payload = frames[-1]
+            if kind == "B1":
+                mode, left, right = map(int, payload)
+                if mode == DRIVE and (left or right):
+                    entered.set()
+                    release.wait(2)
+                return f"OK1 {seq} {int(mode != STOP)} {left} {right} S1 U1\n".encode("ascii")
+            if kind == "U1":
+                if entered.is_set():
+                    done.set()
+                return f"OKU {seq} {payload[0]} {payload[1]}\n".encode("ascii")
+            return f"OKS {seq} B 0\n".encode("ascii")
+
+        def change():
+            if stop:
+                control.stop()
+            else:
+                control.drive({**drive, "seq": 2, "forward": -1})
+            changed.set()
+
+        port.write.side_effect = write
+        port.read_until.side_effect = read
+        self.enterContext(patch("server.UNO_RESET_SECONDS", 0))
+        worker = threading.Thread(target=run_link, args=(control, done, serial, "FAKE-UNO"), daemon=True)
+        changer = threading.Thread(target=change, daemon=True)
+        worker.start()
+        try:
+            self.wait_for(lambda: control.status()["online"])
+            lease = control.arm()["lease"]
+            drive = {"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 20}
+            control.drive(drive)
+            self.assertNotEqual(control.u92_target, (0, 0))
+            self.assertTrue(entered.wait(1))
+            changer.start()
+            self.assertTrue(changed.wait(0.5), "Pilot command blocked by the Uno reply wait")
+            release.set()
+            self.assertTrue(done.wait(1))
+        finally:
+            done.set()
+            release.set()
+            worker.join(2)
+            if changer.ident is not None:
+                changer.join(1)
+        self.assertFalse(worker.is_alive())
+        drive_index = next(i for i, frame in enumerate(frames)
+                           if frame[0] == "B1" and frame[2] == str(DRIVE) and frame[3:] != ["0", "0"])
+        kind, _, *outputs = frames[drive_index + 1]
+        self.assertEqual((kind, outputs), ("U1", ["0", "0"]))
+
+    def test_stop_between_servo_snapshot_and_write_sends_only_stop(self):
+        control = Control(100, simulated=False, pilot_password="test-key")
+        simulated_link = SimulatedLink()
+        control.exchange_actuator(simulated_link)
+        lease = control.actuator_request("arm", {})["lease"]
+        control.exchange_actuator(simulated_link)
+        control.actuator_request("position", {"lease": lease, "position": "A"})
+
+        serial = MagicMock()
+        port = serial.Serial.return_value
+        port.write.side_effect = len
+        port.read_until.return_value = b"OKS 1 B 0\n"
+        link = ArduinoLink(serial, "FAKE-UNO")
+        link.supports_actuator = True
+        original_lock = control.lock
+        stop_after_snapshot = True
+
+        class InterleavedLock:
+            def __enter__(self):
+                original_lock.acquire()
+
+            def __exit__(self, *_args):
+                nonlocal stop_after_snapshot
+                original_lock.release()
+                if stop_after_snapshot:
+                    stop_after_snapshot = False
+                    control.stop()
+
+        with patch.object(control, "lock", InterleavedLock()):
+            control.exchange_actuator(link)
+        port.write.assert_called_once_with(b"S1 1 X\n")
+        self.assertFalse(control.status()["actuator"]["armed"])
 
     def wait_for(self, predicate):
         deadline = time.monotonic() + 1

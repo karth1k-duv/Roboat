@@ -1,12 +1,11 @@
 """Read bounded Pilot navigation inputs without opening a hardware device."""
 
 import json
-import math
 
 from roboat.autonomy.goto import Fix, Point, Yaw, finite, offset
 from roboat.sensors.zed_hid_imu import PILOT_PORTS
 
-HDOP_TO_METERS = 3.0
+HDOP_TO_METERS = 3
 
 
 def mapping(value):
@@ -22,13 +21,15 @@ def read_gps(snapshot):
         return None
     accuracy = data.get("horizontal_accuracy_m")
     hdop = data.get("hdop")
-    if accuracy is None and isinstance(hdop, (int, float)) and math.isfinite(hdop) and hdop > 0:
+    estimated = accuracy is None and finite(hdop) and hdop > 0
+    if estimated:
         # Receivers without GST only report HDOP; standalone GNSS error is roughly HDOP x 3 m.
         accuracy = hdop * HDOP_TO_METERS
     return Fix(
         Point(data.get("latitude_deg"), data.get("longitude_deg")), record.get("capture_seconds"),
         accuracy, data.get("ground_speed_mps"), data.get("course_over_ground_deg"),
         valid=record.get("valid") is True and data.get("fix") is True,
+        accuracy_estimated=estimated,
     )
 
 

@@ -9,7 +9,8 @@ from server import ArduinoLink, BROWSER_TIMEOUT, Control, PilotHandler, Rejected
 
 class MemoryPilotHandler(PilotHandler):
     def __init__(self, control, request):
-        self.server = SimpleNamespace(control=control, camera_previews={})
+        self.server = SimpleNamespace(control=control, camera_previews={}, tls=None, host_aliases=())
+        self.connection = SimpleNamespace(getsockname=lambda: ("127.0.0.1", 8080))
         self.rfile = BytesIO(request)
         self.wfile = BytesIO()
         self.client_address = ("127.0.0.1", 0)
@@ -144,6 +145,7 @@ class ActuatorTest(unittest.TestCase):
         def post(path, body, *, header="X-Pilot-Password", password=None):
             payload = json.dumps(body).encode()
             request = (f"POST /api/actuator/{path} HTTP/1.1\r\n"
+                       "Host: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\n"
                        "Content-Type: application/json\r\n"
                        f"Content-Length: {len(payload)}\r\n")
             if header:

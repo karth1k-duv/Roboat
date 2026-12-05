@@ -76,13 +76,15 @@ def listener_host(headers, local, scheme, aliases=()):
     return host if host in listener_hosts(local, scheme, aliases) else None
 
 
-def same_origin_browser(headers, host, scheme):
+def same_origin_browser(headers, host, scheme, *, allow_missing_origin=False):
     """Require the Origin of the page served at this Host."""
     origins = headers.get_all("Origin") or []
     sites = headers.get_all("Sec-Fetch-Site") or []
+    same_origin_site = [site.strip().lower() for site in sites] == ["same-origin"]
+    if not origins and allow_missing_origin:
+        return same_origin_site
     # Sec-Fetch-Site is only sent to trustworthy origins, so plain hotspot HTTP may omit it.
-    return (origins == [f"{scheme}://{host}"]
-            and (not sites or [site.strip().lower() for site in sites] == ["same-origin"]))
+    return origins == [f"{scheme}://{host}"] and (not sites or same_origin_site)
 
 
 def websocket_accept(key):

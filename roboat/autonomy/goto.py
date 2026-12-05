@@ -65,6 +65,7 @@ class Fix:
     speed_mps: float | None
     course_deg: float | None = None
     valid: bool = True
+    accuracy_estimated: bool = False
 
 
 def fix_problem(fix, now):

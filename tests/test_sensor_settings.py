@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from roboat.core.sensor_settings import (
     SensorSettingsStore, SensorSettingsWatcher, SettingsConflict, decode, defaults, validate,
@@ -107,6 +107,16 @@ class SensorSettingsTest(unittest.TestCase):
         self.store.save(self.store.load())
         self.assertEqual(watcher.poll(), defaults())
 
+    def test_first_save_apply_failure_leaves_no_file_and_can_retry(self):
+        config = self.store.load()
+        config["settings"]["zed1"]["profile"] = "VGA@30"
+        with self.assertRaises(OSError):
+            self.store.save(config, apply=Mock(side_effect=OSError("apply failed")))
+        self.assertFalse(self.path.exists())
+        self.assertEqual(list(self.path.parent.iterdir()), [])
+        self.assertEqual(self.store.load()["version"], 0)
+        self.assertEqual(self.store.save(config)["version"], 1)
+
 
 class SensorSettingsAPITest(unittest.TestCase):
     def setUp(self):
@@ -162,6 +172,19 @@ class SensorSettingsAPITest(unittest.TestCase):
         self.assertEqual(saved["settings"], config["settings"])
         self.assertEqual(self.request("PUT", body=config)[0], 409)
         self.assertEqual(self.request("GET")[1], saved)
+
+    def test_failed_apply_keeps_existing_file_and_version(self):
+        status, saved = self.request("PUT", body=self.store.load())
+        self.assertEqual(status, 200)
+        original = self.store.path.read_bytes()
+        update = self.store.load()
+        update["settings"]["zed2"]["profile"] = "VGA@30"
+        with patch.object(self.server, "configure_zeds", side_effect=OSError("apply failed")):
+            self.assertEqual(self.request("PUT", body=update)[0], 500)
+        self.assertEqual(self.store.path.read_bytes(), original)
+        self.assertEqual(self.request("GET")[1], saved)
+        status, retried = self.request("PUT", body=update)
+        self.assertEqual((status, retried["version"]), (200, 2))
 
     def test_applied_rates_are_live_and_independent_of_a_gps_fix(self):
         now = time.time()

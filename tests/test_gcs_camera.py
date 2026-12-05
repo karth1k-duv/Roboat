@@ -57,7 +57,8 @@ class _Camera:
 
     def read(self):
         slow = self.fast_failure == "slow" or self.requested_fps == 15
-        time.sleep(1 / 15 if slow else 1 / self.requested_fps)
+        rate = 60 if self.fast_failure == "over-cap" else 15 if slow else self.requested_fps
+        time.sleep(1 / rate)
         if self.done.is_set() or self.fail_read or self.fast_failure == "read":
             return False, None
         width = self.width - 1 if self.fast_failure == "size" else self.width
@@ -263,6 +264,43 @@ class CameraPreviewTest(unittest.TestCase):
                     for preview in previews.values():
                         preview._thread.join(1)
 
+    def test_explicit_settings_profile_keeps_cli_capture_ceiling(self):
+        with tempfile.TemporaryDirectory() as directory, patch("camera_preview._CAPTURE_CHECK_SECONDS", 0.15), \
+                patch("camera_preview.usb_link_speed", return_value=5000):
+            device = Path(directory) / "video0"
+            device.touch()
+            done = threading.Event()
+            cv = _CV(done)
+            preview = CameraPreview(cv, device, done, capture_fps=15)
+            try:
+                self.wait_for(lambda: preview.status()["valid"])
+                preview.configure({"profile": "VGA@100", "preview_fps": 10})
+                self.wait_for(lambda: preview.status()["valid"] and preview.status()["preview_limit_fps"] == 10)
+                self.assertEqual(preview.status()["capture_profile"], "VGA 1344x376@15")
+                self.assertIn("capture rate limit", preview.status()["fallback_reason"])
+                self.assertEqual([camera.requested_fps for camera in cv.cameras], [15, 15])
+            finally:
+                done.set()
+                preview._thread.join(1)
+
+    def test_camera_falls_back_when_delivery_exceeds_cli_capture_ceiling(self):
+        with tempfile.TemporaryDirectory() as directory, patch("camera_preview._CAPTURE_CHECK_SECONDS", 0.15), \
+                patch("camera_preview.usb_link_speed", return_value=480):
+            device = Path(directory) / "video0"
+            device.touch()
+            done = threading.Event()
+            cv = _CV(done, fast_failure="over-cap")
+            preview = CameraPreview(cv, device, done, capture_fps=30,
+                                    settings={"profile": "VGA@30", "preview_fps": "max"})
+            try:
+                self.wait_for(lambda: preview.status()["valid"])
+                self.assertEqual([camera.requested_fps for camera in cv.cameras], [30, 15])
+                self.assertEqual(preview.status()["capture_profile"], "VGA 1344x376@15")
+                self.assertIn("delivered", preview.status()["fallback_reason"])
+            finally:
+                done.set()
+                preview._thread.join(1)
+
     def test_reads_nearest_usb_speed_from_sysfs(self):
         with tempfile.TemporaryDirectory() as directory:
             sysfs = Path(directory)
@@ -381,7 +419,6 @@ class CameraRouteTest(unittest.TestCase):
         self.assertTrue(depth["valid"])
         self.assertEqual(depth["center_depth_m"], self.summary["center_depth_m"])
         self.assertEqual(self.get(rgb["url"]), (200, JPEG))
-        self.assertEqual(self.get(rgb["url"], {"Host": "invalid.test"}), (200, JPEG))
         self.assertEqual(self.get(depth["url"]), (200, JPEG))
         self.assertEqual(json.loads(self.get(OAK_DEPTH_JSON)[1]), self.summary)
 
@@ -409,8 +446,9 @@ class CameraRouteTest(unittest.TestCase):
         self.assertIsNone(rgb["capture_fps"])
         self.assertNotIn("capture_profile", rgb)
 
-    def test_streams_and_depth_require_an_allowed_host(self):
-        for route in ("/api/camera/oak.mjpg?t=123", "/api/camera/oak-depth.mjpg", OAK_DEPTH_JPEG, OAK_DEPTH_JSON):
+    def test_legacy_jpegs_streams_and_depth_require_an_allowed_host(self):
+        for route in (self.rgb_route, "/api/camera/1.jpg", "/api/camera/2.jpg",
+                      "/api/camera/oak.mjpg?t=123", "/api/camera/oak-depth.mjpg", OAK_DEPTH_JPEG, OAK_DEPTH_JSON):
             with self.subTest(route=route):
                 with self.connection() as connection:
                     connection.request("GET", route, headers={"Host": "invalid.test"})

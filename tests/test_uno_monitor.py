@@ -1,3 +1,4 @@
+from email.message import Message
 import json
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -110,7 +111,11 @@ class UnoMonitorTests(unittest.TestCase):
     def api_status(self):
         handler = PilotHandler.__new__(PilotHandler)
         handler.path = "/api/status"
-        handler.server = Mock(control=self.control, camera_previews={}, https_port=None)
+        handler.server = Mock(control=self.control, camera_previews={}, https_port=None, tls=None, host_aliases=())
+        handler.headers = Message()
+        handler.headers["Host"] = "127.0.0.1:8080"
+        handler.connection = Mock()
+        handler.connection.getsockname.return_value = ("127.0.0.1", 8080)
         handler.reply = Mock()
         handler.do_GET()
         code, body = handler.reply.call_args.args

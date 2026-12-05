@@ -20,6 +20,23 @@ def point(east=0, north=0):
 
 
 class GuidanceTests(unittest.TestCase):
+    def test_gps_accuracy_marks_hdop_fallback_and_keeps_gst_when_present(self):
+        data = {"fix": True, "latitude_deg": 40, "longitude_deg": -86,
+                "ground_speed_mps": 0.0, "hdop": 1.2}
+        snapshot = {"simulated": False, "gps": {"capture_seconds": 10, "valid": True, "data": data}}
+        fix = read_gps(snapshot)
+        self.assertAlmostEqual(fix.accuracy_m, 3.6)
+        self.assertTrue(fix.accuracy_estimated)
+        data["horizontal_accuracy_m"] = 0.8
+        fix = read_gps(snapshot)
+        self.assertEqual(fix.accuracy_m, 0.8)
+        self.assertFalse(fix.accuracy_estimated)
+        data.pop("horizontal_accuracy_m")
+        data["hdop"] = True
+        fix = read_gps(snapshot)
+        self.assertIsNone(fix.accuracy_m)
+        self.assertFalse(fix.accuracy_estimated)
+
     def test_distance_bearing_and_pivot_sign(self):
         origin = point()
         fix = Fix(origin, 10, 0.2, 0)
@@ -176,6 +193,20 @@ class ControlTests(unittest.TestCase):
                              ({"speed_limit": 1.1}, "100%"), ({"arrival_radius_m": False}, "Arrival radius")):
             with self.subTest(edits=edits), self.assertRaisesRegex(server.Rejected, error):
                 self.start(**edits)
+
+    def test_estimated_accuracy_can_start_in_both_modes_and_is_reported(self):
+        for simulated in (True, False):
+            with self.subTest(simulated=simulated):
+                self.control = server.Control(100, simulated, pilot_password="fake-password")
+                self.arm()
+                self.control.nav_fix = Fix(point(), self.now, 3.6, 0.0, accuracy_estimated=True)
+                self.assertEqual(self.control.goto_state()["gps_accuracy_source"], "estimated")
+                started = self.control.goto_start({**self.target, "confirm_real_time": True}, self.lease)
+                self.assertTrue(started["active"])
+                self.assertEqual(started["gps_accuracy_source"], "estimated")
+                self.control.nav_fix = Fix(point(), self.now, 0.8, 0.0)
+                self.assertEqual(self.control.goto_state()["gps_accuracy_source"],
+                                 "simulated" if simulated else "measured")
 
     def test_invalid_fence_and_outside_target_and_boat(self):
         self.arm()
@@ -367,7 +398,7 @@ class AutopilotHttpTests(unittest.TestCase):
         token = run["heartbeat_token"]
         self.assertEqual(self.request("POST", "heartbeat", {"heartbeat_token": token})[0], 200)
         self.assertNotIn("heartbeat_token", self.request("GET", "state")[1])
-        code, stopped = self.request("POST", "stop")
+        code, stopped = self.request("POST", "stop", origin=False, **{"Sec-Fetch-Site": "same-origin"})
         self.assertEqual(code, 200)
         self.assertFalse(stopped["armed"])
         self.assertFalse(stopped["active"])

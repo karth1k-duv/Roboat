@@ -27,18 +27,30 @@ _SERIAL_MARKER = re.compile(rb"\$|\xb5\x62")
 _RATE_ACK = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
 _RATE_NAK = bytes.fromhex("b5 62 05 00 02 00 06 08 15 3a")
 _RATE_ACK_SECONDS = 2.0
+# u-blox M9 SPG 4.04 Interface Description (UBX-21022436), CFG-MSGOUT keys.
+CFG_MSGOUT_NMEA_ID_GST_USB = 0x209100D6
+
+
+def _ubx_frame(message_class, message_id, payload):
+    body = struct.pack("<BBH", message_class, message_id, len(payload)) + payload
+    ck_a = ck_b = 0
+    for byte in body:
+        ck_a = (ck_a + byte) & 0xff
+        ck_b = (ck_b + ck_a) & 0xff
+    return _UBX_SYNC + body + bytes((ck_a, ck_b))
 
 
 def ubx_cfg_rate(rate_hz):
     """Build a volatile u-blox measurement/navigation rate command."""
     if type(rate_hz) is not int or rate_hz not in GPS_RATE_CHOICES:
         raise ValueError("GPS rate must be an integer from 1 to 10 Hz.")
-    body = struct.pack("<BBHHHH", 0x06, 0x08, 6, round(1000 / rate_hz), 1, 1)
-    ck_a = ck_b = 0
-    for byte in body:
-        ck_a = (ck_a + byte) & 0xff
-        ck_b = (ck_b + ck_a) & 0xff
-    return _UBX_SYNC + body + bytes((ck_a, ck_b))
+    return _ubx_frame(0x06, 0x08, struct.pack("<HHH", round(1000 / rate_hz), 1, 1))
+
+
+def ubx_enable_gst_usb():
+    """Enable NMEA GST once per navigation solution on USB, in RAM only."""
+    # VALSET version 0, RAM layer bit 0, two reserved bytes, one U1 value.
+    return _ubx_frame(0x06, 0x8A, struct.pack("<BBHIB", 0, 1, 0, CFG_MSGOUT_NMEA_ID_GST_USB, 1))
 
 
 def _serial_messages(pending, chunk):
@@ -332,6 +344,10 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                 yield _unavailable("controller_serial_rejected", time.time())
                 return
             with serial.Serial(device, baudrate=baud, timeout=READ_TIMEOUT_SECONDS, **options) as port:
+                if configure_rate:
+                    command = ubx_enable_gst_usb()
+                    if port.write(command) != len(command):
+                        raise OSError("Incomplete GPS GST command.")
                 rate_control = _RateControl()
                 last_rmc = time.monotonic()
                 stale = False

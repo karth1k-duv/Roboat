@@ -120,13 +120,13 @@ class SensorSettingsStore:
                     stream.write("\n")
                     stream.flush()
                     os.fsync(stream.fileno())
+                if apply is not None:
+                    # Keep watchers on the old version until the in-process apply succeeds.
+                    apply(saved["settings"])
                 os.replace(temporary, self.path)
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
-            if apply is not None:
-                # Queue the requests in the same order as successful writes.
-                apply(saved["settings"])
             return saved
 
 
