@@ -94,11 +94,11 @@ class GatewayTest(unittest.TestCase):
         result, overview = self.browser("GET", "/api/gcs/overview")
         self.assertEqual(result, 200)
         live, stale = overview["zed_imus"]
-        self.assertEqual((live["name"], live["state"], live["valid"]), ("ZED 1 IMU", "available", True))
+        self.assertEqual((live["name"], live["state"], live["valid"]), ("ZED front IMU", "available", True))
         self.assertLess(live["age_seconds"], 1)
         for key in ("measured_rate_hz", "acceleration_magnitude_mps2", "angular_velocity_dps", "imu_temperature_c"):
             self.assertEqual(live[key], window[key])
-        self.assertEqual((stale["name"], stale["state"], stale["valid"]), ("ZED 2 IMU", "stale", False))
+        self.assertEqual((stale["name"], stale["state"], stale["valid"]), ("ZED rear IMU", "stale", False))
         self.assertGreaterEqual(stale["age_seconds"], 2)
         self.assertNotIn("angular_velocity_dps", stale)
 

@@ -13,8 +13,8 @@ const cameraFields = profiles => [
   rate("preview_fps", "Preview limit", range(5, 30), "fps"),
 ];
 const rows = [
-  ["zed1", "ZED 1", cameraFields(zedProfiles)],
-  ["zed2", "ZED 2", cameraFields(zedProfiles)],
+  ["zed1", "ZED front", cameraFields(zedProfiles)],
+  ["zed2", "ZED rear", cameraFields(zedProfiles)],
   ["oak_color", "OAK color", cameraFields(["1280x800@60", "1280x800@30", "640x400@60", "640x400@30"])],
   ["oak_depth", "OAK depth", [rate("fps", "Capture rate", [60, 30, 15, 5], "fps")]],
   ["oak_imu", "OAK IMU", [rate("rate", "Sample rate", [400, 200, 100, 50, 25], "Hz")]],

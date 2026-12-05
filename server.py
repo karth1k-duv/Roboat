@@ -52,6 +52,8 @@ SETTINGS_CAMERAS = {
 DEPTH_METADATA_LIMIT = 64 * 1024
 CAMERA_STREAM_TIMEOUT = 5.0
 ZED_DEPTH_REASON = "ZED depth needs the ZED SDK (not installed)"
+# Operator names for --camera 1 and 2 (ROBOAT_ZED1, ROBOAT_ZED2); keys stay zed1/zed2.
+ZED_NAMES = {1: "ZED front", 2: "ZED rear"}
 PAGES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
@@ -1894,7 +1896,7 @@ def main():
         starting_settings = sensor_defaults()
     camera_previews = {
         f"/api/camera/{index}.jpg": CameraPreview(
-            cv2, device, done, name=f"ZED {index}", preview_fps=args.camera_preview_fps,
+            cv2, device, done, name=ZED_NAMES[index], preview_fps=args.camera_preview_fps,
             capture_fps=args.camera_capture_fps, zed_profile=args.zed_profile,
             settings=starting_settings.get(f"zed{index}"),
         )

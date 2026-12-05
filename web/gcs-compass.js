@@ -27,7 +27,7 @@ if (root) {
       ? `In progress · ${state.calibration_elapsed_s ?? 0}/${state.calibration_seconds} s · ${state.samples ?? 0} samples`
       : state.calibrated ? `Yes · ${Math.round(state.coverage_deg)}° covered` : "No"],
     ["Aligned to GPS", state => state.aligned ? "Yes" : state.calibrated ? `${state.alignment_updates ?? 0}/20` : "—"],
-    ["Sensor", state => state.source === "zed1" ? "ZED 1" : state.source === "zed2" ? "ZED 2" : "—"],
+    ["Sensor", state => state.source === "zed1" ? "ZED front" : state.source === "zed2" ? "ZED rear" : "—"],
   ];
   const cells = rows.map(([label]) => {
     const term = document.createElement("dt");

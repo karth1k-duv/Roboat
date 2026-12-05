@@ -183,5 +183,5 @@ class SensorSettingsAPITest(unittest.TestCase):
         self.assertEqual(state["applied"]["gps"], {"rate_hz": 5, "observed_rate_hz": 4.9})
         self.assertEqual(state["applied"]["oak_imu"]["measured_rate_hz"]["gyroscope"], 390)
         self.assertEqual(state["applied"]["zed_imu"]["devices"], [
-            {"name": "ZED 1 IMU", "publish_hz": 1, "measured_rate_hz": 399},
+            {"name": "ZED front IMU", "publish_hz": 1, "measured_rate_hz": 399},
         ])

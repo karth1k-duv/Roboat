@@ -23,13 +23,14 @@ CAMERA_FIELDS = (
 
 def zed_imu_status(directory, *, clock=time.time):
     """Read the two Pilot-port windows, expiring their readings like the OAK IMU."""
+    ZED_POSITIONS = {1: "front", 2: "rear"}
     def finite(value):
         return type(value) in (int, float) and math.isfinite(value)
 
     now = clock()
     records = []
     for number, source in enumerate(PILOT_PORTS.values(), 1):
-        status = {"name": f"ZED {number} IMU", "source": source, "state": "unavailable", "valid": False}
+        status = {"name": f"ZED {ZED_POSITIONS.get(number, number)} IMU", "source": source, "state": "unavailable", "valid": False}
         records.append(status)
         if directory is None:
             continue
