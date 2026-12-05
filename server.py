@@ -73,15 +73,9 @@ PAGES = {
     "/gcs-automation.js": ("gcs-automation.js", "text/javascript"),
     "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
     "/gcs-compass.js": ("gcs-compass.js", "text/javascript"),
+    "/fonts/InterVariable.woff2": ("fonts/InterVariable.woff2", "font/woff2"),
+    "/fonts/Inter-OFL.txt": ("fonts/Inter-OFL.txt", "text/plain"),
     "/gcs-sensor-settings.js": ("gcs-sensor-settings.js", "text/javascript"),
-    "/fonts/IBMPlexSans-Regular.woff2": ("fonts/IBMPlexSans-Regular.woff2", "font/woff2"),
-    "/fonts/IBMPlexSans-Medium.woff2": ("fonts/IBMPlexSans-Medium.woff2", "font/woff2"),
-    "/fonts/IBMPlexSans-SemiBold.woff2": ("fonts/IBMPlexSans-SemiBold.woff2", "font/woff2"),
-    "/fonts/IBMPlexSans-Bold.woff2": ("fonts/IBMPlexSans-Bold.woff2", "font/woff2"),
-    "/fonts/IBMPlexMono-Regular.woff2": ("fonts/IBMPlexMono-Regular.woff2", "font/woff2"),
-    "/fonts/IBMPlexMono-Medium.woff2": ("fonts/IBMPlexMono-Medium.woff2", "font/woff2"),
-    "/fonts/IBMPlexMono-SemiBold.woff2": ("fonts/IBMPlexMono-SemiBold.woff2", "font/woff2"),
-    "/fonts/IBMPlex-OFL.txt": ("fonts/IBMPlex-OFL.txt", "text/plain"),
 
 }
 BROWSER_TIMEOUT = 0.35

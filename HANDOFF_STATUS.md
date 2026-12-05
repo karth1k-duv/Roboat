@@ -10,7 +10,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - Satellite GPS map with an offline tile cache. Prefetch needs the Pilot password.
   - Map-based **Automation** tab with a virtual vessel only. Every response carries `motor_output: false`, and tests check that Pilot and serial are never touched.
 - **One easy address.** Ground Control is at **https://roboat.local** (port 443, plus 8443 as before). `/mobile` redirects to the main page, which has the phone Monitor layout. `https://10.42.43.1:8443/` still works.
-- **Purdue black-and-gold restyle** of Ground Control. It follows indy's spec, is locked to the viewport, and was checked on desktop and phone. IBM Plex Sans and IBM Plex Mono (SIL OFL 1.1) are bundled in `web/fonts/`; they replaced Inter and JetBrains Mono on indy's decision (2026-12-05).
+- **Purdue black-and-gold restyle** of Ground Control. It follows indy's spec, is locked to the viewport, and was checked on desktop and phone. Inter (SIL OFL 1.1) is bundled in `web/fonts/` and used for all text, readouts included, on indy's decision (2026-12-05; IBM Plex was tried earlier that night and dropped).
 - **UI polish pass (2026-12-05, branch `worktree-agent-a352fbd0d87fa1887`, not yet on `main`).** 16px floor for prose, labels and controls (14px only for key caps, units, IDs, camera and map metadata, record dumps). E-STOP label is black on red (5.6:1). 8px gaps in groups, 16px between sections. The Pilot Map view fits 1024x700, 1280x720, 1366x768, 1440x900 and 1920x1080 with no page or panel scrolling (measured in headless Edge). Settings is a section list with one flat pane. Not yet checked on the Jetson or a real phone.
 - **Review fixes** from a Codex review of the whole branch:
   - Mounts and tiles are writable under the service: `StateDirectory` and `CacheDirectory`.
@@ -95,7 +95,7 @@ Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the
 - **Host aliases.** The server accepts only listener IPs and the configured aliases (`--host-alias` or `ROBOAT_HOST_ALIASES`). DNS-rebinding protection is unchanged for any other name.
 - **roboat.local is published only on the hotspot interface (`end0`).** Avahi sets `allow-interfaces=end0`, so clients never get the uplink, Tailscale or Docker address. Off the hotspot, use Tailscale (`roboat-jetson`).
 - **Port 443** is an iptables redirect to 8443 (`roboat-https-443.service`). Pilot itself still listens on 8443 without extra privileges.
-- **Fonts.** IBM Plex Sans for UI text and IBM Plex Mono with tabular numbers for live readouts (indy's decision, 2026-12-05; earlier Inter and JetBrains Mono). The families are named only in `--font-ui` and `--font-mono` in `web/gcs-shell.css`.
+- **Fonts.** Inter for everything, with tabular figures on live readouts (indy's decision, 2026-12-05; IBM Plex and JetBrains Mono were tried and dropped). The family is named only in `--font-ui` and `--font-mono` in `web/gcs-shell.css`.
 - **No `apt autoremove`.** It would have removed `python3-serial` and TensorRT 10. Those packages are now marked manual.
 - **Branch name.** The remote already has a `claude` branch, so a `claude/...` branch can't be pushed. Session branches use dashes.
 

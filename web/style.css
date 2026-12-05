@@ -3,7 +3,7 @@
    that load this file alone (the recorder's propulsion-test.html) on palette. */
 :root {
   color-scheme: dark;
-  font-family: var(--font-ui, "IBM Plex Sans", system-ui, "Segoe UI", Roboto, sans-serif);
+  font-family: var(--font-ui, "Inter", system-ui, "Segoe UI", Roboto, sans-serif);
   color: var(--text, #f4f1ea);
   background: var(--background, #000000);
 }
