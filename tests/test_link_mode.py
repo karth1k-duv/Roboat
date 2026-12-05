@@ -6,7 +6,10 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from server import ARM, DRIVE, ArduinoLink, Control, PilotServer, Rejected, SimulatedLink, STOP, main, run_link, serve_hotspot
+from server import (
+    ARM, DRIVE, STOP, ArduinoLink, Control, PilotServer, Rejected, SimulatedLink,
+    main, run_link, send_stop, serve_hotspot,
+)
 
 
 class LinkModeTest(unittest.TestCase):
@@ -72,7 +75,7 @@ class LinkModeTest(unittest.TestCase):
         control.serial_feedback(None, False, (0, 0))
         control.exchange_actuator(link)
         drive = control.arm(gate=True)["lease"]
-        actuator = control.actuator_request("arm", {})["lease"]
+        actuator = control.actuator_request("position", {"position": "A"})["lease"]
 
         transition = control.change_mode("realtime")
         self.assertTrue(transition["simulated"])
@@ -253,6 +256,14 @@ class LinkModeTest(unittest.TestCase):
 
     def test_stop_during_b1_reply_wait_precedes_neutral_u92(self):
         self.check_u92_during_b1_reply_wait("stop")
+
+    def test_stop_attempts_servo_reset_when_propulsion_stop_write_fails(self):
+        link = MagicMock(supports_actuator=True)
+        link.send_drive.side_effect = OSError("propulsion write failed")
+        with self.assertRaisesRegex(OSError, "propulsion write failed"):
+            send_stop(link)
+        link.send_drive.assert_called_once_with(STOP, (0, 0))
+        link.send_actuator.assert_called_once_with("X")
 
     def test_target_change_during_b1_reply_wait_sends_neutral_u92(self):
         self.check_u92_during_b1_reply_wait("drive")

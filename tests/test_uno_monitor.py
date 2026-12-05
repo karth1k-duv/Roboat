@@ -128,23 +128,23 @@ class UnoMonitorTests(unittest.TestCase):
 
     def test_moving_simulator_and_actuator_send_only_neutral_to_uno(self):
         lease = None
+        servo_lease = None
         sequence = 0
         idle = driven = None
 
         def tick():
-            nonlocal lease, sequence, idle, driven
+            nonlocal lease, servo_lease, sequence, idle, driven
             status = self.api_status()
             if status["uno"]["connected"] and lease is None:
                 idle = status
                 lease = self.control.arm()["lease"]
-                self.control.actuator_request("arm", {})
             if lease is not None:
                 sequence += 1
                 self.control.drive({"lease": lease, "seq": sequence, "forward": 1, "turn": 0, "power": 40})
                 if sequence == 3:
-                    self.control.actuator_request("position", {
-                        "lease": self.control.actuator.lease, "position": "A",
-                    })
+                    servo_lease = self.control.actuator_request("position", {"position": "A"})["lease"]
+                elif servo_lease is not None:
+                    self.control.actuator_request("heartbeat", {"lease": servo_lease})
                 if sequence == 25:
                     driven = status
                     self.done.set()

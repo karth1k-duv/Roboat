@@ -16,7 +16,7 @@ class ActuatorInterlock:
         self.reset()
 
     def reset(self):
-        self._reset("Servo session ended. Arm again.")
+        self._reset("Servo session ended. Choose a position again.")
 
     def _reset(self, reason):
         if self.lease is not None:
@@ -27,13 +27,14 @@ class ActuatorInterlock:
         self.armed = False
         self.arm_pending = False
         self.pending_position = None
+        self.one_click = False
         self.reset_pending = True
 
     def expire(self, now):
         if self.lease is None:
             return
         if now >= self.deadline:
-            self._reset("Servo heartbeat timed out. Arm again.")
+            self._reset("Servo heartbeat timed out. Choose a position again.")
 
     def status(self):
         return {
@@ -54,12 +55,23 @@ class ActuatorInterlock:
         self.deadline = now + heartbeat_timeout if heartbeat_timeout is not None else float("inf")
         self.armed = True
         self.arm_pending = True
+        self.one_click = False
 
-    def update(self, lease, now, heartbeat_timeout, position=None):
+    def _require_lease(self, lease):
         if self.lease is None or lease != self.lease:
             if self.ended_lease is not None and lease == self.ended_lease:
                 raise ActuatorRejected(self.end_reason)
-            raise ActuatorRejected("Servo session ended. Arm again.")
+            raise ActuatorRejected("Servo session ended. Choose a position again.")
+
+    def move(self, lease, now, heartbeat_timeout, position):
+        if lease is not None:
+            self._require_lease(lease)
+        self.arm(lease, now, heartbeat_timeout)
+        self.one_click = True
+        self.update(self.lease, now, heartbeat_timeout, position)
+
+    def update(self, lease, now, heartbeat_timeout, position=None):
+        self._require_lease(lease)
         if position is not None:
             if position not in ("A", "B") or not self.armed:
                 raise ActuatorRejected("Arm the servo before choosing A or B.")

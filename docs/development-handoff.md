@@ -4,6 +4,8 @@ Use this page to resume work across coding and review sessions. Keep current dec
 
 ## Current state
 
+- **2026-12-05, `safety-final` working tree at `49eb922`.** Pilot moves the servo with one position request and retains a 350 ms browser watchdog in both modes. The branch review found and addressed delayed servo requests across STOP, a skipped servo reset on a failed propulsion STOP write, and Xbox STOP priority. Run `safety-final-servo-20261205` records offline test evidence and pending render and hardware checks. [Test evidence](../HANDOFF_STATUS.md#test-evidence) · [Servo controls](hardware.md#two-position-ds3218mg-servo)
+
 - **2026-12-04, Go-to-point worktree based on `4b2a774`.** Ground Control adds a Simulation-first Pilot drive source. The authenticated start is tied to the operator's drive lease, and separate Pilot and Go-to-point heartbeats govern thrust. Real-time trials and physical neutral response are pending. [Current status and evidence](../HANDOFF_STATUS.md#in-progress) · [Operator procedure](ground-control.md#go-to-point)
 
 - **2026-12-04, Uno monitor worktree:** A configured Uno port now reports physical controller feedback in Simulation. One worker owns the serial port, and the Linux default port is used only for Real time unless an explicit port is configured. Run `uno-monitor-windows-20261204` passed 303 Python tests and a JavaScript readout smoke check. The desktop and phone browser checks could not run in the local environment. Uno reset, watchdog timing, and physical neutral output still need bench evidence. [Acceptance evidence](../HANDOFF_STATUS.md#test-evidence) · [Monitor behavior](ground-control.md)

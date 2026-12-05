@@ -42,9 +42,75 @@ class ActuatorTest(unittest.TestCase):
     def set_position(self, lease, position):
         return self.control.actuator_request("position", {"lease": lease, "position": position})
 
+    def test_one_click_dispatches_one_move_with_no_prior_arm(self):
+        with patch.object(self.link, "exchange_actuator", wraps=self.link.exchange_actuator) as serial:
+            move = self.set_position(None, "A")
+            self.assertTrue(move["pending"])
+            self.assertFalse(move["armed"])
+            for lease in (None, "foreign", move["lease"]):
+                with self.subTest(lease=lease), self.assertRaises(Rejected):
+                    self.set_position(lease, "B")
+            for _ in range(3):
+                self.tick()
+            self.assertEqual([call.args[0] for call in serial.call_args_list], ["R", "A", "H"])
+            self.assertEqual(self.control.status()["actuator"]["position"], "A")
+            self.assertFalse(self.link.actuator_armed)
+            self.set_position(move["lease"], "B")
+            self.tick()
+            self.tick()
+            self.assertEqual([call.args[0] for call in serial.call_args_list[-2:]], ["R", "B"])
+            self.assertEqual(self.link.position, "B")
+
+    def test_one_click_browser_watchdog_returns_down_in_both_modes(self):
+        for simulated in (True, False):
+            with self.subTest(simulated=simulated):
+                self.control = Control(100, simulated=simulated, pilot_password="test-Password")
+                self.link = SimulatedLink()
+                self.tick()
+                move = self.set_position(None, "A")
+                self.tick()
+                self.tick()
+                self.assertEqual(self.link.position, "A")
+                self.advance_serial(BROWSER_TIMEOUT / 2)
+                self.control.actuator_request("heartbeat", {"lease": move["lease"]})
+                self.advance_serial(BROWSER_TIMEOUT / 2 + 0.01)
+                self.assertEqual(self.link.position, "A")
+                self.advance_serial(BROWSER_TIMEOUT / 2)
+                self.assertEqual(self.link.position, "B")
+                with self.assertRaisesRegex(Rejected, "heartbeat timed out"):
+                    self.set_position(move["lease"], "A")
+
+    def test_one_click_with_old_servo_epoch_cannot_move_after_stop(self):
+        epoch = self.control.status()["servo_epoch"]
+        self.set_position(None, "A")
+        self.tick()  # R has reached the controller, but A has not.
+        self.control.stop()
+        self.tick()
+        self.control.stop_pending = False  # This fixture stands in for the link worker.
+        with self.assertRaisesRegex(Rejected, "predates a stop"):
+            self.control.actuator_request("position", {"position": "A", "servo_epoch": epoch})
+        self.assertEqual(self.link.position, "B")
+        self.assertFalse(self.link.actuator_armed)
+
+    def test_http_position_body_received_after_stop_is_rejected(self):
+        request = (b"POST /api/actuator/position HTTP/1.1\r\n"
+                   b"Host: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\n"
+                   b"X-Pilot-Password: test-Password\r\n\r\n")
+
+        def read_body(_handler):
+            self.control.stop()
+            self.tick()
+            self.control.stop_pending = False
+            return {"position": "A"}
+
+        with patch.object(PilotHandler, "read_body", read_body):
+            response = MemoryPilotHandler(self.control, request)
+        self.assertIn(b" 409 ", response.wfile.getvalue().splitlines()[0])
+        self.assertFalse(self.control.status()["actuator"]["pending"])
+
     def test_one_arm_grants_one_move_and_holds_disarmed(self):
         with self.assertRaises(Rejected):
-            self.set_position(None, "A")
+            self.set_position("foreign", "A")
         lease = self.arm()
         with self.assertRaises(Rejected):
             self.arm()
@@ -135,17 +201,17 @@ class ActuatorTest(unittest.TestCase):
         drive_lease = self.control.arm()["lease"]
         self.control.drive({"lease": drive_lease, "seq": 1, "forward": 1, "turn": 0, "power": 25})
         original = self.control.serial_target()
-        lease = self.arm()
-        self.set_position(lease, "B")
+        self.set_position(None, "B")
         self.control.exchange_actuator(self.link)
         self.control.exchange_actuator(self.link)
         self.assertEqual(self.control.serial_target(), original)
 
     def test_http_route_requires_pilot_authentication_and_valid_position(self):
-        def post(path, body, *, header="X-Pilot-Password", password=None):
+        def post(path, body, *, header="X-Pilot-Password", password=None,
+                 host="127.0.0.1:8080", origin="http://127.0.0.1:8080"):
             payload = json.dumps(body).encode()
             request = (f"POST /api/actuator/{path} HTTP/1.1\r\n"
-                       "Host: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080\r\n"
+                       f"Host: {host}\r\nOrigin: {origin}\r\n"
                        "Content-Type: application/json\r\n"
                        f"Content-Length: {len(payload)}\r\n")
             if header:
@@ -166,6 +232,23 @@ class ActuatorTest(unittest.TestCase):
         self.tick()
         self.tick()
         self.assertEqual(self.link.position, "B")
+
+        self.control.stop()
+        self.tick()
+        self.control.stop_pending = False
+        position = {"position": "A"}
+        self.assertEqual(post("position", position, header=None)[0], 401)
+        self.assertEqual(post("position", position, origin="http://foreign.test")[0], 403)
+        self.assertEqual(post("position", position, host="foreign.test")[0], 403)
+        self.assertEqual(post("position", {"position": "C"})[0], 400)
+        self.assertFalse(self.control.status()["actuator"]["pending"])
+        status, move = post("position", position)
+        self.assertEqual(status, 200)
+        self.assertTrue(move["pending"])
+        self.assertEqual(post("heartbeat", {"lease": move["lease"]})[0], 200)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.link.position, "A")
 
 
 class SerialActuatorTest(unittest.TestCase):

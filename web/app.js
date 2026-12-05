@@ -11,7 +11,6 @@ const ui = {
   password: document.querySelector("#password"),
   arm: document.querySelector("#arm"),
   stop: document.querySelector("#stop"),
-  actuatorArm: document.querySelector("#actuator-arm"),
   actuatorState: document.querySelector("#actuator-state"),
   actuatorStatus: document.querySelector("#actuator-status"),
   actuatorPositions: document.querySelectorAll("[data-actuator-position]"),
@@ -75,7 +74,6 @@ let switchingMode = false;
 let actuatorSession = null;
 let actuatorAction = null;
 let actuatorHeartbeat = null;
-let actuatorArmed = false;
 let actuatorNotice = "";
 let actuatorPad = null;
 
@@ -166,12 +164,13 @@ function pollGamepad() {
     const { actuator, stop } = bindings.xbox.buttons;
     const pressed = currentPad.buttons[actuator].pressed;
     const samePad = actuatorPad?.index === currentPad.index && actuatorPad.button === actuator;
-    if (currentPad.buttons[stop].pressed && (actuatorSession || actuatorAction)) {
-      stopPilot("Stopped from the gamepad.");
+    const toggle = samePad && pressed && !actuatorPad.pressed;
+    actuatorPad = { index: currentPad.index, button: actuator, pressed };
+    if (currentPad.buttons[stop].pressed) {
+      if (session?.pad || arming || actuatorSession || actuatorAction) stopPilot("Stopped from the gamepad.");
       return;
     }
-    if (active && samePad && pressed && !actuatorPad.pressed) toggleActuator();
-    actuatorPad = { index: currentPad.index, button: actuator, pressed };
+    if (active && toggle) toggleActuator();
   } else {
     if (actuatorPad && (actuatorSession || actuatorAction)) {
       actuatorPad = null;
@@ -186,10 +185,6 @@ function pollGamepad() {
       return;
     }
     const { buttons } = bindings.xbox;
-    if (currentPad.buttons[buttons.stop].pressed) {
-      stopPilot("Stopped from the gamepad.");
-      return;
-    }
     const up = currentPad.buttons[buttons.thrustUp].pressed;
     const down = currentPad.buttons[buttons.thrustDown].pressed;
     const pressed = Number(up && !session.pad.up) - Number(down && !session.pad.down);
@@ -224,7 +219,7 @@ function renderArmButtons() {
   ui.arm.disabled = !canArm;
   ui.gateStart.disabled = !canArm || !status?.simulated;
   ui.gamepad.disabled = Boolean(session || arming);
-  bindings.lock(busy || actuatorArmed || Boolean(actuatorAction));
+  bindings.lock(busy || Boolean(status?.actuator?.armed || actuatorAction));
   ui.gamepadStatus.hidden = !ui.gamepad.checked;
   ui.gamepadHttps.hidden = window.isSecureContext || !status?.https_port;
   if (!ui.gamepadHttps.hidden) {
@@ -334,19 +329,25 @@ async function request(path, { password, body, signal, keepalive = false } = {})
   return data;
 }
 
+function actuatorReady() {
+  const info = status?.actuator;
+  return !isCompactMonitor() && !modeChanging()
+    && Boolean(passwordText() && info?.online && !info.armed && !info.pending
+      && !actuatorAction && !actuatorSession?.pending);
+}
+
 function renderActuator() {
   const info = status?.actuator;
-  const ready = !isCompactMonitor() && Boolean(info?.online && passwordText() && !modeChanging());
-  ui.actuatorArm.disabled = !ready || actuatorArmed || Boolean(actuatorAction || info?.pending);
+  const ready = actuatorReady();
   for (const button of ui.actuatorPositions) {
-    button.disabled = !ready || !actuatorArmed || Boolean(actuatorAction);
+    button.disabled = !ready;
   }
-  ui.actuatorState.dataset.armed = actuatorArmed;
-  setText(ui.actuatorState, actuatorArmed ? "Armed" : "Disarmed");
+  ui.actuatorState.dataset.armed = Boolean(info?.armed);
+  setText(ui.actuatorState, info?.armed ? "Armed" : "Disarmed");
   const label = status?.simulated ? "Simulated position" : "Commanded position";
-  const position = { A: "Up", B: "Down" }[info?.position] ?? "unknown";
+  const position = { A: "Up", B: "Down" }[actuatorSession?.position ?? info?.position] ?? "unknown";
   setText(ui.actuatorStatus, actuatorNotice || (info?.online
-    ? `${label} ${position}. Arm for one position change.`
+    ? `${label} ${position}.`
     : "Servo link unavailable."));
 }
 
@@ -354,31 +355,29 @@ function clearActuator(message = "") {
   actuatorAction?.abort();
   actuatorHeartbeat?.abort();
   actuatorAction = actuatorHeartbeat = actuatorSession = null;
-  actuatorArmed = false;
   actuatorNotice = message;
 }
 
-async function actuatorRequest(action, position) {
-  if (!canUsePilot() || actuatorAction) return;
-  if (action === "arm" ? ui.actuatorArm.disabled : !actuatorArmed) return;
+async function actuatorRequest(position) {
+  if (!canUsePilot() || !actuatorReady()) return;
   const password = actuatorSession?.password || passwordText();
   const controller = new AbortController();
   actuatorHeartbeat?.abort();
   actuatorHeartbeat = null;
   actuatorAction = controller;
   actuatorNotice = "";
-  if (action === "position") actuatorArmed = false;
   const timer = setTimeout(() => controller.abort(), 250);
   render();
   try {
-    const data = await request("actuator/" + action, {
-      password, body: { lease: actuatorSession?.lease, position }, signal: controller.signal,
+    const data = await request("actuator/position", {
+      password, body: { lease: actuatorSession?.lease, position, servo_epoch: status.servo_epoch },
+      signal: controller.signal,
     });
     if (actuatorAction !== controller) return;
-    if (action === "arm") actuatorSession = { password, lease: data.lease };
-    actuatorSession.lastConfirmed = performance.now();
-    actuatorSession.timeout = data.heartbeat_timeout_ms === undefined ? 350 : data.heartbeat_timeout_ms;
-    actuatorArmed = data.armed;
+    actuatorSession = {
+      password, lease: data.lease, lastConfirmed: performance.now(), timeout: data.heartbeat_timeout_ms,
+      pending: data.pending, position: data.position,
+    };
     if (status) status.actuator = data;
   } catch (error) {
     if (actuatorAction !== controller) return;
@@ -402,14 +401,15 @@ async function sendActuatorHeartbeat() {
     const data = await request("actuator/heartbeat", { password, body: { lease }, signal: controller.signal });
     if (actuatorHeartbeat !== controller) return;
     active.lastConfirmed = performance.now();
-    actuatorArmed = data.armed;
+    active.pending = data.pending;
+    active.position = data.position;
     if (status) status.actuator = data;
   } catch (error) {
     if (actuatorHeartbeat !== controller) return;
     if (error.status) {
       clearActuator(error.message);
     } else if (active.timeout !== null && performance.now() - active.lastConfirmed >= active.timeout) {
-      clearActuator("Servo heartbeat timed out. Arm again.");
+      clearActuator("Servo heartbeat timed out. Choose a position again.");
     }
   } finally {
     clearTimeout(timer);
@@ -418,15 +418,9 @@ async function sendActuatorHeartbeat() {
   }
 }
 
-// One gamepad press arms the actuator if needed, then makes its single
-// position change; the server disarms the actuator after that change.
-async function toggleActuator() {
-  if (!actuatorArmed) {
-    if (ui.actuatorArm.disabled) return;
-    await actuatorRequest("arm");
-    if (!actuatorArmed) return;
-  }
-  actuatorRequest("position", status?.actuator?.position === "B" ? "A" : "B");
+function toggleActuator() {
+  const position = actuatorSession?.position ?? status?.actuator?.position;
+  actuatorRequest(position === "B" ? "A" : "B");
 }
 
 async function pollStatus(checkArmed = false) {
@@ -689,9 +683,8 @@ for (const [control, key, fallback] of [
 }
 ui.stop.addEventListener("click", () => stopPilot());
 ui.linkMode.addEventListener("change", changeLinkMode);
-ui.actuatorArm.addEventListener("click", () => actuatorRequest("arm"));
 for (const button of ui.actuatorPositions) {
-  button.addEventListener("click", () => actuatorRequest("position", button.dataset.actuatorPosition));
+  button.addEventListener("click", () => actuatorRequest(button.dataset.actuatorPosition));
 }
 
 function joystickRadius(width) {
@@ -780,7 +773,7 @@ window.addEventListener("keydown", event => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
   if (isEditing(event.target)) return;
   const action = bindings.keyAction(event);
-  if (action === "actuator" && actuatorArmed) {
+  if (action === "actuator" && actuatorReady()) {
     event.preventDefault();
     if (!event.repeat) toggleActuator();
     return;
@@ -844,7 +837,7 @@ window.addEventListener("pagehide", () => {
 window.addEventListener("focus", render);
 window.addEventListener("gamepaddisconnected", event => {
   if (session?.pad?.index === event.gamepad.index) stopPilot("Gamepad disconnected. Arm again to drive.");
-  else if (actuatorPad?.index === event.gamepad.index && actuatorSession) {
+  else if (actuatorPad?.index === event.gamepad.index && (actuatorSession || actuatorAction)) {
     stopPilot("Gamepad disconnected. Arm again.");
   }
 });

@@ -145,6 +145,7 @@ class Control:
         self.lease = None
         self.propulsion_generation = 0
         self.servo_generation = 0
+        self.servo_epoch = 0
         self.stop_pending = False
         self.last_drive = 0.0
         self.link_paused = False
@@ -197,6 +198,7 @@ class Control:
     def _disarm(self, reason="Stopped by the pilot."):
         self.propulsion_generation += 1
         self.servo_generation += 1
+        self.servo_epoch += 1
         self.stop_pending = True
         self.poll_link.set()
         self._end_goto(reason)
@@ -282,6 +284,7 @@ class Control:
             "drive_source": "goto" if self._goto_active else "gate" if self.gate and self.lease else "manual",
             "uno": uno,
             "actuator": self.actuator.status(),
+            "servo_epoch": self.servo_epoch,
             "gate": (self.gate or self.free_drive).status() if self.gate or self.free_drive else None,
         }
 
@@ -768,9 +771,13 @@ class Control:
             self._check_deadlines()
             now = time.monotonic()
             lease = body.get("lease")
-            timeout = None if self.simulated else BROWSER_TIMEOUT
+            direct_move = action == "position" and (lease is None or self.actuator.one_click)
+            keepalive = action == "heartbeat" and self.actuator.one_click
+            timeout = BROWSER_TIMEOUT if not self.simulated or direct_move or keepalive else None
             timing = {"heartbeat_timeout_ms": None if timeout is None else round(timeout * 1000)}
             try:
+                if self.stop_pending or self.mode_request is not None:
+                    raise Rejected(409, "Wait for Pilot to finish stopping or changing mode.")
                 if action == "arm":
                     self.actuator.arm(lease, now, timeout)
                     self._cancel_compass()
@@ -779,10 +786,20 @@ class Control:
                 position = body.get("position") if action == "position" else None
                 if action == "position" and position not in ("A", "B"):
                     raise Rejected(400, "Choose servo position A or B.")
-                self.actuator.update(lease, now, timeout, position)
+                if position is not None and body.get("servo_epoch", self.servo_epoch) != self.servo_epoch:
+                    raise Rejected(409, "Servo command predates a stop or mode change. Choose a position again.")
+                if direct_move:
+                    self.actuator.move(lease, now, timeout, position)
+                    self._cancel_compass()
+                else:
+                    self.actuator.update(lease, now, timeout, position)
                 if position is not None:
                     self.servo_generation += 1
-                return {**self.actuator.status(), **timing}
+                    self.poll_link.set()
+                result = {**self.actuator.status(), **timing}
+                if direct_move:
+                    result["lease"] = self.actuator.lease
+                return result
             except ActuatorRejected as error:
                 raise Rejected(409, str(error)) from error
 
@@ -1020,7 +1037,15 @@ class SimulatedLink:
 
 def send_stop(link):
     """Dispatch both known STOP frames before reading either acknowledgement."""
-    read_drive = link.send_drive(STOP, (0, 0))
+    try:
+        read_drive = link.send_drive(STOP, (0, 0))
+    except OSError:
+        if link.supports_actuator:
+            try:
+                link.send_actuator("X")
+            except OSError:
+                pass
+        raise
     read_servo = link.send_actuator("X") if link.supports_actuator else None
 
     def read_stop():
@@ -1417,7 +1442,14 @@ class PilotHandler(BaseHTTPRequestHandler):
             elif self.path in ("/api/arm", "/api/gate"):
                 result = control.arm(gate=self.path == "/api/gate")
             elif self.path in actuator_routes:
-                result = control.actuator_request(actuator_routes[self.path], self.read_body())
+                action = actuator_routes[self.path]
+                epoch = control.servo_epoch
+                body = self.read_body()
+                if action == "position":
+                    # The browser sends its last observed epoch. Older clients are
+                    # still guarded if STOP occurs while the request body is read.
+                    body.setdefault("servo_epoch", epoch)
+                result = control.actuator_request(action, body)
             else:
                 result = control.drive(self.read_body())
         except Rejected as error:
