@@ -29,6 +29,9 @@ def _round(value, digits):
 
 
 def _is_mappable(observation):
+    # Uncalibrated stereo can be off by a factor of several, so it stays in the logs, never on the map.
+    if observation.range_source == "stereo_uncalibrated":
+        return False
     values = (observation.starboard_m, observation.ahead_m)
     return all(type(value) in (int, float) and math.isfinite(value) for value in values)
 

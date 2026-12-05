@@ -46,6 +46,7 @@ FUTURE_TOLERANCE_S = 0.25  # the map reader's own tolerance for clock skew
 ERROR_LOG_INTERVAL_S = 5.0
 REPORT_INTERVAL_S = 30.0
 DEFAULT_POLL_S = 0.001
+MISSING_POLL_S = 0.05
 JOIN_TIMEOUT_S = 5.0
 EYE_WORKERS = 2
 
@@ -124,6 +125,7 @@ class LiveLoop:
         self._last_publish = None  # time.monotonic() of the last snapshot
         # Per-camera read state: each camera's entries are only touched by that camera's thread.
         self._signatures = {}
+        self.missing = set()  # cameras whose frame file is absent
         self._last_sequence = {}
         self._jpeg_sequence = {}
         self._current = {}  # camera -> (capture_seconds, observations), guarded by _lock
@@ -151,7 +153,9 @@ class LiveLoop:
             self._signatures[source.camera] = signature
             data, status = frames.read_bytes(source.path)
         except FileNotFoundError:
+            self.missing.add(source.camera)
             return None
+        self.missing.discard(source.camera)
         # The file read may be newer than the one stat saw; remember what was actually read.
         self._signatures[source.camera] = _signature(status)
         if source.kind == "jpeg":
@@ -351,7 +355,8 @@ def _worker(loop, source, stop, poll_s):
             loop._error(source.camera, error, loop.clock())
             busy = False
         if not busy:
-            stop.wait(poll_s)
+            # An absent file (camera unplugged, Pilot restarting) is polled slowly instead of every millisecond.
+            stop.wait(max(poll_s, MISSING_POLL_S) if source.camera in loop.missing else poll_s)
 
 
 def run(loop, stop, *, rate_hz, poll_s=DEFAULT_POLL_S, once=False, monotonic=time.monotonic):

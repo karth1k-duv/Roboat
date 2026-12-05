@@ -117,6 +117,14 @@ class LiveLoopTest(unittest.TestCase):
         self.assertEqual(self.process.calls, [])
         self.assertEqual(read_map_snapshot(self.output, self.clock.now)["state"], "stale")
 
+    def test_missing_frame_file_is_tracked_for_slow_polling(self):
+        loop = self.make_loop()
+        loop.cycle()
+        self.assertIn("zed_front", loop.missing)
+        put_frame(self.dir, "zed_front", 1, T0 - 0.05)
+        loop.cycle()
+        self.assertNotIn("zed_front", loop.missing)
+
     def test_fresh_frame_is_processed_once_and_shown_while_fresh(self):
         put_frame(self.dir, "zed_front", 1, T0 - 0.05)
         loop = self.make_loop()

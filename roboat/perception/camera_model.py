@@ -156,12 +156,17 @@ def load_zed_stereo_conf(path, width, height):
     OpenCV stereoCalibrate result (zed-opencv-calibration,
     stereo_calibration/src/opencv_calibration.cpp, StereoCalib::saveCalibZED:
     "Baseline = -T[0]", "TY = T[1]", "TZ = T[2]", RX_/CV_/RZ_<res> = Rodrigues
-    vector components 0/1/2 of R; T in millimeters), and reads it back into
-    cv::stereoRectify (zed-open-capture, examples/include/calibration.hpp,
-    initCalibration: R = cv::Rodrigues(RX, CV, RZ), distortion k1 k2 p1 p2 k3
-    from <side>_CAM_<res>, missing values default to 0). So in OpenCV terms
-    T = (-Baseline, TY, TZ) mm and R = Rodrigues(RX, CV, RZ). TY and TZ are
-    read from TY_<res>/TZ_<res> when present, else TY/TZ.
+    vector components 0/1/2 of R; T in millimeters). zed-open-capture
+    (examples/include/calibration.hpp, initCalibration) reads it with
+    R = cv::Rodrigues(RX, CV, RZ) but passes T = (+Baseline, TY, TZ), so only
+    the writer fixes the sign; distortion k1 k2 p1 p2 k3 comes from
+    <side>_CAM_<res>, missing values default to 0. Here T = (-Baseline, TY, TZ)
+    mm and R = Rodrigues(RX, CV, RZ). TY and TZ are read from TY_<res>/TZ_<res>
+    when present, else TY/TZ.
+
+    Unverified on a factory file: whether factory calibrations use the same
+    rotation convention. Row agreement cannot detect a wrong reading (CV is a
+    yaw), so accept it only after tape-measured ranges at two or more distances.
     """
     path, parser = _read_conf(path)
     name = _left_section(parser, path, width)

@@ -34,6 +34,11 @@ class FuseTest(unittest.TestCase):
         self.assertEqual([(o["color"], o["ahead_m"]) for o in objects],
                          [("red", 5.0), ("green", 5.0), ("red", 6.0)])
 
+    def test_keeps_uncalibrated_stereo_off_the_map(self):
+        objects = fuse([observation("red", 1.0, 5.0, source="stereo_uncalibrated"),
+                        observation("green", -1.0, 6.0, source="stereo")])
+        self.assertEqual([item["color"] for item in objects], ["green"])
+
     def test_drops_unranged_and_out_of_bounds_and_sorts_by_distance(self):
         objects = fuse([observation("red", None, None), observation("blue", 0.0, 9.0),
                         observation("green", -3.0, 0.0), observation("red", 0.0, 600.0)])
