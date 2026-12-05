@@ -25,7 +25,8 @@ from camera_preview import (
 )
 from gate import GateSimulation
 from roboat.autonomy.goto import Fix, Guidance, HeadingEstimate, Point, distance_bearing, finite, fix_problem, inside_polygon
-from roboat.autonomy.navigation import read_geofence, read_gps, read_yaw
+import roboat.autonomy.compass as compass
+from roboat.autonomy.navigation import read_geofence, read_gps, read_imu_sample, read_yaw
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, finite, host_alias, lab_route, listener_host, mapping, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
@@ -68,6 +69,7 @@ PAGES = {
     "/gcs-sensors.js": ("gcs-sensors.js", "text/javascript"),
     "/gcs-automation.js": ("gcs-automation.js", "text/javascript"),
     "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
+    "/gcs-compass.js": ("gcs-compass.js", "text/javascript"),
     "/gcs-sensor-settings.js": ("gcs-sensor-settings.js", "text/javascript"),
     "/fonts/InterVariable.woff2": ("fonts/InterVariable.woff2", "font/woff2"),
     "/fonts/JetBrainsMono-Regular.woff2": ("fonts/JetBrainsMono-Regular.woff2", "font/woff2"),
@@ -91,6 +93,7 @@ U92_REPLY = re.compile(rb"OKU ([0-9]{1,6}) (-?[0-9]{1,3}) (-?[0-9]{1,3})\r?\n")
 MOTOR_SETS = ("all", "minn_kota", "u92", "split")
 ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
 GOTO_PERIOD = 0.1
+COMPASS_CALIBRATION_SECONDS = 60.0
 GOTO_HEARTBEAT_TIMEOUT = 1.0
 GOTO_COMMAND_TIMEOUT = 0.3
 GOTO_MAX_RUN = 300.0
@@ -111,7 +114,7 @@ class GoToRun:
     heartbeat: float | None
     last_tick: float
     polygon: tuple
-    estimator: HeadingEstimate = field(default_factory=HeadingEstimate)
+    estimator: HeadingEstimate = field(default_factory=lambda: HeadingEstimate(use_magnetometer=True))
     status: str = "starting"
     reason: str | None = None
     heading: float | None = None
@@ -161,6 +164,13 @@ class Control:
         self.sim_track = deque(maxlen=300)
         self.sim_sequence = 0
         self.geofence_path = None
+        self.compass_path = None
+        self.compass = None
+        self.compass_session = None
+        self.compass_heading = None
+        self.compass_source = None
+        self.compass_reason = "Not calibrated. Start a compass calibration in Settings."
+        self.compass_saved_updates = 0
 
     def _clear_uno(self, reason):
         self.uno_last_ack = None
@@ -471,6 +481,90 @@ class Control:
             "arrival_radius_m": run.guidance.arrival_radius_m if run else 2.0,
         }
 
+    def compass_tick(self, sample, fix):
+        """Collect calibration samples, learn GPS alignment and publish the compass heading."""
+        with self.lock:
+            now = time.time()
+            if sample is None:
+                self.compass_heading = None
+                if self.compass_session is None and self.compass is not None:
+                    self.compass_reason = "No fresh ZED magnetometer data."
+                return
+            source, capture, mag, accel, yaw = sample
+            self.compass_source = source
+            session = self.compass_session
+            if session is not None:
+                if session["samples"] and session["samples"][-1][0] == capture:
+                    return
+                session["samples"].append((capture, mag, accel, yaw))
+                if now - session["started"] >= COMPASS_CALIBRATION_SECONDS:
+                    self.compass_session = None
+                    try:
+                        calibration = compass.fit(session["samples"], now)
+                    except ValueError as error:
+                        self.compass_reason = f"Calibration failed: {error}"
+                        return
+                    self.compass = calibration
+                    self._save_compass()
+                    self.compass_reason = "Calibrated. Drive straight above 0.8 m/s with a GPS fix to align it."
+                return
+            calibration = self.compass
+            if calibration is None:
+                return
+            if (fix is not None and fix.valid and isinstance(fix.speed_mps, (int, float))
+                    and fix.speed_mps > compass.ALIGN_MIN_SPEED_MPS and finite(fix.course_deg)
+                    and finite(yaw) and abs(yaw) < compass.ALIGN_MAX_YAW_DPS and now - fix.capture < 1.0):
+                if calibration.align(mag, accel, fix.course_deg) and (
+                        calibration.alignment_updates - self.compass_saved_updates >= 20):
+                    self._save_compass()
+            self.compass_heading = calibration.heading(mag, accel) if mag is not None else self.compass_heading
+            if calibration.aligned:
+                self.compass_reason = None
+            else:
+                self.compass_reason = (f"Aligning with GPS course: {calibration.alignment_updates}/"
+                                       f"{compass.ALIGN_REQUIRED} straight-line samples.")
+
+    def _save_compass(self):
+        if self.compass_path is not None and self.compass is not None:
+            try:
+                compass.save(self.compass_path, self.compass)
+                self.compass_saved_updates = self.compass.alignment_updates
+            except OSError as error:
+                self.compass_reason = f"Could not save the compass calibration: {error}"
+
+    def compass_start(self):
+        with self.lock:
+            self.compass_session = {"started": time.time(), "samples": []}
+            self.compass_reason = (f"Calibrating: turn the boat slowly through at least one full circle "
+                                   f"over {COMPASS_CALIBRATION_SECONDS:g} s.")
+            return self._compass_state()
+
+    def compass_clear(self):
+        with self.lock:
+            self.compass = self.compass_session = self.compass_heading = None
+            self.compass_reason = "Not calibrated. Start a compass calibration in Settings."
+            if self.compass_path is not None:
+                Path(self.compass_path).unlink(missing_ok=True)
+            return self._compass_state()
+
+    def compass_state(self):
+        with self.lock:
+            return self._compass_state()
+
+    def _compass_state(self):
+        calibration, session = self.compass, self.compass_session
+        return {
+            "calibrated": calibration is not None, "aligned": bool(calibration and calibration.aligned),
+            "heading_deg": None if self.compass_heading is None else round(self.compass_heading, 1),
+            "source": self.compass_source, "reason": self.compass_reason,
+            "calibrating": session is not None,
+            "calibration_elapsed_s": None if session is None else round(time.time() - session["started"], 1),
+            "calibration_seconds": COMPASS_CALIBRATION_SECONDS,
+            "samples": None if session is None else len(session["samples"]),
+            "coverage_deg": None if calibration is None else calibration.coverage_deg,
+            "alignment_updates": None if calibration is None else calibration.alignment_updates,
+        }
+
     def goto_tick(self, *, simulated, fix=None, yaw=None):
         with self.lock:
             if simulated != self.simulated or self.mode_request is not None:
@@ -491,7 +585,8 @@ class Control:
             if simulated:
                 run.heading, run.heading_source = self.sim_heading, "simulation"
             else:
-                run.heading, run.heading_source = run.estimator.update(wall_time, self.nav_fix, yaw)
+                run.heading, run.heading_source = run.estimator.update(
+                    wall_time, self.nav_fix, yaw, self.compass_heading)
             command = run.guidance.step(now, self.nav_fix, run.heading, fix_time=wall_time)
             if command.status in ("stopped", "arrived"):
                 self._end_goto(command.reason, command.status)
@@ -830,6 +925,8 @@ def run_autopilot(control, done, gateway, imu_directory):
             if run is not None:
                 yaw = read_yaw(imu_directory, time.time(), preferred)
         control.goto_tick(simulated=simulated, fix=fix, yaw=yaw)
+        if not simulated or control.compass_session is not None:
+            control.compass_tick(read_imu_sample(imu_directory, time.time()), fix)
         done.wait(max(0, GOTO_PERIOD - (time.monotonic() - started)))
 
 
@@ -947,6 +1044,10 @@ class PilotHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path == "/api/gcs/compass":
+            if self.gcs_host() is not None:
+                self.reply(200, self.server.control.compass_state())
+            return
         if self.path.startswith("/api/gcs/autopilot/"):
             if self.gcs_host() is not None:
                 if self.path == "/api/gcs/autopilot/state":
@@ -1054,6 +1155,9 @@ class PilotHandler(BaseHTTPRequestHandler):
                 return
 
     def do_POST(self):
+        if self.path.startswith("/api/gcs/compass/"):
+            self.compass_post(self.path.removeprefix("/api/gcs/compass/"))
+            return
         if self.path.startswith("/api/gcs/autopilot/"):
             self.autopilot_post(self.path.removeprefix("/api/gcs/autopilot/"))
             return
@@ -1144,6 +1248,23 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(500, {"error": "Could not save sensor positions."})
         else:
             self.reply(200, result)
+
+    def compass_post(self, action):
+        body, body_error = self.gcs_command_body(512, required=False)
+        if action not in ("calibrate", "clear"):
+            self.reply(404, {"error": "Unknown compass route."})
+            return
+        control = self.server.control
+        password = self.headers.get("X-Pilot-Password", "")
+        if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
+            self.reply(401, {"error": "Check the pilot password."})
+            return
+        if not self.gcs_browser_write():
+            return
+        if body_error is not None:
+            self.reply(body_error.status, {"error": body_error.message})
+            return
+        self.reply(200, control.compass_start() if action == "calibrate" else control.compass_clear())
 
     def autopilot_post(self, action):
         body, body_error = self.gcs_command_body(512, required=action in ("goto", "heartbeat"))
@@ -1754,6 +1875,10 @@ def main():
         pilot_password=pilot_password, simulation_only=args.simulation_only,
     )
     control.geofence_path = mounts_path.parent / "autopilot-geofence.json"
+    control.compass_path = mounts_path.parent / "compass-calibration.json"
+    control.compass = compass.load(control.compass_path)
+    if control.compass is not None:
+        control.compass_reason = None if control.compass.aligned else "Calibrated. Drive straight above 0.8 m/s with a GPS fix to align it."
     done = threading.Event()
     sensor_settings = SensorSettingsStore(args.sensor_settings)
     try:

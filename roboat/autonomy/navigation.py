@@ -40,6 +40,21 @@ def read_json(path, limit):
     return json.loads(data)
 
 
+def read_imu_sample(directory, now, sources=("zed1", "zed2")):
+    """Return (source, capture, magnetometer_ut, acceleration_mps2, yaw_rate_dps) from a fresh ZED sidecar."""
+    if directory is None:
+        return None
+    for source in sources:
+        try:
+            data = mapping(read_json(directory / f"{source}-imu.json", 4096))
+        except (OSError, ValueError, RecursionError):
+            continue
+        capture = data.get("capture_seconds")
+        if data.get("valid", True) is True and finite(capture) and now - 0.5 < capture <= now + 0.5:
+            return source, capture, data.get("magnetometer_ut"), data.get("acceleration_mps2"), data.get("yaw_rate_dps")
+    return None
+
+
 def read_yaw(directory, now, preferred=None):
     if directory is None:
         return None
