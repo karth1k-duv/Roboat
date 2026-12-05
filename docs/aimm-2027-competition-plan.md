@@ -88,7 +88,9 @@ Boat frame: X forward, Y to port, Z up, from top-deck center, in inches. The rep
 | NEO-M9N GNSS | Removable, X +26, Z −10 | Practice only: track, ground speed, thrust-to-speed table, checking GPS-free drift. Off the boat for scored runs. | USB | Installed |
 | ESP32 floating sensor and dock receiver | Task hardware | Deploy and Receive. | Wi-Fi to the dock | Planned |
 
-**Compute: the Jetson only.** Every camera, the LiDAR and all autonomy run on the one AGX Orin. No second computer is planned for now.
+**Compute: the Jetson only.** Every camera, the LiDAR and all autonomy run on the one AGX Orin, with the router as the only other network device. No second computer: a Jetson Nano would add a network hop and failure points for little extra processing. The Arduino stays as the motor safety layer (its watchdog stops the motors if the Jetson stalls).
+
+**Rates: every sensor runs as fast as it can.** No camera is slowed down to save processing, because latency matters more. If the Jetson falls behind, the fix is faster processing (GPU, TensorRT, detection on the OAKs), not lower frame rates.
 
 ### Drone (parked for now)
 
@@ -222,7 +224,7 @@ Ask AIMM for these before buying anything: the OS0-32 with its full accessory ki
 | Visual odometry fails on open water | Gyro heading, buoy closing speed and the thrust-to-speed table |
 | AIMM can't supply the LiDAR | ZED depth only (shorter range). Price a smaller LiDAR from the contingency only if trials show range is costing completions |
 | FLIRs can't see buoys | Drop the IR profile and its 35 points. No money is spent on it until contrast is proven |
-| The Jetson can't keep up | Lower rates on the rear ZED and side OAKs, run detection on the OAKs, use TensorRT |
+| The Jetson can't keep up | Every camera stays at its fastest rate (lowest latency). Instead: run detection on the OAKs, use TensorRT and the GPU, and share raw frames instead of re-encoding them |
 | AIMM rules that the IMU or a practice-recorded course plan breaks GPS-agnostic | Search-based transitions from what the cameras see |
 | A sensor drops out mid-run | Each behavior slows, holds or aborts on stale data. Operator STOP and the kill switch are always available |
 
