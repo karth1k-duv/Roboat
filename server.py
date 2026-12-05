@@ -453,7 +453,8 @@ class Control:
         run = self.autopilot
         fix = self.nav_fix
         problem = fix_problem(fix, time.time())
-        position = fix.position if problem is None else None
+        # Show the boat whenever the receiver has a position; the gates only block starting a run.
+        position = fix.position if fix is not None and fix.valid and fix.position.valid else None
         target = run.guidance.target if run else None
         distance, bearing = distance_bearing(position, target) if position and target else (None, None)
         return {
