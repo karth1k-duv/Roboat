@@ -124,6 +124,18 @@ class DeployUnitsTest(unittest.TestCase):
         self.assertLessEqual(set(re.findall(r"\$\{(\w+)\}", unit)), {"ROBOAT_RELEASE"})
         self.assertIn("--revision ${ROBOAT_RELEASE}", start[0])
 
+    def test_zed_frames_reach_perception_at_full_rate_and_raw(self):
+        import camera_preview
+
+        pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
+        perception = (SYSTEMD / "roboat-perception.service").read_text(encoding="utf-8")
+        # The units rely on the defaults: every captured frame, raw BGR, polled every millisecond.
+        self.assertEqual((camera_preview.DEFAULT_EXPORT_FPS, camera_preview.DEFAULT_EXPORT_ENCODING), (0.0, "raw"))
+        for throttle in ("--zed-export-fps", "--zed-export-encoding", "--camera-capture-fps"):
+            self.assertNotIn(throttle, pilot)
+        for throttle in ("--poll-s", "--once"):
+            self.assertNotIn(throttle, perception)
+
     def test_perception_shares_frames_map_and_mounts_with_pilot(self):
         live = (SYSTEMD / "roboat-live.service").read_text(encoding="utf-8").splitlines()
         pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")

@@ -3,14 +3,23 @@
 Run as its own process (python -m roboat.perception.live). It reads the ZED
 frame files that roboat-live exports and the OAK preview JPEG, detects and
 ranges buoys, fuses them, and atomically rewrites the boat map snapshot that
-the server shows. A snapshot is written every cycle; it is invalid with no
-objects when no camera has a fresh frame. A bad frame is counted and logged
-and never stops the loop. This process only reads frames and writes files:
-it never imports server, serial, or actuator code.
+the server shows.
+
+Each camera has its own worker thread. It checks its file's stat every
+--poll-s (default 1 ms), processes a new frame at once, and publishes a fresh
+snapshot as soon as that frame is done, so a buoy reaches the map with the
+least delay. Raw (bgr24) frames are wrapped in place with no decode. A ZED's
+two eyes are detected at the same time on a small per-camera pool. A
+heartbeat at --rate-hz rewrites the snapshot when nothing else has, so with
+no fresh camera the map gets an invalid snapshot with no objects. A bad frame
+is counted and logged and never stops its thread or the others. This process
+only reads frames and writes files: it never imports server, serial, or
+actuator code.
 """
 
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 import logging
 import math
@@ -36,6 +45,9 @@ SNAPSHOT_SOURCE = "perception"
 FUTURE_TOLERANCE_S = 0.25  # the map reader's own tolerance for clock skew
 ERROR_LOG_INTERVAL_S = 5.0
 REPORT_INTERVAL_S = 30.0
+DEFAULT_POLL_S = 0.001
+JOIN_TIMEOUT_S = 5.0
+EYE_WORKERS = 2
 
 
 @dataclass(frozen=True)
@@ -51,7 +63,10 @@ class Frame:
     sequence: int
     capture_seconds: float
     layout: str
-    jpeg: bytes
+    payload: object  # JPEG bytes, or raw BGR rows when encoding is "bgr24" (often a memoryview)
+    encoding: str = "jpeg"
+    width: int | None = None
+    height: int | None = None
 
 
 def build_sources(frames_dir=None, oak_preview=None):
@@ -73,8 +88,22 @@ def _observation_json(observation):
     return data
 
 
+def _signature(status):
+    return status.st_ino, status.st_mtime_ns, status.st_size
+
+
+def _p95(values):
+    values = sorted(values)
+    return round(values[math.ceil(0.95 * len(values)) - 1], 4) if values else None
+
+
 class LiveLoop:
-    """One perception cycle at a time; process(frame) -> observations is injected."""
+    """Shared perception state; process(frame) -> observations is injected.
+
+    Each source is read by one thread at a time (step), while the fused map
+    state, counters, the log and the snapshot file are guarded by one lock.
+    cycle() runs every source once in the calling thread (--once and tests).
+    """
 
     def __init__(self, sources, process, *, output, run_id, revision, max_age_s=0.5, log=None,
                  clock=time.time, timer=time.perf_counter):
@@ -87,120 +116,162 @@ class LiveLoop:
         self.clock = clock
         self.timer = timer
         self.sequence = 0
-        self.stats = {"cycles": 0, "frames": 0, "errors": 0, "stale": 0, "repeats": 0, "write_failures": 0}
-        self.latencies_s = deque(maxlen=200)
+        self.stats = {"cycles": 0, "snapshots": 0, "frames": 0, "errors": 0, "stale": 0, "repeats": 0,
+                      "write_failures": 0}
+        self.latencies_s = deque(maxlen=200)  # wrap or decode + detect + range, per frame
+        self.ages_s = deque(maxlen=200)  # capture to processed; the snapshot is written right after
+        self._lock = threading.RLock()
+        self._last_publish = None  # time.monotonic() of the last snapshot
+        # Per-camera read state: each camera's entries are only touched by that camera's thread.
         self._signatures = {}
         self._last_sequence = {}
         self._jpeg_sequence = {}
-        self._current = {}  # camera -> (capture_seconds, observations)
+        self._current = {}  # camera -> (capture_seconds, observations), guarded by _lock
         self._last_error_log = {}
         self._log = None if log is None else Path(log).open("a", encoding="utf-8", buffering=1)
 
     def close(self):
-        if self._log is not None:
-            self._log.close()
-            self._log = None
+        with self._lock:
+            if self._log is not None:
+                self._log.close()
+                self._log = None
+
+    def _count(self, key):
+        with self._lock:
+            self.stats[key] += 1
 
     def _read(self, source):
         """The source's new frame, or None when absent or unchanged."""
         try:
-            with source.path.open("rb") as handle:
-                status = os.fstat(handle.fileno())
-                signature = (status.st_ino, status.st_mtime_ns, status.st_size)
-                if self._signatures.get(source.camera) == signature:
-                    return None
-                # Remember the file before decoding so a corrupt one is counted once.
-                self._signatures[source.camera] = signature
-                data = handle.read(frames.MAX_FRAME_BYTES + 1)
+            # A stat is the cheap check made every poll; the file is opened only when it changed.
+            signature = _signature(os.stat(source.path))
+            if self._signatures.get(source.camera) == signature:
+                return None
+            # Remember the file before decoding so a corrupt one is counted once.
+            self._signatures[source.camera] = signature
+            data, status = frames.read_bytes(source.path)
         except FileNotFoundError:
             return None
+        # The file read may be newer than the one stat saw; remember what was actually read.
+        self._signatures[source.camera] = _signature(status)
         if source.kind == "jpeg":
-            if len(data) > frames.MAX_FRAME_BYTES or data[:2] != b"\xff\xd8":
+            if data[:2] != b"\xff\xd8":
                 raise ValueError("Preview file is not a JPEG.")
             sequence = self._jpeg_sequence.get(source.camera, -1) + 1
             self._jpeg_sequence[source.camera] = sequence
             return Frame(source.camera, sequence, status.st_mtime_ns / 1e9, "mono", data)
-        header, jpeg = frames.decode_frame(data)
+        header, payload = frames.decode_frame(data)
         if self._last_sequence.get(source.camera) == header["sequence"]:
-            self.stats["repeats"] += 1
+            self._count("repeats")
             return None
         self._last_sequence[source.camera] = header["sequence"]
-        return Frame(source.camera, header["sequence"], float(header["capture_seconds"]), header["layout"], jpeg)
+        return Frame(source.camera, header["sequence"], float(header["capture_seconds"]), header["layout"],
+                     payload, frames.encoding(header), header["width"], header["height"])
 
     def _error(self, camera, error, now):
-        self.stats["errors"] += 1
-        if now - self._last_error_log.get(camera, -math.inf) >= ERROR_LOG_INTERVAL_S:
+        with self._lock:
+            self.stats["errors"] += 1
+            errors = self.stats["errors"]
+            if now - self._last_error_log.get(camera, -math.inf) < ERROR_LOG_INTERVAL_S:
+                return
             self._last_error_log[camera] = now
-            LOGGER.warning("%s frame failed (%d errors so far): %s: %s", camera, self.stats["errors"],
-                           type(error).__name__, error)
+        LOGGER.warning("%s frame failed (%d errors so far): %s: %s", camera, errors, type(error).__name__, error)
 
     def _write_log(self, frame, valid, data):
-        if self._log is None:
-            return
-        try:
-            write_record(self._log, Record(self.run_id, frame.camera, frame.sequence, frame.capture_seconds,
-                                           self.revision, "buoy_detections", valid, data))
-        except (OSError, ValueError) as error:
-            self._error(frame.camera, error, self.clock())
+        with self._lock:
+            if self._log is None:
+                return
+            try:
+                write_record(self._log, Record(self.run_id, frame.camera, frame.sequence, frame.capture_seconds,
+                                               self.revision, "buoy_detections", valid, data))
+            except (OSError, ValueError) as error:
+                self._error(frame.camera, error, self.clock())
 
     def _handle(self, source, now):
+        """Read and process the source's new frame; True when the map state changed."""
         try:
             frame = self._read(source)
         except (OSError, ValueError) as error:
             self._error(source.camera, error, now)
-            return
+            return False
         if frame is None:
-            return
+            return False
         if not now - self.max_age_s <= frame.capture_seconds <= now + FUTURE_TOLERANCE_S:
-            self.stats["stale"] += 1
-            return
+            self._count("stale")
+            return False
         started = self.timer()
         try:
             observations = list(self.process(frame))
         except Exception as error:  # one bad frame must never stop the loop
-            self._current.pop(source.camera, None)
+            with self._lock:
+                self._current.pop(source.camera, None)
             self._error(source.camera, error, now)
             self._write_log(frame, False, {"camera": frame.camera, "frame_sequence": frame.sequence,
                                            "error": f"{type(error).__name__}: {error}"[:300]})
-            return
+            return True
         latency = self.timer() - started
-        self.latencies_s.append(latency)
-        self.stats["frames"] += 1
-        self._current[source.camera] = (frame.capture_seconds, observations)
+        age = max(0.0, self.clock() - frame.capture_seconds)
+        with self._lock:
+            self.latencies_s.append(latency)
+            self.ages_s.append(age)
+            self.stats["frames"] += 1
+            self._current[source.camera] = (frame.capture_seconds, observations)
         self._write_log(frame, True, {
             "camera": frame.camera, "frame_sequence": frame.sequence, "layout": frame.layout,
-            "latency_s": round(latency, 4), "age_s": round(max(0.0, self.clock() - frame.capture_seconds), 4),
+            "latency_s": round(latency, 4), "age_s": round(age, 4),
             "observations": [_observation_json(item) for item in observations]})
+        return True
+
+    def publish(self):
+        """Fuse every fresh camera's latest observations and write one snapshot. Returns the record."""
+        with self._lock:
+            now = self.clock()
+            self._current = {camera: entry for camera, entry in self._current.items()
+                             if now - entry[0] <= self.max_age_s}
+            if self._current:
+                capture = min(entry[0] for entry in self._current.values())
+                objects = fuse([item for _, observations in self._current.values() for item in observations])
+                valid = True
+            else:
+                capture, objects, valid = now, [], False
+            record = snapshot_record(objects, run_id=self.run_id, source=SNAPSHOT_SOURCE, sequence=self.sequence,
+                                     capture_seconds=capture, revision=self.revision, valid=valid)
+            self.sequence += 1
+            self.stats["snapshots"] += 1
+            self._last_publish = time.monotonic()
+            try:
+                write_snapshot(self.output, record)
+            except OSError as error:
+                self.stats["write_failures"] += 1
+                self._error("snapshot", error, now)
+            return record
+
+    def step(self, source):
+        """One poll of one source; publishes right after a frame is processed. True when it did."""
+        if not self._handle(source, self.clock()):
+            return False
+        self.publish()
+        return True
+
+    def heartbeat(self, period_s):
+        """Publish when no snapshot was written for period_s, so a silent camera expires on the map."""
+        with self._lock:
+            due = self._last_publish is None or time.monotonic() - self._last_publish >= period_s
+            if due:
+                self.publish()
+        return due
 
     def cycle(self):
         """Read new frames, process fresh ones, and write one snapshot. Returns the snapshot record."""
         now = self.clock()
-        self.stats["cycles"] += 1
+        self._count("cycles")
         for source in self.sources:
             self._handle(source, now)
-        now = self.clock()
-        self._current = {camera: entry for camera, entry in self._current.items()
-                         if now - entry[0] <= self.max_age_s}
-        if self._current:
-            capture = min(entry[0] for entry in self._current.values())
-            objects = fuse([item for _, observations in self._current.values() for item in observations])
-            valid = True
-        else:
-            capture, objects, valid = now, [], False
-        record = snapshot_record(objects, run_id=self.run_id, source=SNAPSHOT_SOURCE, sequence=self.sequence,
-                                 capture_seconds=capture, revision=self.revision, valid=valid)
-        self.sequence += 1
-        try:
-            write_snapshot(self.output, record)
-        except OSError as error:
-            self.stats["write_failures"] += 1
-            self._error("snapshot", error, now)
-        return record
+        return self.publish()
 
     def summary(self):
-        latencies = sorted(self.latencies_s)
-        p95 = latencies[math.ceil(0.95 * len(latencies)) - 1] if latencies else None
-        return {**self.stats, "latency_p95_s": None if p95 is None else round(p95, 4)}
+        with self._lock:
+            return {**self.stats, "latency_p95_s": _p95(self.latencies_s), "age_p95_s": _p95(self.ages_s)}
 
 
 def decode_jpeg(jpeg):
@@ -213,11 +284,22 @@ def decode_jpeg(jpeg):
     return image
 
 
+def wrap_bgr24(payload, width, height):
+    """A (height, width, 3) uint8 view of raw BGR rows: no copy and no decode."""
+    import numpy as np
+
+    return np.frombuffer(payload, np.uint8).reshape(height, width, 3)
+
+
 class FrameProcessor:
-    """Default process(frame): decode, detect, range, and place in the boat frame."""
+    """Default process(frame): wrap or decode, detect, range, and place in the boat frame.
+
+    Each camera gets its own small thread pool so a ZED's two eyes are
+    detected at once; close() shuts the pools down.
+    """
 
     def __init__(self, config, mounts, models, *, water_z_m=None, decode=decode_jpeg,
-                 stereo=pipeline.process_stereo, mono=pipeline.process_mono):
+                 stereo=pipeline.process_stereo, mono=pipeline.process_mono, eye_workers=EYE_WORKERS):
         self.config = config
         self.mounts = mounts
         self.models = models
@@ -225,35 +307,84 @@ class FrameProcessor:
         self.decode = decode
         self.stereo = stereo
         self.mono = mono
+        self.eye_workers = eye_workers
+        self._executors = {}
+        self._lock = threading.Lock()
+
+    def executor(self, camera):
+        with self._lock:
+            if camera not in self._executors:
+                self._executors[camera] = ThreadPoolExecutor(max_workers=self.eye_workers,
+                                                             thread_name_prefix=f"perception-{camera}-eye")
+            return self._executors[camera]
+
+    def close(self):
+        with self._lock:
+            executors, self._executors = list(self._executors.values()), {}
+        for executor in executors:
+            executor.shutdown(wait=True)
+
+    def image(self, frame):
+        if frame.encoding == "bgr24":
+            return wrap_bgr24(frame.payload, frame.width, frame.height)
+        return self.decode(frame.payload)
 
     def __call__(self, frame):
-        image = self.decode(frame.jpeg)
+        image = self.image(frame)
         height, width = image.shape[:2]
         mount = self.mounts[frame.camera]
         if frame.layout == "side_by_side":
             model = self.models.model(frame.camera, width // 2, height)
             rectifier = self.models.stereo(frame.camera, width // 2, height)
-            return self.stereo(image, frame.camera, model, mount, self.config, rectifier=rectifier)
+            return self.stereo(image, frame.camera, model, mount, self.config, rectifier=rectifier,
+                               executor=self.executor(frame.camera))
         model = self.models.model(frame.camera, width, height)
         return self.mono(image, frame.camera, model, mount, self.config, water_z_m=self.water_z_m)
 
 
-def run(loop, stop, *, rate_hz, once=False, monotonic=time.monotonic):
-    period = 1.0 / rate_hz
-    last_report = monotonic()
+def _worker(loop, source, stop, poll_s):
+    """Poll one source until stop; a new frame is processed and published as soon as it appears."""
     while not stop.is_set():
-        started = monotonic()
+        try:
+            busy = loop.step(source)
+        except Exception as error:  # never let one camera's thread die
+            loop._error(source.camera, error, loop.clock())
+            busy = False
+        if not busy:
+            stop.wait(poll_s)
+
+
+def run(loop, stop, *, rate_hz, poll_s=DEFAULT_POLL_S, once=False, monotonic=time.monotonic):
+    """Run until stop: one worker thread per source plus a heartbeat here. once runs a single cycle."""
+    if once:
         try:
             loop.cycle()
-        except Exception:  # keep running; the next cycle rewrites the snapshot
+        except Exception:
             loop.stats["errors"] += 1
             LOGGER.exception("Perception cycle failed")
-        if once:
-            break
-        if started - last_report >= REPORT_INTERVAL_S:
-            last_report = started
-            LOGGER.info("perception %s", loop.summary())
-        stop.wait(max(0.0, period - (monotonic() - started)))
+        return
+    workers = [threading.Thread(target=_worker, args=(loop, source, stop, poll_s), daemon=True,
+                                name=f"perception-{source.camera}") for source in loop.sources]
+    for worker in workers:
+        worker.start()
+    period = 1.0 / rate_hz
+    last_report = monotonic()
+    try:
+        while not stop.wait(period):
+            try:
+                loop.heartbeat(period)
+            except Exception:  # keep running; the next heartbeat or frame rewrites the snapshot
+                loop._count("errors")
+                LOGGER.exception("Perception heartbeat failed")
+            if monotonic() - last_report >= REPORT_INTERVAL_S:
+                last_report = monotonic()
+                LOGGER.info("perception %s", loop.summary())
+    finally:
+        stop.set()
+        for worker in workers:
+            worker.join(JOIN_TIMEOUT_S)
+            if worker.is_alive():
+                LOGGER.warning("perception: %s did not stop within %g s", worker.name, JOIN_TIMEOUT_S)
 
 
 def _positive(text):
@@ -286,11 +417,14 @@ def parse_args(argv=None):
     parser.add_argument("--deck-above-water-m", type=_positive, help="enables water-plane ranging on mono images")
     parser.add_argument("--output", type=Path, required=True, help="boat map snapshot (one JSONL line)")
     parser.add_argument("--log", type=Path, help="append per-frame buoy_detections records here")
-    parser.add_argument("--rate-hz", type=_positive, default=10.0)
+    parser.add_argument("--rate-hz", type=_positive, default=10.0,
+                        help="heartbeat: rewrite the snapshot at least this often when no frame arrives (default 10)")
+    parser.add_argument("--poll-s", type=_positive, default=DEFAULT_POLL_S,
+                        help="how often each camera thread checks its file for a new frame (default 0.001)")
     parser.add_argument("--max-age-s", type=_positive, default=0.5)
     parser.add_argument("--run-id", default="live")
     parser.add_argument("--revision", default=os.environ.get("ROBOAT_RELEASE") or "working-tree")
-    parser.add_argument("--once", action="store_true", help="run one cycle and exit")
+    parser.add_argument("--once", action="store_true", help="read every source once, write one snapshot, and exit")
     args = parser.parse_args(argv)
     if args.frames is None and args.oak_preview is None:
         parser.error("give --frames and/or --oak-preview")
@@ -298,6 +432,8 @@ def parse_args(argv=None):
         parser.error("--oak-hfov-deg must be below 180")
     if args.rate_hz > 60:
         parser.error("--rate-hz must be at most 60")
+    if args.poll_s > 1:
+        parser.error("--poll-s must be at most 1")
     if args.max_age_s > 2:
         parser.error("--max-age-s must be at most 2 (the map reader drops older snapshots)")
     cameras = [camera for camera, _ in args.zed_calibration]
@@ -317,6 +453,14 @@ def load_mount_config(path, fallback=DEFAULT_MOUNTS):
         return load_mounts(fallback)
 
 
+def detector_backend():
+    """The detector backend for the startup log; never fails startup."""
+    try:
+        return detector.backend()
+    except ImportError as error:
+        return f"unavailable ({error})"
+
+
 def main(argv=None):
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -328,16 +472,19 @@ def main(argv=None):
     models = pipeline.ModelSource(zed_calibrations=dict(args.zed_calibration), zed_lens=args.zed_lens,
                                   oak_hfov_deg=args.oak_hfov_deg)
     water_z = None if args.deck_above_water_m is None else -args.deck_above_water_m
-    loop = LiveLoop(sources, FrameProcessor(config, mounts, models, water_z_m=water_z), output=args.output,
-                    run_id=args.run_id, revision=args.revision, max_age_s=args.max_age_s, log=args.log)
+    processor = FrameProcessor(config, mounts, models, water_z_m=water_z)
+    loop = LiveLoop(sources, processor, output=args.output, run_id=args.run_id, revision=args.revision,
+                    max_age_s=args.max_age_s, log=args.log)
     stop = threading.Event()
     previous = {signum: signal.signal(signum, lambda *_: stop.set()) for signum in (signal.SIGTERM, signal.SIGINT)}
     try:
-        LOGGER.info("perception: %s -> %s", ", ".join(str(source.path) for source in sources), args.output)
-        run(loop, stop, rate_hz=args.rate_hz, once=args.once)
+        LOGGER.info("perception: %s -> %s (detector backend %s)", ", ".join(str(source.path) for source in sources),
+                    args.output, detector_backend())
+        run(loop, stop, rate_hz=args.rate_hz, poll_s=args.poll_s, once=args.once)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        processor.close()
         loop.close()
         LOGGER.info("perception stopped %s", loop.summary())
     return 0

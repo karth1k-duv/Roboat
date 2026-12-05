@@ -1,8 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from roboat.core.mounts import load_config as load_mounts
 from roboat.perception import detector, pipeline
@@ -114,6 +117,34 @@ class ShapeChecksTest(unittest.TestCase):
                                   MOUNTS["zed_front"], CONFIG)
 
 
+class DetectEyesTest(unittest.TestCase):
+    def test_the_right_eye_runs_on_the_executor_while_this_thread_does_the_left(self):
+        threads = {}
+
+        def detect(image, config):
+            threads[image] = threading.current_thread().name
+            return [image]
+
+        with mock.patch.object(detector, "detect", detect):
+            self.assertEqual(pipeline.detect_eyes("left", "right", CONFIG), (["left"], ["right"]))
+            self.assertEqual(threads["left"], threads["right"])
+            with ThreadPoolExecutor(max_workers=2, thread_name_prefix="eyes") as executor:
+                self.assertEqual(pipeline.detect_eyes("left", "right", CONFIG, executor=executor),
+                                 (["left"], ["right"]))
+        self.assertEqual(threads["left"], threading.current_thread().name)
+        self.assertTrue(threads["right"].startswith("eyes"))
+
+    def test_an_eye_failure_is_raised(self):
+        def detect(image, config):
+            if image == "right":
+                raise RuntimeError("right eye failed")
+            return []
+
+        with mock.patch.object(detector, "detect", detect), ThreadPoolExecutor(max_workers=2) as executor:
+            with self.assertRaisesRegex(RuntimeError, "right eye failed"):
+                pipeline.detect_eyes("left", "right", CONFIG, executor=executor)
+
+
 class ModelSourceTest(unittest.TestCase):
     def test_nominal_models_by_camera(self):
         models = pipeline.ModelSource(zed_lens="4mm", oak_hfov_deg=90)
@@ -153,6 +184,10 @@ class ProcessPixelTest(unittest.TestCase):
         self.assertEqual(by_label["red"].range_source, "stereo_uncalibrated")
         self.assertLess(abs(by_label["red"].depth_m - expected) / expected, 0.05)
         self.assertIsNone(by_label["green"].depth_m)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            concurrent = pipeline.process_stereo(sbs, "zed_front", model, MOUNTS["zed_front"], CONFIG,
+                                                 executor=executor)
+        self.assertEqual(concurrent, observations)
 
     def test_executor_and_rectifier_size_check(self):
         from concurrent.futures import ThreadPoolExecutor

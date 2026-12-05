@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -5,6 +6,7 @@ from pathlib import Path
 import signal
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -33,6 +35,30 @@ def put_frame(directory, camera, sequence, capture, layout="side_by_side", paylo
     header = {"camera": camera, "sequence": sequence, "capture_seconds": capture,
               "width": 1280, "height": 360, "layout": layout}
     frames.write_frame(Path(directory) / f"{camera}.rbf", header, fake_jpeg(payload + sequence))
+
+
+def put_frame_retry(*args, **kwargs):
+    """put_frame while a worker thread may hold the file open (Windows refuses to replace an open file)."""
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            return put_frame(*args, **kwargs)
+        except PermissionError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.005)
+
+
+def wait_for(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if predicate():
+                return True
+        except (OSError, ValueError, StopIteration):  # a snapshot being replaced at this instant
+            pass
+        time.sleep(0.005)
+    return False
 
 
 def buoy(camera, label="red", starboard=1.0, ahead=5.0, score=0.9):
@@ -207,12 +233,48 @@ class LiveLoopTest(unittest.TestCase):
         self.assertEqual(loop.stats["write_failures"], 1)
         self.assertEqual(loop.summary()["cycles"], 1)
 
+    def test_raw_frames_carry_their_encoding_and_size(self):
+        header = {"camera": "zed_front", "sequence": 1, "capture_seconds": T0, "width": 4, "height": 2,
+                  "layout": "side_by_side", "encoding": "bgr24"}
+        frames.write_frame(self.dir / "zed_front.rbf", header, bytes(range(24)))
+        self.assertTrue(self.make_loop().cycle().valid)
+        (frame,) = self.process.calls
+        self.assertEqual((frame.encoding, frame.width, frame.height), ("bgr24", 4, 2))
+        self.assertEqual(bytes(frame.payload), bytes(range(24)))
+
+    def test_step_publishes_as_soon_as_a_frame_is_processed(self):
+        loop = self.make_loop()
+        (front, rear) = loop.sources
+        self.assertFalse(loop.step(front))
+        self.assertFalse(self.output.exists(), "nothing new, nothing written")
+        put_frame(self.dir, "zed_front", 1, T0)
+        self.assertTrue(loop.step(front))
+        record = self.snapshot()
+        self.assertTrue(record.valid)
+        self.assertEqual(record.data["objects"][0]["cameras"], ["zed_front"])
+        self.assertFalse(loop.step(front))
+        put_frame(self.dir, "zed_rear", 1, T0)
+        self.process.results[("zed_rear", 1)] = [buoy("zed_rear", "green", -2.0, -4.0)]
+        self.assertTrue(loop.step(rear))
+        self.assertEqual(sorted(item["color"] for item in self.snapshot().data["objects"]), ["green", "red"])
+        self.assertEqual((loop.stats["snapshots"], loop.stats["frames"]), (2, 2))
+
+    def test_heartbeat_publishes_only_when_nothing_else_did(self):
+        loop = self.make_loop()
+        self.assertTrue(loop.heartbeat(10.0))
+        self.assertFalse(self.snapshot().valid)
+        self.assertFalse(loop.heartbeat(10.0))
+        self.assertTrue(loop.heartbeat(0.0))
+        self.assertEqual(self.snapshot().sequence, 1)
+
     def test_summary_reports_latency(self):
         loop = self.make_loop(timer=iter([0.0, 0.02, 1.0, 1.04]).__next__)
         put_frame(self.dir, "zed_front", 1, T0)
         put_frame(self.dir, "zed_rear", 1, T0)
         loop.cycle()
-        self.assertEqual(loop.summary()["latency_p95_s"], 0.04)
+        summary = loop.summary()
+        self.assertEqual(summary["latency_p95_s"], 0.04)
+        self.assertEqual(summary["age_p95_s"], 0.0)
 
 
 class RunTest(unittest.TestCase):
@@ -223,11 +285,95 @@ class RunTest(unittest.TestCase):
         self.assertEqual(loop.cycle.call_count, 1)
         self.assertEqual(loop.stats["errors"], 1)
 
-    def test_stops_when_the_event_is_set(self):
-        stop = threading.Event()
-        loop = SimpleNamespace(stats={"errors": 0}, cycle=mock.Mock(side_effect=lambda: stop.set()))
-        live.run(loop, stop, rate_hz=1)
-        self.assertEqual(loop.cycle.call_count, 1)
+
+
+class ThreadedRunTest(unittest.TestCase):
+    """The real worker threads and heartbeat, on real files and the real clock."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.output = self.dir / "boat-map.jsonl"
+        self.process = FakeProcess()
+        self.loop = live.LiveLoop(live.build_sources(self.dir), self.process, output=self.output,
+                                  run_id="test", revision="abc123")
+        self.addCleanup(self.loop.close)
+        self.stop = threading.Event()
+        self.runner = threading.Thread(target=live.run, args=(self.loop, self.stop),
+                                       kwargs={"rate_hz": 20, "poll_s": 0.001})
+
+    def start(self):
+        self.runner.start()
+        self.addCleanup(self.finish)
+
+    def finish(self):
+        self.stop.set()
+        self.runner.join(5)
+        self.assertFalse(self.runner.is_alive())
+        self.assertEqual([thread.name for thread in threading.enumerate()
+                          if thread.name.startswith("perception-")], [])
+
+    def snapshot(self):
+        return json.loads(self.output.read_text(encoding="utf-8"))
+
+    def quiet(self):
+        # On Windows a snapshot cannot be replaced while this test reads it; that is counted and logged.
+        self.enterContext(mock.patch.object(live.LOGGER, "disabled", True))
+
+    def test_heartbeat_writes_an_invalid_snapshot_without_fresh_frames(self):
+        self.quiet()
+        self.start()
+        self.assertTrue(wait_for(lambda: self.loop.stats["snapshots"] >= 3))
+        record = self.snapshot()
+        self.assertEqual((record["valid"], record["data"]), (False, {"objects": []}))
+        self.assertEqual(self.process.calls, [])
+
+    def test_each_camera_is_processed_by_its_own_thread_and_published_at_once(self):
+        self.quiet()
+        self.start()
+        put_frame_retry(self.dir, "zed_front", 1, time.time())
+        self.assertTrue(wait_for(lambda: self.snapshot()["valid"]))
+        threads = {}
+        original = self.process.__call__
+
+        def record_thread(frame):
+            threads.setdefault(frame.camera, threading.current_thread().name)
+            return original(frame)
+
+        self.loop.process = record_thread
+        self.process.results[("zed_rear", 1)] = [buoy("zed_rear", "green", -2.0, -4.0)]
+        put_frame_retry(self.dir, "zed_front", 2, time.time())
+        put_frame_retry(self.dir, "zed_rear", 1, time.time())
+        self.assertTrue(wait_for(lambda: sorted(item["color"] for item in self.snapshot()["data"]["objects"])
+                                 == ["green", "red"]))
+        self.assertEqual(threads, {"zed_front": "perception-zed_front", "zed_rear": "perception-zed_rear"})
+        self.stop.set()
+        self.runner.join(5)
+        self.assertGreaterEqual(self.loop.stats["frames"], 3)
+        self.assertLessEqual(self.loop.summary()["age_p95_s"], 1.0)
+
+    def test_a_failing_camera_never_stops_the_other_or_itself(self):
+        def process(frame):
+            if frame.camera == "zed_front" and frame.sequence < 3:
+                raise RuntimeError("bad frame")
+            return [buoy(frame.camera, "green" if frame.camera == "zed_rear" else "red")]
+
+        self.loop.process = process
+        self.start()
+        with self.assertLogs("roboat.perception.live", "WARNING"):
+            put_frame_retry(self.dir, "zed_front", 1, time.time())
+            self.assertTrue(wait_for(lambda: self.loop.stats["errors"] >= 1))
+            put_frame_retry(self.dir, "zed_rear", 1, time.time())
+            self.assertTrue(wait_for(lambda: [item["color"] for item in self.snapshot()["data"]["objects"]]
+                                     == ["green"]))
+            put_frame_retry(self.dir, "zed_front", 2, time.time())
+            self.assertTrue(wait_for(lambda: self.loop.stats["errors"] >= 2))
+        self.quiet()
+        put_frame_retry(self.dir, "zed_front", 3, time.time())
+        put_frame_retry(self.dir, "zed_rear", 2, time.time())
+        self.assertTrue(wait_for(lambda: sorted(item["color"] for item in self.snapshot()["data"]["objects"])
+                                 == ["green", "red"]))
 
 
 class FrameProcessorTest(unittest.TestCase):
@@ -236,16 +382,38 @@ class FrameProcessorTest(unittest.TestCase):
         models = SimpleNamespace(model=lambda camera, w, h: (camera, w, h),
                                  stereo=lambda camera, w, h: ("rectifier", camera, w, h))
         processor = live.FrameProcessor(
-            "config", {"zed_front": "front mount", "oak": "oak mount"}, models, water_z_m=-0.4,
+            "config", {"zed_front": "front mount", "zed_rear": "rear mount", "oak": "oak mount"}, models,
+            water_z_m=-0.4,
             decode=lambda jpeg: SimpleNamespace(shape=(360, 1280, 3)),
-            stereo=lambda *args, rectifier: calls.append(("stereo", args, rectifier)) or [],
+            stereo=lambda *args, rectifier, executor: calls.append(("stereo", args, rectifier, executor)) or [],
             mono=lambda *args, water_z_m: calls.append(("mono", args, water_z_m)) or [])
+        self.addCleanup(processor.close)
         processor(live.Frame("zed_front", 1, T0, "side_by_side", b""))
         processor(live.Frame("oak", 1, T0, "mono", b""))
+        processor(live.Frame("zed_front", 2, T0, "side_by_side", b""))
+        processor(live.Frame("zed_rear", 1, T0, "side_by_side", b""))
         self.assertEqual(calls[0][1][1:4], ("zed_front", ("zed_front", 640, 360), "front mount"))
         self.assertEqual(calls[0][2], ("rectifier", "zed_front", 640, 360))
         self.assertEqual(calls[1][1][1:4], ("oak", ("oak", 1280, 360), "oak mount"))
         self.assertEqual(calls[1][2], -0.4)
+        # Each ZED has its own two-worker pool for its eyes, kept across frames.
+        self.assertIsInstance(calls[0][3], ThreadPoolExecutor)
+        self.assertIs(calls[2][3], calls[0][3])
+        self.assertIsNot(calls[3][3], calls[0][3])
+        self.assertEqual(calls[0][3]._max_workers, 2)
+        processor.close()
+        self.assertTrue(calls[0][3]._shutdown)
+
+    @unittest.skipUnless(HAVE_CV, "needs numpy and OpenCV")
+    def test_raw_frames_are_wrapped_without_a_copy_or_decode(self):
+        image = np.arange(2 * 4 * 3, dtype=np.uint8).reshape(2, 4, 3)
+        payload = memoryview(bytearray(image.tobytes()))
+        wrapped = live.wrap_bgr24(payload, 4, 2)
+        self.assertTrue(np.array_equal(wrapped, image))
+        self.assertTrue(np.shares_memory(wrapped, np.frombuffer(payload, np.uint8)))
+        processor = live.FrameProcessor("config", {}, None, decode=mock.Mock(side_effect=AssertionError))
+        self.assertTrue(np.array_equal(processor.image(live.Frame("zed_front", 1, T0, "side_by_side", payload,
+                                                                  "bgr24", 4, 2)), image))
 
     @unittest.skipUnless(HAVE_CV, "needs numpy and OpenCV")
     def test_default_processor_on_a_real_jpeg(self):
@@ -261,8 +429,18 @@ class FrameProcessorTest(unittest.TestCase):
         processor = live.FrameProcessor(detector.load_config(root / "config" / "buoy-colors.json"),
                                         load_mounts(root / "config" / "sensor-mounts.json").mounts,
                                         pipeline.ModelSource())
+        self.addCleanup(processor.close)
         (item,) = processor(live.Frame("zed_front", 1, T0, "side_by_side", jpeg.tobytes()))
         self.assertEqual((item.label, item.range_source), ("red", "stereo_uncalibrated"))  # nominal model
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "zed_front.rbf"
+            frames.write_frame(path, {"camera": "zed_front", "sequence": 2, "capture_seconds": T0, "width": 1280,
+                                      "height": 360, "layout": "side_by_side", "encoding": "bgr24"}, sbs)
+            header, payload = frames.read_frame(path)
+        (raw,) = processor(live.Frame("zed_front", 2, T0, "side_by_side", payload, frames.encoding(header),
+                                      header["width"], header["height"]))
+        self.assertEqual((raw.label, raw.range_source), ("red", "stereo_uncalibrated"))
+        self.assertAlmostEqual(raw.depth_m, item.depth_m, delta=0.05 * item.depth_m)
         with self.assertRaisesRegex(ValueError, "did not decode"):
             processor(live.Frame("zed_front", 2, T0, "side_by_side", fake_jpeg()))
 
@@ -276,6 +454,7 @@ class ArgsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ROBOAT_RELEASE": "rel-7"}):
             args = live.parse_args(["--frames", "/run/roboat-frames", "--output", "map.jsonl"])
         self.assertEqual((args.rate_hz, args.max_age_s, args.run_id, args.zed_lens), (10.0, 0.5, "live", "2.1mm"))
+        self.assertEqual(args.poll_s, 0.001)
         self.assertEqual(args.revision, "rel-7")
         self.assertEqual(args.colors, live.DEFAULT_COLORS)
         self.assertTrue(args.colors.is_file())
@@ -301,6 +480,8 @@ class ArgsTest(unittest.TestCase):
             ["--frames", "f", "--output", "m", "--zed-calibration", "zed_front=a", "--zed-calibration", "zed_front=b"],
             ["--frames", "f", "--output", "m", "--rate-hz", "0"],
             ["--frames", "f", "--output", "m", "--rate-hz", "100"],
+            ["--frames", "f", "--output", "m", "--poll-s", "0"],
+            ["--frames", "f", "--output", "m", "--poll-s", "2"],
             ["--frames", "f", "--output", "m", "--max-age-s", "3"],
             ["--frames", "f", "--output", "m", "--max-age-s", "nan"],
             ["--frames", "f", "--output", "m", "--oak-hfov-deg", "180"],
@@ -324,6 +505,31 @@ class MainTest(unittest.TestCase):
             self.assertIs(signal.getsignal(signal.SIGINT), before)
             record = json.loads(output.read_text(encoding="utf-8"))
         self.assertEqual((record["kind"], record["valid"], record["revision"]), ("boat_map", False, "abc"))
+
+    def test_sigterm_stops_the_threads_and_restores_the_handlers(self, _):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "boat-map.jsonl"
+            before = signal.getsignal(signal.SIGTERM)
+
+            def terminate_when_installed():
+                deadline = time.monotonic() + 10
+                while signal.getsignal(signal.SIGTERM) is before and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                if signal.getsignal(signal.SIGTERM) is not before:
+                    wait_for(output.exists)
+                    signal.raise_signal(signal.SIGTERM)
+
+            sender = threading.Thread(target=terminate_when_installed)
+            sender.start()
+            with self.assertLogs("roboat.perception.live", "INFO") as logs:
+                self.assertEqual(live.main(["--frames", tmp, "--output", str(output), "--revision", "abc"]), 0)
+            sender.join(10)
+            self.assertIs(signal.getsignal(signal.SIGTERM), before)
+            self.assertFalse(json.loads(output.read_text(encoding="utf-8"))["valid"])
+        self.assertEqual([thread.name for thread in threading.enumerate() if thread.name.startswith("perception-")],
+                         [])
+        self.assertTrue(any("detector backend" in line for line in logs.output))
+        self.assertTrue(any("perception stopped" in line for line in logs.output))
 
     def test_missing_mounts_file_falls_back_to_the_repository_default(self, _):
         with tempfile.TemporaryDirectory() as tmp:

@@ -72,24 +72,27 @@ class ServerMainTest(unittest.TestCase):
 
     def test_zed_frame_export_is_off_unless_a_frame_directory_is_set(self):
         for kwargs in self.run_cameras(None):
-            self.assertFalse({"frame_export", "camera_id", "export_fps"} & kwargs.keys())
+            self.assertFalse({"frame_export", "camera_id", "export_fps", "export_encoding"} & kwargs.keys())
 
     def test_zed_frame_directory_names_each_export_by_mount_id(self):
         frames = self.directory / "frames"
-        for environment, flags, rate in (
-            (None, ("--zed-frame-dir", str(frames)), 10.0),
-            ({"ROBOAT_ZED_FRAME_DIR": str(frames)}, ("--zed-export-fps", "4"), 4.0),
+        for environment, flags, rate, encoding in (
+            (None, ("--zed-frame-dir", str(frames)), 0.0, "raw"),
+            ({"ROBOAT_ZED_FRAME_DIR": str(frames)}, ("--zed-export-fps", "4", "--zed-export-encoding", "jpeg"),
+             4.0, "jpeg"),
         ):
             with self.subTest(flags=flags):
                 front, rear = self.run_cameras(environment, *flags)
-                self.assertEqual((front["frame_export"], front["camera_id"], front["export_fps"]),
-                                 (frames / "zed_front.rbf", "zed_front", rate))
+                self.assertEqual((front["frame_export"], front["camera_id"], front["export_fps"],
+                                  front["export_encoding"]),
+                                 (frames / "zed_front.rbf", "zed_front", rate, encoding))
                 self.assertEqual((rear["frame_export"], rear["camera_id"]), (frames / "zed_rear.rbf", "zed_rear"))
 
-    def test_zed_export_rate_is_limited_to_15_fps(self):
-        for rate in ("0.5", "16"):
+    def test_zed_export_options_are_validated(self):
+        for flag, rate in (("--zed-export-fps", "0.5"), ("--zed-export-fps", "121"), ("--zed-export-fps", "-1"),
+                           ("--zed-export-fps", "nan"), ("--zed-export-encoding", "png")):
             with self.subTest(rate=rate), self.assertRaises(SystemExit), redirect_stderr(StringIO()):
-                self.run_main(None, "--zed-export-fps", rate)
+                self.run_main(None, flag, rate)
 
     def test_uses_systemd_state_and_cache_directories(self):
         self.run_main(self.service_environment)

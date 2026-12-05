@@ -75,24 +75,32 @@ def split_stereo(sbs):
     return sbs[:, :half], sbs[:, half:]
 
 
+def detect_eyes(left, right, config, *, executor=None):
+    """Detections in both eyes; with an executor the right eye runs on it while this thread does the left.
+
+    OpenCV releases the GIL, so the two eyes really run at once. The results
+    are the same either way.
+    """
+    if executor is None:
+        return detector.detect(left, config), detector.detect(right, config)
+    right_future = executor.submit(detector.detect, right, config)
+    left_detections = detector.detect(left, config)
+    return left_detections, right_future.result()
+
+
 def process_stereo(sbs_bgr, camera, model, mount, config, *, rectifier=None, executor=None):
     """Observations from a ZED side-by-side frame; model is the one-eye (left) model.
 
     rectifier: a stereo.StereoRectifier for this eye size (ModelSource.stereo);
-    without one, the pinhole fallback for model. executor: optional, detects
-    the right eye on it while this thread detects the left.
+    without one, the pinhole fallback for model. executor (a
+    concurrent.futures.Executor) detects the two eyes concurrently.
     """
     left, right = split_stereo(sbs_bgr)
     _check_model(model, left.shape[1], left.shape[0])
     if rectifier is not None and (rectifier.width, rectifier.height) != (left.shape[1], left.shape[0]):
         raise ValueError(f"Stereo rectifier is {rectifier.width}x{rectifier.height} "
                          f"but the eye is {left.shape[1]}x{left.shape[0]}.")
-    if executor is None:
-        left_detections, right_detections = detector.detect(left, config), detector.detect(right, config)
-    else:
-        pending = executor.submit(detector.detect, right, config)
-        left_detections = detector.detect(left, config)
-        right_detections = pending.result()
+    left_detections, right_detections = detect_eyes(left, right, config, executor=executor)
     return range_stereo(left_detections, right_detections, camera, model, mount, config, rectifier=rectifier)
 
 

@@ -3,13 +3,22 @@ import io
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 import threading
 import unittest
 from unittest import mock
+import zlib
 
 from roboat.core.records import read_records
 from roboat.perception import frames, record
+
+try:
+    import cv2
+    import numpy as np
+    HAVE_CV = True
+except ImportError:
+    HAVE_CV = False
 
 
 def jpeg(tag):
@@ -62,6 +71,36 @@ class RecorderTest(unittest.TestCase):
                                       "mode": "HD720"})
         self.assertEqual([item.sequence for item in rest], [1, 2])
         self.assertEqual(recorder.counts()["saved"], {"zed_front": 2, "zed_rear": 1})
+
+    def test_raw_frames_are_saved_as_lossless_png(self):
+        recorder = self.recorder(["zed_front"])
+        width, height = 6, 2
+        pixels = bytes((7 * index) % 256 for index in range(width * height * 3))
+        header = {"camera": "zed_front", "sequence": 4, "capture_seconds": 1.5, "width": width, "height": height,
+                  "layout": "side_by_side", "encoding": "bgr24"}
+        frames.write_frame(self.frames / "zed_front.rbf", header, pixels)
+        self.assertEqual(recorder.poll(), 1)
+        recorder.close()
+        png = (self.out / "zed_front" / "4.png").read_bytes()
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(self.index()[0].data["path"], "zed_front/4.png")
+        # Decode the PNG by hand (stdlib): one IDAT, filter byte 0 per row, RGB order.
+        self.assertEqual(struct.unpack(">II", png[16:24]), (width, height))
+        start = png.index(b"IDAT")
+        length = struct.unpack(">I", png[start - 4:start])[0]
+        rows = zlib.decompress(png[start + 4:start + 4 + length])
+        stride = width * 3
+        rgb = b"".join(rows[row * (stride + 1) + 1:(row + 1) * (stride + 1)] for row in range(height))
+        self.assertTrue(all(rows[row * (stride + 1)] == 0 for row in range(height)))
+        bgr = bytearray(rgb)
+        bgr[0::3], bgr[2::3] = rgb[2::3], rgb[0::3]
+        self.assertEqual(bytes(bgr), pixels)
+
+    @unittest.skipUnless(HAVE_CV, "needs numpy and OpenCV")
+    def test_raw_png_decodes_in_opencv_like_the_frame(self):
+        image = (np.arange(40 * 64 * 3) % 251).astype(np.uint8).reshape(40, 64, 3)
+        png = record.png_from_bgr24(64, 40, memoryview(image).cast("B"))
+        self.assertTrue(np.array_equal(cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR), image))
 
     def test_skips_repeated_sequences(self):
         recorder = self.recorder(["zed_front"])

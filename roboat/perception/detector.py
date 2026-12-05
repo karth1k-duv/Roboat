@@ -4,18 +4,26 @@ The thresholds live in a versioned JSON file (config/buoy-colors.json) so
 they can be tuned on recorded video. Only solid-colored buoys are found here:
 black or zebra-striped buoys and the case need the learned model later.
 Config loading is pure Python; detect() imports numpy and OpenCV lazily.
+
+When OpenCV is built with CUDA and sees a device, the color conversion,
+thresholds and morphology run on the GPU and only the masks come back for
+the blob step; any CUDA error switches to the CPU for good. backend() says
+which one is in use.
 """
 
 from dataclasses import dataclass
 import json
+import logging
 import math
 from pathlib import Path
 import re
+import threading
 
 from roboat.core.map_snapshot import MAP_KINDS
 from roboat.perception.types import Detection
 
 
+LOGGER = logging.getLogger("roboat.perception.detector")
 CLASS_NAME = re.compile(r"[a-z][a-z0-9_]{0,23}")
 TOP_KEYS = frozenset({"version", "note", "min_area_px", "min_fill", "aspect_range", "max_area_fraction",
                       "ignore_above_fraction", "morph_kernel_px", "max_per_class", "classes"})
@@ -176,19 +184,60 @@ def accept_blob(width, height, area, config, image_area):
     return fill
 
 
-def detect(bgr, config):
-    """Detections in a BGR uint8 image, at most max_per_class per class, best first."""
-    import cv2
-    import numpy as np
+_backend_lock = threading.Lock()
+_backend = None  # "cuda" or "cpu" once decided
+_gpu_cache = threading.local()  # per-thread CUDA filters and masks; filter objects are not shared across threads
 
-    if getattr(bgr, "ndim", None) != 3 or bgr.shape[2] != 3 or bgr.dtype != np.uint8:
-        raise ValueError("detect() needs a BGR uint8 image of shape (height, width, 3).")
-    height, width = bgr.shape[:2]
+
+def cuda_usable(cv2):
+    """True when this OpenCV build has CUDA and sees at least one device."""
+    cuda = getattr(cv2, "cuda", None)
+    if cuda is None or not hasattr(cv2, "cuda_GpuMat"):
+        return False
+    try:
+        return cuda.getCudaEnabledDeviceCount() > 0
+    except Exception:  # a build without the CUDA runtime raises here
+        return False
+
+
+def backend():
+    """"cuda" when detection runs on the GPU, else "cpu"."""
+    global _backend
+    if _backend is None:
+        import cv2
+
+        with _backend_lock:
+            if _backend is None:
+                cv2.setUseOptimized(True)
+                _backend = "cuda" if cuda_usable(cv2) else "cpu"
+    return _backend
+
+
+def reset_backend():
+    """Decide the backend again on the next detect() (tests and the bench)."""
+    global _backend, _gpu_cache
+    with _backend_lock:
+        _backend = None
+        _gpu_cache = threading.local()
+
+
+def _disable_cuda(error):
+    global _backend
+    with _backend_lock:
+        if _backend == "cpu":
+            return
+        _backend = "cpu"
+    LOGGER.warning("CUDA detection failed, using the CPU from now on: %s: %s", type(error).__name__, error)
+
+
+def _kernel(cv2, size):
+    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)) if size > 1 else None
+
+
+def _masks_cpu(cv2, np, bgr, config, top):
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    top = int(round(config.ignore_above_fraction * height))
-    size = config.morph_kernel_px
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)) if size > 1 else None
-    detections = []
+    kernel = _kernel(cv2, config.morph_kernel_px)
+    masks = []
     for color in config.classes:
         mask = None
         for low, high in color.hsv_ranges:
@@ -199,9 +248,93 @@ def detect(bgr, config):
         if kernel is not None:
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
             mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-        count, _, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        masks.append(mask)
+    return masks
+
+
+def _gpu_filters(cv2, size):
+    filters = getattr(_gpu_cache, "filters", None)
+    if filters is None:
+        filters = _gpu_cache.filters = {}
+    if size not in filters:
+        kernel = _kernel(cv2, size)
+        filters[size] = (cv2.cuda.createMorphologyFilter(cv2.MORPH_OPEN, cv2.CV_8UC1, kernel),
+                         cv2.cuda.createMorphologyFilter(cv2.MORPH_CLOSE, cv2.CV_8UC1, kernel))
+    return filters[size]
+
+
+def _gpu_keep(cv2, np, height, width, top):
+    """A GPU mask that is 0 above row top and 255 below, cached per image size."""
+    keeps = getattr(_gpu_cache, "keeps", None)
+    if keeps is None:
+        keeps = _gpu_cache.keeps = {}
+    key = (height, width, top)
+    if key not in keeps:
+        keep = np.full((height, width), 255, np.uint8)
+        keep[:top] = 0
+        gpu = cv2.cuda_GpuMat()
+        gpu.upload(keep)
+        keeps[key] = gpu
+    return keeps[key]
+
+
+def _masks_cuda(cv2, np, bgr, config, top):
+    cuda = cv2.cuda
+    image = cv2.cuda_GpuMat()
+    image.upload(bgr)
+    hsv = cuda.cvtColor(image, cv2.COLOR_BGR2HSV)
+    keep = _gpu_keep(cv2, np, bgr.shape[0], bgr.shape[1], top) if top else None
+    filters = _gpu_filters(cv2, config.morph_kernel_px) if config.morph_kernel_px > 1 else None
+    masks = []
+    for color in config.classes:
+        mask = None
+        for low, high in color.hsv_ranges:
+            part = cuda.inRange(hsv, low, high)
+            mask = part if mask is None else cuda.bitwise_or(mask, part)
+        if keep is not None:
+            mask = cuda.bitwise_and(mask, keep)
+        if filters is not None:
+            mask = filters[1].apply(filters[0].apply(mask))
+        masks.append(mask.download())
+    return masks
+
+
+def detect(bgr, config):
+    """Detections in a BGR uint8 image, at most max_per_class per class, best first."""
+    import cv2
+    import numpy as np
+
+    if getattr(bgr, "ndim", None) != 3 or bgr.shape[2] != 3 or bgr.dtype != np.uint8:
+        raise ValueError("detect() needs a BGR uint8 image of shape (height, width, 3).")
+    height, width = bgr.shape[:2]
+    top = int(round(config.ignore_above_fraction * height))
+    masks = None
+    if backend() == "cuda":
+        try:
+            masks = _masks_cuda(cv2, np, bgr, config, top)
+        except Exception as error:  # any CUDA failure: this frame and every later one use the CPU
+            _disable_cuda(error)
+    if masks is None:
+        masks = _masks_cpu(cv2, np, bgr, config, top)
+    detections = []
+    for color, mask in zip(config.classes, masks):
+        # Label only the box around the mask's pixels (none: skip); every component lies inside it, so
+        # shifting the stats back gives exactly the full-image result for a fraction of the scan.
+        x0, y0, box_w, box_h = cv2.boundingRect(mask)
+        if box_w == 0 or box_h == 0:
+            continue
+        _, _, stats, centroids = cv2.connectedComponentsWithStats(mask[y0:y0 + box_h, x0:x0 + box_w],
+                                                                  connectivity=8)
+        stats[:, 0] += x0
+        stats[:, 1] += y0
+        centroids += (x0, y0)
+        # Drop specks and huge regions in numpy first: noisy water can give thousands of components, and
+        # the size test is the same one accept_blob() applies, so the result does not change.
+        areas = stats[1:, cv2.CC_STAT_AREA]
+        candidates = np.flatnonzero((areas >= config.min_area_px)
+                                    & (areas <= config.max_area_fraction * width * height)) + 1
         found = []
-        for index in range(1, count):
+        for index in candidates.tolist():
             x, y, w, h, area = (int(value) for value in stats[index])
             fill = accept_blob(w, h, area, config, width * height)
             if fill is None:

@@ -20,9 +20,12 @@ _STALE_AFTER_SECONDS = 2.0
 _RATE_WINDOW_SECONDS = 10.0
 DEFAULT_PREVIEW_FPS = 30.0
 MAX_PREVIEW_FPS = 30.0
-DEFAULT_EXPORT_FPS = 10.0
+# The perception export publishes every captured frame by default (0); a positive value caps the rate.
+DEFAULT_EXPORT_FPS = 0.0
 MIN_EXPORT_FPS = 1.0
-MAX_EXPORT_FPS = 15.0
+MAX_EXPORT_FPS = 120.0
+EXPORT_ENCODINGS = ("raw", "jpeg")
+DEFAULT_EXPORT_ENCODING = "raw"
 _EXPORT_JPEG_QUALITY = 90
 _CAPTURE_CHECK_SECONDS = 2.0
 _MIN_CAPTURE_RATE_FRACTION = 0.90
@@ -64,10 +67,19 @@ def preview_rate(value):
 
 
 def export_rate(value):
-    fps = frame_rate(value)
-    if not MIN_EXPORT_FPS <= fps <= MAX_EXPORT_FPS:
-        raise ValueError(f"Frame export rate must be {MIN_EXPORT_FPS:g} to {MAX_EXPORT_FPS:g} fps")
+    """0 exports every captured frame; otherwise a cap from MIN_EXPORT_FPS to MAX_EXPORT_FPS."""
+    fps = float(value)
+    if fps == 0:
+        return 0.0
+    if not math.isfinite(fps) or not MIN_EXPORT_FPS <= fps <= MAX_EXPORT_FPS:
+        raise ValueError(f"Frame export rate must be 0 (every frame) or {MIN_EXPORT_FPS:g} to {MAX_EXPORT_FPS:g} fps")
     return fps
+
+
+def export_encoding(value):
+    if value not in EXPORT_ENCODINGS:
+        raise ValueError(f"Frame export encoding must be one of {', '.join(EXPORT_ENCODINGS)}")
+    return value
 
 
 def usb_link_speed(video_device, sysfs=Path("/sys/class/video4linux")):
@@ -227,11 +239,12 @@ class CameraPreview(_PreviewSource):
 
     def __init__(self, cv, device, done, name=None, *, preview_fps=DEFAULT_PREVIEW_FPS,
                  capture_fps=None, zed_profile="auto", settings=None,
-                 frame_export=None, camera_id=None, export_fps=DEFAULT_EXPORT_FPS):
+                 frame_export=None, camera_id=None, export_fps=DEFAULT_EXPORT_FPS,
+                 export_encoding=DEFAULT_EXPORT_ENCODING):
         super().__init__(preview_fps)
         self._export = None
         if frame_export is not None:
-            self._export = _FrameExport(frame_export, camera_id, export_fps, str(device))
+            self._export = _FrameExport(frame_export, camera_id, export_fps, str(device), export_encoding)
         self._lock = threading.Condition()
         if zed_profile not in ZED_PROFILES:
             raise ValueError(f"Unknown ZED profile: {zed_profile}")
@@ -526,21 +539,33 @@ class SharedJpegPreview(_PreviewSource):
         return snapshot
 
 
-class _FrameExport:
-    """Publish full side-by-side frames for perception without slowing the preview.
+def _c_contiguous(frame):
+    """The frame itself when its rows are already contiguous in memory, else a contiguous copy."""
+    flags = getattr(frame, "flags", None)
+    if flags is not None and not flags["C_CONTIGUOUS"]:
+        return frame.copy()
+    return frame
 
-    One dedicated worker encodes and writes. A frame that comes due while the
-    previous export is still running is skipped and counted, so a slow disk or
+
+class _FrameExport:
+    """Publish full side-by-side frames for perception without slowing capture or the preview.
+
+    By default every captured frame is offered and written raw (bgr24), so
+    perception gets the newest frame with no encode or decode. One dedicated
+    worker writes; a frame that arrives while the previous write is still
+    running is skipped and counted (the newest frame wins), so a slow disk or
     encoder can never hold up capture, and a failure only increments a counter.
     """
 
-    def __init__(self, path, camera_id, fps, source):
+    def __init__(self, path, camera_id, fps, source, encoding=DEFAULT_EXPORT_ENCODING):
         from roboat.perception import frames
 
         self._frames = frames
         self.path = Path(path)
         self.camera_id = camera_id or self.path.stem
-        self.interval = 1.0 / frame_rate(fps)
+        fps = export_rate(fps)
+        self.interval = None if fps == 0 else 1.0 / fps
+        self.encoding = export_encoding(encoding)
         self.source = source
         self._lock = threading.Lock()
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zed-export")
@@ -559,9 +584,10 @@ class _FrameExport:
 
     def offer(self, cv, stereo, monotonic, epoch, mode):
         """Called from the capture loop; returns at once in every case."""
-        if self._next is not None and monotonic + 1e-9 < self._next:
-            return
-        self._next = monotonic + self.interval
+        if self.interval is not None:
+            if self._next is not None and monotonic + 1e-9 < self._next:
+                return
+            self._next = monotonic + self.interval
         if self._pending is not None and not self._pending.done():
             with self._lock:
                 self.export_skipped += 1
@@ -574,14 +600,19 @@ class _FrameExport:
     def _write(self, cv, stereo, epoch, mode_label):
         try:
             height, width = stereo.shape[:2]
-            ok, jpeg = cv.imencode(".jpg", stereo, [cv.IMWRITE_JPEG_QUALITY, _EXPORT_JPEG_QUALITY])
-            if not ok or jpeg is None:
-                raise ValueError("JPEG encoding failed")
-            self._sequence += 1
-            header = {"camera": self.camera_id, "sequence": self._sequence, "capture_seconds": epoch,
+            header = {"camera": self.camera_id, "sequence": self._sequence + 1, "capture_seconds": epoch,
                       "width": int(width), "height": int(height), "layout": "side_by_side",
                       "mode": mode_label, "source": self.source}
-            self._frames.write_frame(self.path, header, jpeg.tobytes())
+            if self.encoding == "raw":
+                header["encoding"] = "bgr24"
+                payload = memoryview(_c_contiguous(stereo))
+            else:
+                ok, jpeg = cv.imencode(".jpg", stereo, [cv.IMWRITE_JPEG_QUALITY, _EXPORT_JPEG_QUALITY])
+                if not ok or jpeg is None:
+                    raise ValueError("JPEG encoding failed")
+                payload = memoryview(jpeg)
+            self._frames.write_frame(self.path, header, payload)
+            self._sequence += 1
         except Exception as error:
             self._failed(error)
             return
