@@ -105,55 +105,130 @@ class DeployUnitsTest(unittest.TestCase):
     def test_installer_refuses_while_armed_or_recording(self):
         guard = INSTALLER.index('pilot_idle || fail')
         self.assertLess(guard, INSTALLER.index('if [[ ${1:-} == --rollback ]]'))
-        self.assertLess(INSTALLER.index('recorder_idle || fail'), INSTALLER.index('activate_release "$release"'))
+        self.assertLess(INSTALLER.index('recorder_idle || fail'), INSTALLER.index('install_units "$release"'))
 
     def test_activation_rolls_back_on_each_sensor_restart_failure(self):
+        for service in ("roboat-oak-preview", "roboat-zed-imu"):
+            with self.subTest(service=service):
+                self.check_unit_rollback(failed_service=service)
+
+    def test_manual_rollback_restores_old_files_and_removes_new_units(self):
+        self.check_unit_rollback()
+
+    def check_unit_rollback(self, *, failed_service=""):
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("Bash is required to exercise release activation")
-        functions = INSTALLER[INSTALLER.index("say() {"):INSTALLER.index("sudo -n true")]
         harness = r'''
 set -euo pipefail
-base=$1
-units="$base/units"
-backup="$base/backups"
-ln() { current=$2; }
-verify() { printf 'verified %s\n' "${current##*/}"; }
-sudo() {
-    case "$1 $2" in
-        'tee /etc/roboat/release.env') cat >"$base/release.env" ;;
-        'systemctl daemon-reload') : ;;
-        'systemctl restart')
-            [[ $(<"$base/release.env") == "ROBOAT_RELEASE=${current##*/}" ]] || return 2
-            printf '%s restarted %s\n' "${current##*/}" "$3"
-            [[ ${current##*/} != candidate || $3 != "$failed_service" ]]
+test_base=$1
+failed_service=$2
+commit=1111111111111111111111111111111111111111
+ln() { printf '%s\n' "$2" >"$3"; }
+readlink() { [[ -f $2 ]] && cat "$2"; }
+sleep() { :; }
+python3() { :; }
+curl() {
+    case "${*: -1}" in
+        */api/arm) printf '401' ;;
+        */api/status) printf '{}' ;;
+        *) printf '200' ;;
+    esac
+}
+systemctl() {
+    case "$1" in
+        is-enabled) [[ -f "$base/enabled/$3" ]] ;;
+        daemon-reload)
+            printf '%s reloaded\n' "$(basename "$(<"$base/current")")"
+            if [[ $(<"$base/current") == "$base/old" ]]; then
+                [[ $(<"$units/roboat-live.service.d/99-gcs-current.conf") == 'old local drop-in' ]]
+                [[ $(<"$units/roboat-live.service.d/95-legacy.conf") == 'old legacy drop-in' ]]
+                [[ ! -e "$units/roboat-zed-imu.service" ]]
+            fi
             ;;
+        restart)
+            local current
+            current=$(basename "$(<"$base/current")")
+            [[ $(<"$base/etc/roboat/release.env") == "ROBOAT_RELEASE=$current" ]] || return 2
+            printf '%s restarted %s\n' "$current" "$2"
+            [[ $current != "$commit" || $2 != "$failed_service" ]]
+            ;;
+        enable|disable)
+            local action=$1 service
+            shift
+            for service in "$@"; do
+                if [[ $action == enable ]]; then
+                    touch "$base/enabled/$service"
+                else
+                    rm -f "$base/enabled/$service"
+                fi
+            done
+            ;;
+        stop) printf 'stopped %s\n' "$2" ;;
         *) return 2 ;;
     esac
 }
-failed_service=$2
-activate_release "$base/candidate" "$base/previous"
+sudo() {
+    case "$1" in
+        -n) [[ $2 == true ]] ;;
+        systemctl|test|install|cmp|mkdir|cp|rm|tee) "$@" ;;
+        *) return 2 ;;
+    esac
+}
+(source "$test_base/installer.sh" unused.tar "$commit")
+if [[ -z $failed_service ]]; then
+    (source "$test_base/installer.sh" --rollback)
+fi
 '''
-        for service in ("roboat-oak-preview", "roboat-zed-imu"):
-            with self.subTest(service=service), TemporaryDirectory() as directory:
-                base = Path(directory)
-                (base / "units").mkdir()
-                (base / "units/roboat-zed-imu.service").touch()
-                for release in ("candidate", "previous"):
-                    sensors = base / release / "roboat/sensors"
-                    sensors.mkdir(parents=True)
-                    (sensors / "zed_hid_imu.py").touch()
-                result = subprocess.run([bash, "--noprofile", "--norc", "-c", functions + harness,
-                                         "rollback-test", base.as_posix(), service],
-                                        capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn(f"systemctl restart {service} failed.", result.stderr)
-                self.assertIn("Restored previous", result.stderr)
-                self.assertNotIn("verified candidate", result.stdout)
-                self.assertIn("verified previous", result.stdout)
-                for unit in ("roboat-live", "roboat-propulsion-lab", "roboat-oak-preview", "roboat-zed-imu"):
-                    self.assertIn(f"previous restarted {unit}", result.stdout)
-                self.assertEqual((base / "release.env").read_text(encoding="ascii"), "ROBOAT_RELEASE=previous\n")
+        with TemporaryDirectory() as directory:
+            base = Path(directory)
+            candidate = base / "releases" / ("1" * 40)
+            (base / "old").mkdir()
+            (base / "enabled").mkdir()
+            (base / "enabled/roboat-sim").touch()
+            (base / "current").write_bytes(b"./old\n")
+            (candidate / "roboat/sensors").mkdir(parents=True)
+            (candidate / "roboat/sensors/zed_hid_imu.py").touch()
+            ignored = {"roboat-https-443.service", "roboat-ssh-guard.service"}
+            for path in SYSTEMD.rglob("*"):
+                if path.is_file() and path.name not in ignored:
+                    installed = candidate / "deploy/systemd" / path.relative_to(SYSTEMD)
+                    installed.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(path, installed)
+            old_units = {
+                "roboat-live.service": "old live unit",
+                "roboat-propulsion-lab.service": "old lab unit",
+                "roboat-oak-preview.service": "old OAK unit",
+                "roboat-live.service.d/99-gcs-current.conf": "old local drop-in",
+                "roboat-live.service.d/95-legacy.conf": "old legacy drop-in",
+            }
+            for unit, content in old_units.items():
+                old = base / "units" / unit
+                old.parent.mkdir(parents=True, exist_ok=True)
+                old.write_text(content, encoding="ascii")
+            script = INSTALLER.replace('base="$HOME/roboat-gcs"', 'base="$test_base"')
+            script = script.replace('units=/etc/systemd/system', 'units="$base/units"')
+            script = script.replace('/etc/roboat', '$base/etc/roboat')
+            (base / "installer.sh").write_bytes(script.encode("utf-8"))
+            result = subprocess.run([bash, "--noprofile", "--norc", "-c", harness,
+                                     "rollback-test", ".", failed_service],
+                                    cwd=base, capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 1 if failed_service else 0, result.stdout + result.stderr)
+            if failed_service:
+                self.assertIn(f"systemctl restart {failed_service} failed.", result.stderr)
+                self.assertIn("Restored old", result.stderr)
+            else:
+                self.assertIn("Rolled back to old", result.stdout)
+            self.assertEqual((base / "current").read_text().strip(), "./old")
+            self.assertEqual((base / "etc/roboat/release.env").read_text(), "ROBOAT_RELEASE=old\n")
+            reloaded = result.stdout.index("old reloaded")
+            for service in ("roboat-live", "roboat-propulsion-lab", "roboat-oak-preview"):
+                self.assertLess(reloaded, result.stdout.index(f"old restarted {service}"))
+            self.assertIn("stopped roboat-zed-imu.service", result.stdout)
+            self.assertEqual({path.name for path in (base / "enabled").iterdir()}, {"roboat-sim"})
+            restored = {path.relative_to(base / "units").as_posix(): path.read_text()
+                        for path in (base / "units").rglob("*") if path.is_file()}
+            self.assertEqual(restored, old_units)
 
     def test_live_unit_provisions_writable_state_and_cache(self):
         settings = (SYSTEMD / "roboat-live.service").read_text(encoding="utf-8").splitlines()

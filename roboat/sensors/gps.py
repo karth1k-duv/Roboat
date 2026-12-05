@@ -18,6 +18,7 @@ READ_TIMEOUT_SECONDS = 0.25
 MAX_NMEA_BYTES = 256
 STALE_SECONDS = 3.0
 QUALITY_MAX_AGE_SECONDS = 2.0
+UTC_DAY_SECONDS = 86400
 KNOTS_TO_MPS = 1852 / 3600
 _REAL_FIX_MODES = {"", "A", "D", "F", "P", "R"}
 _NON_GNSS_MODES = {"E", "M", "N", "S"}
@@ -110,6 +111,13 @@ def _rmc_epoch(day, utc):
     return datetime.strptime(day + utc, format_utc).replace(tzinfo=timezone.utc).timestamp()
 
 
+def _utc_seconds_of_day(utc):
+    if not re.fullmatch(r"\d{6}(?:\.\d{1,6})?", utc):
+        raise ValueError("Invalid GST time.")
+    stamp = datetime.strptime(utc, "%H%M%S.%f" if "." in utc else "%H%M%S")
+    return stamp.hour * 3600 + stamp.minute * 60 + stamp.second + stamp.microsecond / 1e6
+
+
 def _unavailable(status, received):
     return received, False, {
         "status": status, "fix": False, "latitude_deg": None, "longitude_deg": None,
@@ -199,7 +207,8 @@ def _decode_quality(fields):
         elif message == "GST":
             latitude_error, longitude_error = float(fields[6]), float(fields[7])
             if 0 <= latitude_error < 1000 and 0 <= longitude_error < 1000:
-                return {"horizontal_accuracy_m": math.hypot(latitude_error, longitude_error),
+                return {"utc_seconds_of_day": _utc_seconds_of_day(fields[1]),
+                        "horizontal_accuracy_m": math.hypot(latitude_error, longitude_error),
                         "accuracy_source": "nmea_gst_horizontal_rms"}
     except (IndexError, ValueError):
         pass
@@ -235,16 +244,29 @@ def _satellites_in_view(views, now):
             "satellites_in_view_by_talker": dict(sorted(chosen.items()))}
 
 
-def _enrich(sample, quality, views, now):
-    """Attach fresh receiver-reported quality without adding position or accuracy."""
+def _enrich(sample, gga, gst, views, now, nav_period, gst_received):
+    """Attach receiver quality and match GST accuracy by the fix's UTC epoch."""
     _, valid, data = sample
-    fresh = {kind: values for kind, (stamp, values) in quality.items()
-             if now - stamp < QUALITY_MAX_AGE_SECONDS}
-    gga = fresh.get("GGA", {})
+    stamp, gga = gga
+    if now - stamp >= QUALITY_MAX_AGE_SECONDS:
+        gga = {}
+    if gst_received is not None:
+        data["gst_received_seconds"] = gst_received
     if valid:
         if gga.get("fix_quality", 0) > 0 and "satellites" in gga and "hdop" in gga:
             data.update(gga)
-        data.update(fresh.get("GST", {}))
+        epoch = data["gnss_utc_seconds"]
+        if epoch is not None:
+            delta, values = min(
+                ((abs(math.remainder(epoch % UTC_DAY_SECONDS - values["utc_seconds_of_day"], UTC_DAY_SECONDS)), values)
+                 for stamp, values in gst if now - stamp < QUALITY_MAX_AGE_SECONDS),
+                key=lambda match: match[0], default=(math.inf, None),
+            )
+            if delta <= nav_period + 1e-6:
+                data.update(horizontal_accuracy_m=values["horizontal_accuracy_m"],
+                            accuracy_source=values["accuracy_source"])
+        if "horizontal_accuracy_m" not in data and data.get("hdop", 0) > 0:
+            data["accuracy_source"] = "estimated"
     elif data["status"] == "no_fix":
         data.update({key: gga[key] for key in ("fix_quality", "satellites") if key in gga})
     else:
@@ -338,6 +360,7 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
     if configure_rate:
         options["write_timeout"] = READ_TIMEOUT_SECONDS
     watcher = SensorSettingsWatcher(sensor_settings)
+    gst_received = None
     while not done.is_set():
         try:
             if _is_actuator_serial(device):
@@ -352,7 +375,9 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                 last_rmc = time.monotonic()
                 stale = False
                 pending = bytearray()
-                quality = {}
+                gga = 0, {}
+                gst = deque(maxlen=24)
+                previous_epoch, observed_period = None, 0
                 views = {}
                 while not done.is_set():
                     if configure_rate:
@@ -368,8 +393,12 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                             continue
                         fields = _nmea_fields(sentence)
                         message = fields[0][-3:] if fields else ""
-                        if message in ("GGA", "GST"):
-                            quality[message] = now, _decode_quality(fields)
+                        if message == "GST":
+                            gst_received = time.time()
+                            if values := _decode_quality(fields):
+                                gst.appendleft((now, values))
+                        elif message == "GGA":
+                            gga = now, _decode_quality(fields)
                         elif message == "GSV":
                             view = _decode_gsv(fields)
                             if view:
@@ -378,7 +407,15 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                             sample = _decode_rmc_fields(fields, time.time())
                             if sample is not None:
                                 last_rmc, stale = now, False
-                                _enrich(sample, quality, views, now)
+                                epoch = sample[2]["gnss_utc_seconds"]
+                                if epoch is not None and previous_epoch is not None:
+                                    interval = epoch - previous_epoch
+                                    if 0 < interval <= 1:
+                                        observed_period = min(observed_period or interval, interval)
+                                previous_epoch = epoch
+                                period = (round(1000 / rate_control.applied) / 1000
+                                          if rate_control.applied else observed_period)
+                                _enrich(sample, gga, gst, views, now, period, gst_received)
                                 if configure_rate:
                                     sample[2].update(rate_control.diagnostics(now))
                                 yield sample

@@ -107,7 +107,8 @@ class SensorSettingsStore:
     def save(self, config, *, apply=None):
         validate(config)
         with self._lock:
-            version = self._current()["version"]
+            previous = self._current()
+            version = previous["version"]
             if config["version"] != version:
                 raise SettingsConflict("Sensor settings changed elsewhere.")
             saved = {**config, "version": version + 1}
@@ -123,7 +124,15 @@ class SensorSettingsStore:
                 if apply is not None:
                     # Keep watchers on the old version until the in-process apply succeeds.
                     apply(saved["settings"])
-                os.replace(temporary, self.path)
+                try:
+                    os.replace(temporary, self.path)
+                except OSError:
+                    if apply is not None:
+                        try:
+                            apply(previous["settings"])
+                        except (OSError, ValueError):
+                            LOG.exception("Could not restore sensor settings after the save failed.")
+                    raise
             finally:
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)

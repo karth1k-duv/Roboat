@@ -19,7 +19,7 @@ units=/etc/systemd/system
 ca=/etc/roboat/tls/roboat-pilot-ca.crt
 pilot=https://10.42.43.1:8443
 stamp=$(date +%Y%m%d%H%M%S)
-backup="$base/backups/install-$stamp"
+enabled_services=(roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks roboat-sim)
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'install-gcs: %s\n' "$*" >&2; exit 1; }
@@ -61,23 +61,14 @@ sys.exit(0 if d.get("simulated") is True and not d.get("armed") and d.get("left"
 
 switch_to() {
     # Point current at a release directory and record its commit for the units.
-    local target=$1 sensor_unit service failed=0
-    # Older releases need their own service arguments when rolling back.
-    for sensor_unit in roboat-propulsion-lab.service.d/99-gcs-current.conf \
-                       roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service; do
-        if [[ -f "$target/deploy/systemd/$sensor_unit" ]]; then
-            install_file "$target/deploy/systemd/$sensor_unit" "$units/$sensor_unit" || return 1
-        fi
-    done
-    if [[ ! -f "$target/roboat/core/sensor_settings.py" && -f "$target/roboat/sensors/oak_preview.py" ]]; then
-        # The earlier OAK unit launched a standalone copy beside the DepthAI venv.
-        install_file "$target/roboat/sensors/oak_preview.py" "$hardware/oak_preview.py" || return 1
-    fi
+    local target=$1 service failed=0
     ln -sfn "$target" "$base/current" || return 1
     printf 'ROBOAT_RELEASE=%s\n' "$(basename "$target")" | sudo tee /etc/roboat/release.env >/dev/null || return 1
     sudo systemctl daemon-reload || return 1
     for service in roboat-propulsion-lab roboat-live roboat-oak-preview; do
-        service_action restart "$service" || failed=1
+        if [[ -f "$units/$service.service" ]]; then
+            service_action restart "$service" || failed=1
+        fi
     done
     if [[ -f "$units/roboat-zed-imu.service" ]]; then
         if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then
@@ -97,49 +88,114 @@ service_action() {
     return 1
 }
 
-activate_release() {
+activation_failed() {
     local target=$1 restore=$2
-    if switch_to "$target" && verify; then
-        return 0
-    fi
-
     say "Activation failed for $(basename "$target")." >&2
-    if [[ -n $restore && -d $restore && $restore != "$target" ]]; then
-        say "Switching back to $(basename "$restore")." >&2
-        if switch_to "$restore" && verify; then
-            fail "Restored $(basename "$restore"). Check the journal for the failed release."
+    if restore_units "$backup"; then
+        if [[ -n $restore && -d $restore ]]; then
+            say "Switching back to $(basename "$restore")." >&2
+            if switch_to "$restore" && verify; then
+                fail "Restored $(basename "$restore"). Check the journal for the failed release."
+            fi
+            say "Could not verify the restored release $(basename "$restore")." >&2
+        else
+            service_action daemon-reload || true
         fi
-        say "Could not verify the restored release $(basename "$restore")." >&2
     fi
     fail "Pilot did not pass its checks. Backups are in $backup."
 }
 
-install_file() {
-    # Copy a repository file into place only when it differs; report changes.
-    local source=$1 target=$2
-    if ! sudo cmp -s "$source" "$target" 2>/dev/null; then
-        if sudo test -f "$target" && ! sudo test -f "$backup${target}"; then
-            sudo install -D -m 0644 "$target" "$backup${target}" || return 1
-        fi
-        sudo install -D -m 0644 "$source" "$target" || return 1
-        say "updated $target"
-    fi
+managed_paths() {
+    local path
+    for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/99-gcs-current.conf \
+                roboat-propulsion-lab.service roboat-propulsion-lab.service.d/99-gcs-current.conf \
+                roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service \
+                tailscaled.service.d/50-roboat-uplink-table200.conf roboat-max-clocks.service; do
+        printf '%s\n' "$path"
+    done
 }
 
-migrate_legacy() {
-    # The hand-made release drop-ins (90-97) set ExecStart too; archive them once.
-    local file moved=0
-    for file in "$units"/roboat-live.service.d/9[0-8]-*.conf "$units"/roboat-propulsion-lab.service.d/9[0-8]-*.conf; do
-        [[ -f $file ]] || continue
-        sudo install -D -m 0644 "$file" "$backup${file}"
-        sudo rm -f "$file"
-        moved=1
+legacy_paths() {
+    local root=$1 file
+    for file in "$root"/roboat-live.service.d/9[0-8]-*.conf "$root"/roboat-propulsion-lab.service.d/9[0-8]-*.conf; do
+        if [[ -f $file || -L $file ]]; then
+            printf '%s\n' "${file#"$root"/}"
+        fi
     done
-    [[ $moved == 0 ]] || say "archived the earlier release drop-ins in $backup"
+}
+
+snapshot_units() {
+    local restoring=${1:-} path file service
+    mkdir -p "$backup/saved" "$backup/absent" "$backup/enabled" || return 1
+    while IFS= read -r path; do
+        file="$units/$path"
+        if sudo test -e "$file" || sudo test -L "$file"; then
+            sudo mkdir -p "$backup/saved/$(dirname "$path")" || return 1
+            sudo cp -a -- "$file" "$backup/saved/$path" || return 1
+        else
+            mkdir -p "$backup/absent/$(dirname "$path")" || return 1
+            touch "$backup/absent/$path" || return 1
+        fi
+    done < <({ managed_paths; legacy_paths "$units"; if [[ -n $restoring ]]; then legacy_paths "$restoring/saved"; fi; } | sort -u)
+    for service in "${enabled_services[@]}"; do
+        if systemctl is-enabled --quiet "$service" 2>/dev/null; then
+            touch "$backup/enabled/$service" || return 1
+        fi
+    done
+}
+
+restore_units() {
+    local snapshot=$1 path file service
+    # Stop newly installed services while systemd still has their unit files.
+    while IFS= read -r path; do
+        if [[ $path == *.service && -f "$snapshot/absent/$path" && -f "$units/$path" ]]; then
+            service_action stop "$path" || return 1
+        fi
+    done < <(managed_paths)
+    for service in "${enabled_services[@]}"; do
+        if [[ ! -f "$snapshot/enabled/$service" ]] && systemctl is-enabled --quiet "$service" 2>/dev/null; then
+            service_action disable "$service" || return 1
+        fi
+    done
+    while IFS= read -r path; do
+        file="$snapshot/saved/$path"
+        if [[ -e $file || -L $file ]]; then
+            sudo mkdir -p "$units/$(dirname "$path")" || return 1
+            sudo cp -a --remove-destination -- "$file" "$units/$path" || return 1
+        elif [[ -f "$snapshot/absent/$path" ]]; then
+            sudo rm -f -- "$units/$path" || return 1
+        fi
+    done < <({ managed_paths; legacy_paths "$snapshot/saved"; legacy_paths "$snapshot/absent"; } | sort -u)
+    for service in "${enabled_services[@]}"; do
+        if [[ -f "$snapshot/enabled/$service" ]] && ! systemctl is-enabled --quiet "$service" 2>/dev/null; then
+            service_action enable "$service" || return 1
+        fi
+    done
+}
+
+install_units() {
+    local target=$1 path file
+    while IFS= read -r path; do
+        file="$units/$path"
+        if ! sudo cmp -s "$target/deploy/systemd/$path" "$file" 2>/dev/null; then
+            sudo rm -f -- "$file" || return 1
+            sudo install -D -m 0644 "$target/deploy/systemd/$path" "$file" || return 1
+            say "updated $file"
+        fi
+    done < <(managed_paths)
+    while IFS= read -r path; do
+        sudo rm -f -- "$units/$path" || return 1
+    done < <(legacy_paths "$units")
     if systemctl is-enabled --quiet roboat-sim 2>/dev/null; then
-        sudo systemctl disable roboat-sim >/dev/null 2>&1
+        sudo systemctl disable roboat-sim >/dev/null 2>&1 || return 1
         say "disabled the legacy roboat-sim service (roboat-live replaces it)"
     fi
+    sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks >/dev/null 2>&1
+}
+
+new_backup() {
+    mkdir -p "$base/backups"
+    backup=$(mktemp -d "$base/backups/install-$stamp.XXXXXX")
 }
 
 sudo -n true 2>/dev/null || sudo -v
@@ -150,8 +206,15 @@ if [[ ${1:-} == --rollback ]]; then
     previous=$(readlink -f "$base/previous" 2>/dev/null) || fail "No previous release is recorded."
     current=$(readlink -f "$base/current")
     [[ -d $previous ]] || fail "Previous release $previous is missing."
-    activate_release "$previous" "$current"
+    snapshot=$(readlink -f "$base/previous-units" 2>/dev/null) || fail "No unit backup is recorded."
+    [[ -d "$snapshot/saved" && -d "$snapshot/absent" ]] || fail "No unit backup is recorded."
+    new_backup
+    snapshot_units "$snapshot" || fail "Could not back up the current units."
+    if ! restore_units "$snapshot" || ! switch_to "$previous" || ! verify; then
+        activation_failed "$previous" "$current"
+    fi
     ln -sfn "$current" "$base/previous"
+    ln -sfn "$backup" "$base/previous-units"
     say "Rolled back to $(basename "$previous")."
     exit 0
 fi
@@ -161,7 +224,7 @@ commit=${2:?Expected the 40-character commit}
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "The commit must be a full 40-character hash."
 release="$releases/$commit"
 
-mkdir -p "$releases" "$hardware" "$backup"
+mkdir -p "$releases" "$hardware"
 if [[ ! -d $release ]]; then
     staging=$(mktemp -d "$releases/.staging.XXXXXX")
     tar -xzmf "$archive" -C "$staging"
@@ -180,16 +243,13 @@ if ! sudo test -f /etc/roboat/hardware.env; then
     sudo install -m 0644 "$release/deploy/systemd/roboat-hardware.env" /etc/roboat/hardware.env
     say "installed /etc/roboat/hardware.env"
 fi
-for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/99-gcs-current.conf \
-            roboat-propulsion-lab.service roboat-propulsion-lab.service.d/99-gcs-current.conf \
-            roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service \
-            tailscaled.service.d/50-roboat-uplink-table200.conf roboat-max-clocks.service; do
-    install_file "$release/deploy/systemd/$path" "$units/$path"
-done
-migrate_legacy
-sudo systemctl daemon-reload
-sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks >/dev/null 2>&1
-
-[[ -n $current && -d $current && $current != "$release" ]] && ln -sfn "$current" "$base/previous"
-activate_release "$release" "$current"
+new_backup
+snapshot_units || fail "Could not back up the current units."
+if ! install_units "$release" || ! switch_to "$release" || ! verify; then
+    activation_failed "$release" "$current"
+fi
+if [[ -n $current && -d $current && $current != "$release" ]]; then
+    ln -sfn "$current" "$base/previous"
+    ln -sfn "$backup" "$base/previous-units"
+fi
 say "Release ${commit:0:7} is live at $pilot/ in Simulation, disarmed. Previous: $(basename "${current:-none}")."

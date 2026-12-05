@@ -27,15 +27,18 @@ class GuidanceTests(unittest.TestCase):
         fix = read_gps(snapshot)
         self.assertAlmostEqual(fix.accuracy_m, 3.6)
         self.assertTrue(fix.accuracy_estimated)
-        data["horizontal_accuracy_m"] = 0.8
+        data.update(horizontal_accuracy_m=0.8, accuracy_source="nmea_gst_horizontal_rms", gst_received_seconds=9.9)
         fix = read_gps(snapshot)
         self.assertEqual(fix.accuracy_m, 0.8)
         self.assertFalse(fix.accuracy_estimated)
+        self.assertTrue(fix.accuracy_from_gst)
+        self.assertEqual(fix.gst_received_seconds, 9.9)
         data.pop("horizontal_accuracy_m")
         data["hdop"] = True
         fix = read_gps(snapshot)
         self.assertIsNone(fix.accuracy_m)
         self.assertFalse(fix.accuracy_estimated)
+        self.assertFalse(fix.accuracy_from_gst)
 
     def test_distance_bearing_and_pivot_sign(self):
         origin = point()
@@ -79,7 +82,8 @@ class GuidanceTests(unittest.TestCase):
     def test_heading_from_course_then_yaw_and_opt_in_magnetometer(self):
         estimate = HeadingEstimate()
         fix = Fix(point(), 10, 0.2, 0.6, 358)
-        self.assertEqual(estimate.update(10, fix, magnetometer_deg=180), (358, "GPS course"))
+        self.assertEqual(estimate.update(10, fix), (None, None))
+        self.assertEqual(estimate.update(10, fix, magnetometer_deg=180, forward_confirmed=True), (358, "GPS course"))
         stopped = replace(fix, speed_mps=0)
         heading, source = estimate.update(10.1, stopped, Yaw(40, 10.1, "oak"))
         self.assertAlmostEqual(heading, 2)
@@ -207,6 +211,64 @@ class ControlTests(unittest.TestCase):
                 self.control.nav_fix = Fix(point(), self.now, 0.8, 0.0)
                 self.assertEqual(self.control.goto_state()["gps_accuracy_source"],
                                  "simulated" if simulated else "measured")
+
+    def test_recent_gst_blocks_estimated_accuracy_in_real_time(self):
+        self.control = server.Control(100, False, pilot_password="fake-password")
+        self.arm()
+        estimated = Fix(point(), self.now, 3.6, 0.0, accuracy_estimated=True, gst_received_seconds=self.now - 5)
+        self.control.nav_fix = estimated
+        self.assertEqual(self.control.goto_state()["gps_accuracy_source"], "estimated")
+        with self.assertRaisesRegex(server.Rejected, "receiver-reported GST"):
+            self.start(confirm_real_time=True)
+        self.control.nav_fix = replace(estimated, gst_received_seconds=self.now - 10.01)
+        self.start(confirm_real_time=True)
+        self.tick(simulated=False, fix=estimated)
+        self.assert_stopped("receiver-reported GST")
+        self.control.nav_fix = replace(estimated, accuracy_m=0.8, accuracy_estimated=False, accuracy_from_gst=True)
+        self.start(confirm_real_time=True)
+
+    def test_go_to_point_acquires_heading_after_forward_dwell(self):
+        self.control = server.Control(100, False, pilot_password="fake-password")
+        self.arm()
+        self.drive(forward=-0.6)
+        self.drive()
+        fix = Fix(point(), self.now, 1.0, 0.8, 180)
+        self.control.nav_fix = fix
+        token = self.start(confirm_real_time=True, speed_limit=1.0)
+        for sample in range(22):
+            self.now = 1000 + sample / 10
+            self.control.serial_feedback(self.lease, True, (0, 0))
+            self.drive()
+            self.control.goto_heartbeat(token)
+            course = 180 if sample == 0 else 0
+            self.tick(simulated=False, fix=replace(fix, capture=self.now, course_deg=course))
+            state = self.control.goto_state()
+            if sample < 20:
+                self.assertEqual(state["status"], "acquiring")
+                self.assertIsNone(state["heading_deg"])
+                self.assertEqual(self.control.last_forward, 0.4)
+            else:
+                self.assertEqual(state["heading_source"], "GPS course")
+                self.assertEqual(state["heading_deg"], 0)
+
+    def test_guidance_uses_only_fresh_compass_windows(self):
+        for age, source in ((0.5, "magnetometer"), (0.51, None), (-0.1, None)):
+            with self.subTest(age=age):
+                self.control = server.Control(100, False, pilot_password="fake-password")
+                self.arm()
+                fix = self.control.nav_fix = Fix(point(), self.now, 1.0, 0.0)
+                token = self.start(confirm_real_time=True)
+                self.control.goto_heartbeat(token)
+                self.control.compass_heading = 15
+                self.control.compass_capture = self.now - age
+                self.tick(simulated=False, fix=fix)
+                self.assertEqual(self.control.goto_state()["heading_source"], source)
+
+    def test_go_to_point_start_clears_a_remaining_calibration_session(self):
+        self.arm()
+        self.control.compass_session = {"started": self.now, "samples": []}
+        self.start()
+        self.assertIsNone(self.control.compass_session)
 
     def test_invalid_fence_and_outside_target_and_boat(self):
         self.arm()
@@ -376,7 +438,7 @@ class AutopilotHttpTests(unittest.TestCase):
             conn.close()
 
     def test_all_writes_require_password_and_same_origin_and_state_requires_host(self):
-        for action in ("goto", "heartbeat", "stop"):
+        for action in ("goto", "heartbeat"):
             with self.subTest(action=action):
                 self.assertEqual(self.request("POST", action, {}, password="")[0], 401)
                 self.assertEqual(self.request("POST", action, {}, origin=False)[0], 403)

@@ -81,6 +81,27 @@ class NoFixDiagnosticsTest(unittest.TestCase):
         self.assertNotIn("fix_quality", data)
         self.assertNotIn("satellites", data)
 
+    def test_gst_accuracy_expires_after_one_navigation_epoch(self):
+        gga = "GNGGA,154345.25,3907.0000,N,08630.0000,W,1,08,1.2,,,,,,"
+        sentences = [gga, NO_FIX_GST, FIX, FIX.replace("45.25", "45.35"), FIX.replace("45.25", "45.45")]
+        exact, adjacent, unmatched = [sample[2] for sample in read(sentences, itertools.repeat(0))]
+        for data in (exact, adjacent):
+            self.assertAlmostEqual(data["horizontal_accuracy_m"], 0.5)
+            self.assertEqual(data["accuracy_source"], "nmea_gst_horizontal_rms")
+        self.assertNotIn("horizontal_accuracy_m", unmatched)
+        self.assertEqual(unmatched["accuracy_source"], "estimated")
+        self.assertEqual(unmatched["gst_received_seconds"], exact["gst_received_seconds"])
+
+    def test_gst_can_match_across_midnight_and_invalid_utc_is_not_used(self):
+        for gst, expected in (("235959.95", 0.5), ("256000", None)):
+            rows = [FIX.replace("154345.25", "235959.95").replace("021226", "011226"),
+                    NO_FIX_GST.replace("154345.25", gst),
+                    FIX.replace("154345.25", "000000.05")]
+            with self.subTest(gst=gst):
+                data = list(read(rows, itertools.repeat(0)))[-1][2]
+                self.assertEqual(data.get("horizontal_accuracy_m"), expected)
+                self.assertIn("gst_received_seconds", data)
+
     def test_satellites_in_view_counts_each_constellation_once(self):
         _, _, data = list(read([*GSV, NO_FIX_GGA, NO_FIX_RMC], itertools.repeat(0.0)))[0]
         self.assertEqual(data["satellites"], 3)

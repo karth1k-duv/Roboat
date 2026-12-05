@@ -242,13 +242,16 @@ class LinkModeTest(unittest.TestCase):
             "online": True, "position": "B", "armed": False, "pending": False,
         })
 
-    def test_stop_during_b1_reply_wait_sends_neutral_u92(self):
-        self.check_u92_during_b1_reply_wait(stop=True)
+    def test_stop_during_b1_reply_wait_precedes_neutral_u92(self):
+        self.check_u92_during_b1_reply_wait("stop")
 
     def test_target_change_during_b1_reply_wait_sends_neutral_u92(self):
-        self.check_u92_during_b1_reply_wait(stop=False)
+        self.check_u92_during_b1_reply_wait("drive")
 
-    def check_u92_during_b1_reply_wait(self, *, stop):
+    def test_servo_change_during_b1_reply_wait_preserves_u92(self):
+        self.check_u92_during_b1_reply_wait("servo")
+
+    def check_u92_during_b1_reply_wait(self, update):
         control = Control(100, simulated=False, pilot_password="test-key")
         done, entered, release, changed = (threading.Event() for _ in range(4))
         serial = MagicMock()
@@ -271,11 +274,15 @@ class LinkModeTest(unittest.TestCase):
                 if entered.is_set():
                     done.set()
                 return f"OKU {seq} {payload[0]} {payload[1]}\n".encode("ascii")
-            return f"OKS {seq} B 0\n".encode("ascii")
+            command, = payload
+            position = "A" if command == "A" else "B"
+            return f"OKS {seq} {position} {int(command == 'R')}\n".encode("ascii")
 
         def change():
-            if stop:
+            if update == "stop":
                 control.stop()
+            elif update == "servo":
+                control.actuator_request("position", {"lease": servo, "position": "A"})
             else:
                 control.drive({**drive, "seq": 2, "forward": -1})
             changed.set()
@@ -289,8 +296,12 @@ class LinkModeTest(unittest.TestCase):
         try:
             self.wait_for(lambda: control.status()["online"])
             lease = control.arm()["lease"]
+            if update == "servo":
+                self.wait_for(lambda: control.status()["actuator"]["online"])
+                servo = control.actuator_request("arm", {})["lease"]
             drive = {"lease": lease, "seq": 1, "forward": 1, "turn": 0, "power": 20}
             control.drive(drive)
+            u92 = control.u92_target
             self.assertNotEqual(control.u92_target, (0, 0))
             self.assertTrue(entered.wait(1))
             changer.start()
@@ -306,10 +317,22 @@ class LinkModeTest(unittest.TestCase):
         self.assertFalse(worker.is_alive())
         drive_index = next(i for i, frame in enumerate(frames)
                            if frame[0] == "B1" and frame[2] == str(DRIVE) and frame[3:] != ["0", "0"])
-        kind, _, *outputs = frames[drive_index + 1]
-        self.assertEqual((kind, outputs), ("U1", ["0", "0"]))
+        follow_up = drive_index + 1
+        if update == "stop":
+            kind, _, *outputs = frames[follow_up]
+            self.assertEqual((kind, outputs), ("B1", [str(STOP), "0", "0"]))
+            follow_up += 1
+        kind, _, *outputs = frames[follow_up]
+        self.assertEqual(kind, "U1")
+        self.assertEqual(tuple(map(int, outputs)), u92 if update == "servo" else (0, 0))
 
     def test_stop_between_servo_snapshot_and_write_sends_only_stop(self):
+        self.check_servo_snapshot(stop=True)
+
+    def test_steering_between_servo_snapshot_and_write_keeps_pending_move(self):
+        self.check_servo_snapshot(stop=False)
+
+    def check_servo_snapshot(self, *, stop):
         control = Control(100, simulated=False, pilot_password="test-key")
         simulated_link = SimulatedLink()
         control.exchange_actuator(simulated_link)
@@ -320,26 +343,33 @@ class LinkModeTest(unittest.TestCase):
         serial = MagicMock()
         port = serial.Serial.return_value
         port.write.side_effect = len
-        port.read_until.return_value = b"OKS 1 B 0\n"
+        port.read_until.return_value = b"OKS 1 A 0\n"
         link = ArduinoLink(serial, "FAKE-UNO")
         link.supports_actuator = True
         original_lock = control.lock
-        stop_after_snapshot = True
+        change_after_snapshot = True
 
         class InterleavedLock:
             def __enter__(self):
                 original_lock.acquire()
 
             def __exit__(self, *_args):
-                nonlocal stop_after_snapshot
+                nonlocal change_after_snapshot
                 original_lock.release()
-                if stop_after_snapshot:
-                    stop_after_snapshot = False
-                    control.stop()
+                if change_after_snapshot:
+                    change_after_snapshot = False
+                    if stop:
+                        control.stop()
+                    else:
+                        control._set_targets((10, -10), (15, -15))
 
         with patch.object(control, "lock", InterleavedLock()):
-            control.exchange_actuator(link)
-        port.write.assert_called_once_with(b"S1 1 X\n")
+            control.exchange_actuator(link, prioritize_stop=True)
+        if stop:
+            port.write.assert_not_called()
+        else:
+            port.write.assert_called_once_with(b"S1 1 A\n")
+            self.assertEqual(control.status()["actuator"]["position"], "A")
         self.assertFalse(control.status()["actuator"]["armed"])
 
     def wait_for(self, predicate):

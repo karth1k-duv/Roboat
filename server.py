@@ -25,7 +25,9 @@ from camera_preview import (
     CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, ZED_PROFILES, frame_rate, preview_rate,
 )
 from gate import GateSimulation
-from roboat.autonomy.goto import Fix, Guidance, HeadingEstimate, Point, distance_bearing, finite, fix_problem, inside_polygon
+from roboat.autonomy.goto import (
+    FORWARD_CONFIRMATION_S, Fix, Guidance, HeadingEstimate, Point, distance_bearing, fix_problem, inside_polygon,
+)
 import roboat.autonomy.compass as compass
 from roboat.autonomy.navigation import read_geofence, read_gps, read_imu_sample, read_yaw
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
@@ -140,7 +142,9 @@ class Control:
         self.wake_link = threading.Event()
         self.poll_link = threading.Event()
         self.lease = None
-        self.command_generation = 0
+        self.propulsion_generation = 0
+        self.servo_generation = 0
+        self.stop_pending = False
         self.last_drive = 0.0
         self.link_paused = False
         self.sequence = 0
@@ -169,10 +173,12 @@ class Control:
         self.compass = None
         self.compass_session = None
         self.compass_heading = None
+        self.compass_capture = None
         self.compass_source = None
         self.compass_reason = "Not calibrated. Start a magnetometer calibration in Settings."
         self.compass_saved_updates = 0
         self.last_forward = 0.0
+        self.forward_since = None
 
     def _clear_uno(self, reason):
         self.uno_last_ack = None
@@ -184,7 +190,10 @@ class Control:
         }
 
     def _disarm(self, reason="Stopped by the pilot."):
-        self.command_generation += 1
+        self.propulsion_generation += 1
+        self.servo_generation += 1
+        self.stop_pending = True
+        self.poll_link.set()
         self._end_goto(reason)
         self.lease = None
         self.link_paused = False
@@ -220,7 +229,7 @@ class Control:
                 reason = "Go-to-point heartbeat timed out."
             elif now >= run.started + GOTO_MAX_RUN:
                 reason = "Maximum run time reached."
-            elif error := fix_problem(self.nav_fix, time.time()):
+            elif error := fix_problem(self.nav_fix, time.time(), require_recent_gst=not self.simulated):
                 reason = error
             elif now >= run.last_tick + GOTO_COMMAND_TIMEOUT:
                 reason = "Go-to-point guidance timed out."
@@ -229,7 +238,7 @@ class Control:
         servo_lease = self.actuator.lease
         self.actuator.expire(now)
         if servo_lease != self.actuator.lease:
-            self.command_generation += 1
+            self.servo_generation += 1
 
     def _status(self):
         online = self.last_ack is not None
@@ -304,7 +313,6 @@ class Control:
             if self.mode_request is not None:
                 self.simulated = self.mode_request
                 self.mode_request = None
-                self.command_generation += 1
             self.wake_link.clear()
             return self.simulated
 
@@ -317,8 +325,9 @@ class Control:
                 raise Rejected(503, "Waiting for the Arduino.")
             if self.lease is not None or self.firmware_armed:
                 raise Rejected(409, "Controls are busy. Wait for neutral or press Stop.")
+            self._cancel_compass()
             self.lease = secrets.token_urlsafe(18)
-            self.command_generation += 1
+            self.propulsion_generation += 1
             self.last_drive = time.monotonic()
             self.link_paused = False
             self.sequence = 0
@@ -384,12 +393,14 @@ class Control:
             return self._status()
 
     def _set_targets(self, target, u92_target):
+        if target == u92_target == (0, 0):
+            self.last_forward = 0.0
+            self.forward_since = None
         if (target, u92_target) != (self.target, self.u92_target):
             self.target, self.u92_target = target, u92_target
-            self.command_generation += 1
+            self.propulsion_generation += 1
 
     def _apply_drive(self, forward, turn, power):
-        self.last_forward = forward
         total_pwm, budget_amps, trim, u92_trim, motors = self.drive_limits
         self.budget_amps = min(budget_amps, self.max_budget_amps)
         limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
@@ -400,7 +411,15 @@ class Control:
         else:
             target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
             u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
+        self.last_forward = forward
+        if forward <= 0.1 or max(sum(target), sum(u92_target)) <= 0:
+            self.forward_since = None
+        elif self.forward_since is None:
+            self.forward_since = time.monotonic()
         self._set_targets(target, u92_target)
+
+    def _forward_confirmed(self, now):
+        return self.forward_since is not None and now - self.forward_since >= FORWARD_CONFIRMATION_S
 
     @property
     def _goto_active(self):
@@ -410,7 +429,7 @@ class Control:
         if self._goto_active:
             self.autopilot.ended = time.monotonic()
             self.autopilot.status, self.autopilot.reason = status, reason
-            self.command_generation += 1
+            self.propulsion_generation += 1
             self._set_targets((0, 0), (0, 0))
             self.poll_link.set()
 
@@ -442,12 +461,13 @@ class Control:
             if reason := self._navigation_problem(target, polygon, time.time()):
                 raise Rejected(409, reason)
             now = time.monotonic()
+            self._cancel_compass()
             run = GoToRun(Guidance(target, speed, radius), secrets.token_urlsafe(18), now, None, now, polygon)
             self.autopilot = run
             return {**self._goto_state(), "heartbeat_token": run.token}
 
     def _navigation_problem(self, target, polygon, wall_time):
-        if reason := fix_problem(self.nav_fix, wall_time):
+        if reason := fix_problem(self.nav_fix, wall_time, require_recent_gst=not self.simulated):
             return reason
         position = self.nav_fix.position
         if distance_bearing(position, target)[0] > GOTO_MAX_RANGE:
@@ -476,7 +496,7 @@ class Control:
     def _goto_state(self):
         run = self.autopilot
         fix = self.nav_fix
-        problem = fix_problem(fix, time.time())
+        problem = fix_problem(fix, time.time(), require_recent_gst=not self.simulated)
         # Show the boat whenever the receiver has a position; the gates only block starting a run.
         position = fix.position if fix is not None and fix.valid and fix.position.valid else None
         target = run.guidance.target if run else None
@@ -499,16 +519,29 @@ class Control:
             "arrival_radius_m": run.guidance.arrival_radius_m if run else 2.0,
         }
 
+    def load_compass(self, path):
+        self.compass_path = path
+        self.compass = compass.load(path)
+        if self.compass is not None:
+            self.compass_reason = None if self.compass.aligned else (
+                "Calibrated. Drive straight above 0.8 m/s with a GPS fix to align it."
+            )
+        elif path.exists():
+            self.compass_reason = compass.RECALIBRATE_REASON
+
     def compass_tick(self, sample, fix):
         """Collect calibration samples, learn GPS alignment and publish the compass heading."""
         with self.lock:
+            self._check_deadlines()
             now = time.time()
+            self.compass_heading = self.compass_capture = None
             if sample is None:
-                self.compass_heading = None
                 if self.compass_session is None and self.compass is not None:
                     self.compass_reason = "No fresh ZED magnetometer data."
                 return
             source, capture, mag, accel, yaw = sample
+            if not finite(capture) or not now - compass.MAX_HEADING_AGE_S <= capture <= now:
+                return
             self.compass_source = source
             session = self.compass_session
             if session is not None:
@@ -531,19 +564,21 @@ class Control:
             calibration = self.compass
             if calibration is None:
                 return
-            if calibration.source is not None and source != calibration.source:
-                self.compass_heading = None
+            if source != calibration.source:
                 self.compass_reason = "The calibrated ZED magnetometer is not reporting."
                 return
-            if (fix is not None and fix.valid and isinstance(fix.speed_mps, (int, float))
+            if (fix is not None and fix.valid and finite(fix.speed_mps)
                     and fix.speed_mps > compass.ALIGN_MIN_SPEED_MPS and finite(fix.course_deg)
-                    and finite(yaw) and abs(yaw) < compass.ALIGN_MAX_YAW_DPS and now - fix.capture < 1.0
-                    and self.last_forward > 0.1):  # Reversing would teach a 180 degree error.
+                    and finite(yaw) and abs(yaw) < compass.ALIGN_MAX_YAW_DPS
+                    and finite(fix.capture) and now - 1.0 < fix.capture <= now
+                    and self._forward_confirmed(time.monotonic())):
                 if calibration.align(mag, accel, fix.course_deg) and (
                         calibration.alignment_updates - self.compass_saved_updates >= 20):
                     self._save_compass()
             # Only a heading from this window counts; a missing magnetometer report clears it.
             self.compass_heading = calibration.heading(mag, accel) if mag is not None and accel is not None else None
+            if self.compass_heading is not None:
+                self.compass_capture = capture
             if calibration.aligned:
                 self.compass_reason = None
             else:
@@ -562,10 +597,15 @@ class Control:
         if self.lease is not None or self._goto_active:
             raise Rejected(409, "Disarm Pilot and stop Go to point before changing the magnetometer calibration.")
 
+    def _cancel_compass(self):
+        if self.compass_session is not None:
+            self.compass_session = None
+            self.compass_reason = "Calibration canceled. Disarm Pilot to calibrate again."
+
     def compass_start(self):
         with self.lock:
             self._compass_idle()
-            self.compass_heading = None
+            self.compass_heading = self.compass_capture = None
             self.compass_session = {"started": time.time(), "samples": []}
             self.compass_reason = (f"Calibrating: turn the boat slowly through at least one full circle "
                                    f"over {COMPASS_CALIBRATION_SECONDS:g} s.")
@@ -574,7 +614,7 @@ class Control:
     def compass_clear(self):
         with self.lock:
             self._compass_idle()
-            self.compass = self.compass_session = self.compass_heading = None
+            self.compass = self.compass_session = self.compass_heading = self.compass_capture = None
             self.compass_reason = "Not calibrated. Start a magnetometer calibration in Settings."
             if self.compass_path is not None:
                 Path(self.compass_path).unlink(missing_ok=True)
@@ -618,8 +658,12 @@ class Control:
             if simulated:
                 run.heading, run.heading_source = self.sim_heading, "simulation"
             else:
+                heading = self.compass_heading
+                if (self.compass_capture is None
+                        or not wall_time - compass.MAX_HEADING_AGE_S <= self.compass_capture <= wall_time):
+                    heading = None
                 run.heading, run.heading_source = run.estimator.update(
-                    wall_time, self.nav_fix, yaw, self.compass_heading)
+                    wall_time, self.nav_fix, yaw, heading, forward_confirmed=self._forward_confirmed(now))
             command = run.guidance.step(now, self.nav_fix, run.heading, fix_time=wall_time)
             if command.status in ("stopped", "arrived"):
                 self._end_goto(command.reason, command.status)
@@ -673,45 +717,45 @@ class Control:
             try:
                 if action == "arm":
                     self.actuator.arm(lease, now, timeout)
-                    self.command_generation += 1
+                    self.servo_generation += 1
                     return {**self.actuator.status(), **timing, "lease": self.actuator.lease}
                 position = body.get("position") if action == "position" else None
                 if action == "position" and position not in ("A", "B"):
                     raise Rejected(400, "Choose servo position A or B.")
                 self.actuator.update(lease, now, timeout, position)
                 if position is not None:
-                    self.command_generation += 1
+                    self.servo_generation += 1
                 return {**self.actuator.status(), **timing}
             except ActuatorRejected as error:
                 raise Rejected(409, str(error)) from error
 
-    def exchange_actuator(self, link):
+    def exchange_actuator(self, link, *, prioritize_stop=False):
         with self.lock:
             self._check_deadlines()
             if not link.supports_actuator:
                 if self.actuator.position is not None:
                     if self.actuator.lease is not None:
-                        self.command_generation += 1
+                        self.servo_generation += 1
                     self.actuator.reset()
                     self.actuator.position = None
                 return
             lease = self.actuator.lease
-            generation = self.command_generation
+            generation = self.servo_generation
             command = self.actuator.command()
         with self.lock:
             self._check_deadlines()
-            if (self.mode_request is not None or generation != self.command_generation
-                    or lease != self.actuator.lease):
-                # An X frame disarms the firmware, so revoke any pending servo move too.
-                if self.actuator.lease is not None:
-                    self.actuator.reset()
-                    self.command_generation += 1
-                command, lease = "X", None
+            if self.mode_request is not None or (prioritize_stop and self.stop_pending):
+                return
+            if generation != self.servo_generation:
+                generation = self.servo_generation
+                command, lease = self.actuator.command(), self.actuator.lease
             read_reply = link.send_actuator(command)
         position = read_reply()
         with self.lock:
             self._check_deadlines()
-            if self.mode_request is None and self.actuator.lease == lease:
+            # A queued position may supersede R while its acknowledgement is in flight.
+            if (self.mode_request is None and self.actuator.lease == lease
+                    and (generation == self.servo_generation or command == "R")):
                 self.actuator.acknowledge(command, position)
 
     def serial_target(self):
@@ -996,16 +1040,16 @@ def run_autopilot(control, done, gateway, imu_directory):
             simulated = control.simulated
             run = control.autopilot if control._goto_active else None
             preferred = run.estimator.yaw_source if run else None
+            calibrating = control.compass_session is not None
+            calibrated = control.compass.source if control.compass is not None and not calibrating else None
         fix = yaw = None
         if not simulated:
             fix = read_gps(gateway.navigation())
             if run is not None:
                 yaw = read_yaw(imu_directory, time.time(), preferred)
         control.goto_tick(simulated=simulated, fix=fix, yaw=yaw)
-        if not simulated or control.compass_session is not None:
-            calibrated = control.compass.source if control.compass is not None and control.compass_session is None else None
-            sources = (calibrated,) if calibrated else ("zed1", "zed2")
-            control.compass_tick(read_imu_sample(imu_directory, time.time(), sources), fix)
+        if not simulated or calibrating:
+            control.compass_tick(read_imu_sample(imu_directory, time.time(), identity=calibrated), fix)
         done.wait(max(0, GOTO_PERIOD - (time.monotonic() - started)))
 
 
@@ -1042,33 +1086,41 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
                         break
                     control.poll_link.clear()
                     lease, target = control.serial_target()
-                    if lease is None or (enabled and lease != hardware_lease):
+                    if control.stop_pending or lease is None or (enabled and lease != hardware_lease):
                         mode, outputs = STOP, (0, 0)
                     elif lease != hardware_lease:
                         mode, outputs = ARM, (0, 0)
                     else:
                         mode, outputs = DRIVE, target
                     u92 = control.u92_target if mode == DRIVE else (0, 0)
-                    generation = control.command_generation
+                    generation = control.propulsion_generation
                     read_reply = link.send_drive(mode, outputs)
+                    if mode == STOP:
+                        control.stop_pending = False
                 enabled, applied = read_reply()
                 hardware_lease = lease if enabled else None
                 control.serial_feedback(lease if mode != STOP else None, enabled, applied)
                 u92_applied = None
-                if link.supports_u92:
-                    with control.lock:
-                        control._check_deadlines()
+                with control.lock:
+                    control._check_deadlines()
+                    if control.stop_pending or control.mode_request is not None:
+                        continue
+                    if link.supports_u92:
                         if (not enabled or lease is None or lease != control.lease or control.link_paused
-                                or control.mode_request is not None or generation != control.command_generation):
+                                or generation != control.propulsion_generation):
                             u92 = (0, 0)
-                        read_reply = link.send_u92(u92)
-                    u92_applied = read_reply()
+                        read_u92 = link.send_u92(u92)
+                    else:
+                        read_u92 = None
+                if read_u92 is not None:
+                    u92_applied = read_u92()
                     control.u92_feedback(True, u92_applied)
                 if not simulated:
                     control.uno_feedback("drive", link, enabled, applied, u92_applied)
                 if not control.poll_link.is_set():
-                    control.exchange_actuator(link)
-                if monitor is not None and not done.is_set() and not control.wake_link.is_set():
+                    control.exchange_actuator(link, prioritize_stop=True)
+                if (monitor is not None and not control.poll_link.is_set()
+                        and not done.is_set() and not control.wake_link.is_set()):
                     monitor.poll(time.monotonic())
                 if last_error is not None:
                     print("Arduino link restored. Arm again to drive.", flush=True)
@@ -1082,8 +1134,6 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
                 last_error = str(error)
         finally:
             control.serial_lost()
-            if monitor is not None and monitor.close():
-                monitor = None
             if link is not None:
                 try:
                     link.exchange(STOP)
@@ -1098,6 +1148,8 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
                     link.close()
                 except OSError:
                     pass
+            if monitor is not None and monitor.close():
+                monitor = None
         if not done.is_set():
             control.wake_link.wait(1)
 
@@ -1269,7 +1321,7 @@ class PilotHandler(BaseHTTPRequestHandler):
         if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
             self.reply(401, {"error": "Check the pilot password."})
             return
-        if not self.gcs_browser_write(allow_missing_origin=self.path == "/api/stop"):
+        if not self.gcs_browser_write(stop=self.path == "/api/stop"):
             return
         try:
             if self.path == "/api/stop":
@@ -1360,7 +1412,6 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(200, result)
 
     def autopilot_post(self, action):
-        body, body_error = self.gcs_command_body(512, required=action in ("goto", "heartbeat"))
         if action not in ("goto", "heartbeat", "stop"):
             self.reply(404, {"error": "Unknown autopilot route."})
             return
@@ -1369,19 +1420,21 @@ class PilotHandler(BaseHTTPRequestHandler):
         if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
             self.reply(401, {"error": "Check the pilot password."})
             return
-        if not self.gcs_browser_write(allow_missing_origin=action == "stop"):
+        if not self.gcs_browser_write(stop=action == "stop"):
             return
-        if body_error is not None:
-            self.reply(body_error.status, {"error": body_error.message})
+        if action == "stop":
+            control.stop()
+            self.reply(200, control.goto_state())
+            return
+        body, error = self.gcs_command_body(512, required=True)
+        if error is not None:
+            self.reply(error.status, {"error": error.message})
             return
         try:
             if action == "goto":
                 result = control.goto_start(body, self.headers.get("X-Pilot-Lease"))
-            elif action == "heartbeat":
-                result = control.goto_heartbeat(body.get("heartbeat_token"))
             else:
-                control.stop()
-                result = control.goto_state()
+                result = control.goto_heartbeat(body.get("heartbeat_token"))
         except Rejected as error:
             self.reply(error.status, {"error": error.message})
         else:
@@ -1447,12 +1500,12 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(403, {"error": "Open Ground Control at the Roboat address."})
         return host
 
-    def gcs_browser_write(self, *, allow_missing_origin=False):
-        """Require a same-origin Ground Control page on this listener."""
+    def gcs_browser_write(self, *, stop=False):
+        """Check this listener's Host and the browser evidence for the write."""
         host = self.gcs_host()
         if host is None:
             return False
-        if not same_origin_browser(self.headers, host, self.gcs_scheme(), allow_missing_origin=allow_missing_origin):
+        if not same_origin_browser(self.headers, host, self.gcs_scheme(), stop=stop):
             self.reply(403, {"error": "Send this request from the Ground Control page."})
             return False
         return True
@@ -1974,10 +2027,7 @@ def main():
         pilot_password=pilot_password, simulation_only=args.simulation_only,
     )
     control.geofence_path = mounts_path.parent / "autopilot-geofence.json"
-    control.compass_path = mounts_path.parent / "compass-calibration.json"
-    control.compass = compass.load(control.compass_path)
-    if control.compass is not None:
-        control.compass_reason = None if control.compass.aligned else "Calibrated. Drive straight above 0.8 m/s with a GPS fix to align it."
+    control.load_compass(mounts_path.parent / "compass-calibration.json")
     done = threading.Event()
     sensor_settings = SensorSettingsStore(args.sensor_settings)
     try:

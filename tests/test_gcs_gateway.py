@@ -215,7 +215,7 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(self.call("GET", route, headers={"Host": "foreign.test"})[0], 403)
 
     def test_legacy_pilot_writes_reject_foreign_host_or_origin(self):
-        routes = ("/api/arm", "/api/drive", "/api/stop", "/api/gate", "/api/mode",
+        routes = ("/api/arm", "/api/drive", "/api/gate", "/api/mode",
                   "/api/actuator/arm", "/api/actuator/heartbeat", "/api/actuator/position")
         with ExitStack() as patches:
             mocks = [patches.enter_context(patch.object(self.control, name))
@@ -229,13 +229,35 @@ class GatewayTest(unittest.TestCase):
             for mock in mocks:
                 mock.assert_not_called()
 
-    def test_pilot_stop_accepts_same_origin_fetch_metadata_without_origin(self):
-        self.assertEqual(self.call("POST", "/api/arm", headers={"Origin": self.origin})[0], 200)
-        headers = {"Sec-Fetch-Site": "same-origin"}
-        self.assertEqual(self.call("POST", "/api/drive", headers=headers)[0], 403)
-        self.assertEqual(self.call("POST", "/api/stop", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
-        self.assertEqual(self.call("POST", "/api/stop", authorized=False, headers=headers)[0], 401)
-        self.assertFalse(self.call("POST", "/api/stop", headers=headers)[1]["armed"])
+    def test_pilot_estop_and_go_to_point_stop_accept_incomplete_browser_metadata(self):
+        for route in ("/api/stop", "/api/gcs/autopilot/stop"):
+            for origin in (None, "null", self.origin, "http://foreign.test", self.origin.replace("http:", "https:")):
+                for site in (None, "same-origin", "none", "same-site", "cross-site"):
+                    with self.subTest(route=route, origin=origin, site=site):
+                        headers = {}
+                        if origin is not None:
+                            headers["Origin"] = origin
+                        if site is not None:
+                            headers["Sec-Fetch-Site"] = site
+                        allowed = origin == self.origin or (
+                            origin in (None, "null") and site in (None, "same-origin", "none")
+                        )
+                        self.control.serial_feedback(None, False, (0, 0))
+                        if self.control.lease is None:
+                            self.control.arm()
+                        result, _ = self.call("POST", route, headers=headers)
+                        self.assertEqual(result, 200 if allowed else 403)
+                        self.assertEqual(self.control.lease is None, allowed)
+            self.assertEqual(self.call("POST", route, authorized=False)[0], 401)
+            self.assertEqual(self.call("POST", route, headers={"Host": "foreign.test"})[0], 403)
+            self.assertEqual(self.call("POST", route, raw="unfinished JSON")[0], 200)
+
+    def test_other_writes_require_an_origin_and_consistent_fetch_metadata(self):
+        for route in ("/api/drive", "/api/gcs/autopilot/heartbeat"):
+            for headers in ({"Sec-Fetch-Site": "same-origin"}, {"Origin": "null"},
+                            {"Origin": self.origin, "Sec-Fetch-Site": "none"}):
+                with self.subTest(route=route, headers=headers):
+                    self.assertEqual(self.call("POST", route, {}, headers=headers)[0], 403)
 
     def test_listener_hosts_name_only_the_connected_address(self):
         self.assertEqual(listener_hosts(("10.42.43.1", 8443), "https"), {"10.42.43.1:8443"})
@@ -260,6 +282,9 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(host, authority)
                 headers["Origin"] = f"https://{authority}"
                 self.assertTrue(same_origin_browser(headers, host, "https"))
+                if authority == "roboat.local:443":
+                    headers.replace_header("Origin", "https://roboat.local")
+                    self.assertTrue(same_origin_browser(headers, host, "https", stop=True))
                 headers.replace_header("Origin", "https://gcs-2.local")
                 self.assertFalse(same_origin_browser(headers, host, "https"))
 

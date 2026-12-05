@@ -76,15 +76,25 @@ def listener_host(headers, local, scheme, aliases=()):
     return host if host in listener_hosts(local, scheme, aliases) else None
 
 
-def same_origin_browser(headers, host, scheme, *, allow_missing_origin=False):
-    """Require the Origin of the page served at this Host."""
+def same_origin_browser(headers, host, scheme, *, stop=False):
+    """Require a same-origin browser write or a STOP without cross-site evidence."""
     origins = headers.get_all("Origin") or []
-    sites = headers.get_all("Sec-Fetch-Site") or []
-    same_origin_site = [site.strip().lower() for site in sites] == ["same-origin"]
-    if not origins and allow_missing_origin:
-        return same_origin_site
+    sites = [site.strip().lower() for site in headers.get_all("Sec-Fetch-Site") or []]
+    expected = f"{scheme}://{host}"
+    matching_origin = origins == [expected]
+    if stop:
+        # Browsers omit the default port from Origin even if Host includes it.
+        hostname, separator, port = host.partition(":")
+        default_port = str(DEFAULT_PORTS[scheme])
+        if not separator:
+            matching_origin |= origins == [f"{expected}:{default_port}"]
+        elif port == default_port:
+            matching_origin |= origins == [f"{scheme}://{hostname}"]
+        return matching_origin or (
+            origins in ([], ["null"]) and not {"same-site", "cross-site"}.intersection(sites)
+        )
     # Sec-Fetch-Site is only sent to trustworthy origins, so plain hotspot HTTP may omit it.
-    return origins == [f"{scheme}://{host}"] and (not sites or same_origin_site)
+    return matching_origin and sites in ([], ["same-origin"])
 
 
 def websocket_accept(key):

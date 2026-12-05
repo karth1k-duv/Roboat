@@ -2,6 +2,7 @@
 
 import json
 
+from roboat.autonomy.compass import MAX_HEADING_AGE_S
 from roboat.autonomy.goto import Fix, Point, Yaw, finite, offset
 from roboat.sensors.zed_hid_imu import PILOT_PORTS
 
@@ -30,6 +31,8 @@ def read_gps(snapshot):
         accuracy, data.get("ground_speed_mps"), data.get("course_over_ground_deg"),
         valid=record.get("valid") is True and data.get("fix") is True,
         accuracy_estimated=estimated,
+        gst_received_seconds=data.get("gst_received_seconds"),
+        accuracy_from_gst=finite(accuracy) and not estimated and data.get("accuracy_source") == "nmea_gst_horizontal_rms",
     )
 
 
@@ -41,18 +44,21 @@ def read_json(path, limit):
     return json.loads(data)
 
 
-def read_imu_sample(directory, now, sources=("zed1", "zed2")):
-    """Return (source, capture, magnetometer_ut, acceleration_mps2, yaw_rate_dps) from a fresh ZED sidecar."""
+def read_imu_sample(directory, now, *, identity=None):
+    """Return (identity, capture, magnetometer_ut, acceleration_mps2, yaw_rate_dps) for a ZED."""
     if directory is None:
         return None
-    for source in sources:
+    for source in (identity,) if identity in PILOT_PORTS.values() else PILOT_PORTS.values():
         try:
             data = mapping(read_json(directory / f"{source}-imu.json", 4096))
         except (OSError, ValueError, RecursionError):
             continue
         capture = data.get("capture_seconds")
-        if data.get("valid", True) is True and finite(capture) and now - 0.5 < capture <= now + 0.5:
-            return source, capture, data.get("magnetometer_ut"), data.get("acceleration_mps2"), data.get("yaw_rate_dps")
+        serial = data.get("serial_number")
+        camera = f"serial:{serial.strip()}" if isinstance(serial, str) and serial.strip() else source
+        if (identity is None or identity == camera) and (data.get("valid", True) is True
+                and finite(capture) and now - MAX_HEADING_AGE_S <= capture <= now):
+            return camera, capture, data.get("magnetometer_ut"), data.get("acceleration_mps2"), data.get("yaw_rate_dps")
     return None
 
 

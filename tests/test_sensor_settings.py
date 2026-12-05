@@ -117,6 +117,20 @@ class SensorSettingsTest(unittest.TestCase):
         self.assertEqual(self.store.load()["version"], 0)
         self.assertEqual(self.store.save(config)["version"], 1)
 
+    def test_replace_failure_reapplies_the_saved_settings(self):
+        old = self.store.load()
+        old["settings"]["zed1"]["profile"] = "VGA@30"
+        previous = self.store.save(old)
+        proposed = self.store.load()
+        proposed["settings"]["zed1"]["profile"] = "VGA@60"
+        apply = Mock()
+        with patch("roboat.core.sensor_settings.os.replace", side_effect=OSError("commit failed")):
+            with self.assertRaisesRegex(OSError, "commit failed"):
+                self.store.save(proposed, apply=apply)
+        self.assertEqual([args.args[0] for args in apply.call_args_list], [proposed["settings"], previous["settings"]])
+        self.assertEqual(self.store.load(), previous)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
 
 class SensorSettingsAPITest(unittest.TestCase):
     def setUp(self):

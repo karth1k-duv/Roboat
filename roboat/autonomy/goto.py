@@ -7,9 +7,11 @@ import math
 EARTH_RADIUS_M = 6371008.8
 MAX_FIX_AGE_S = 1.0
 MAX_ACCURACY_M = 5.0
+GST_RECENT_S = 10.0
 ACQUIRE_TIME_S = 15.0
 ACQUIRE_DISTANCE_M = 10.0
 COURSE_MIN_SPEED_MPS = 0.3
+FORWARD_CONFIRMATION_S = 2.0
 # Without a heading the boat drives straight blind, so cap that leg below the run's speed limit.
 ACQUIRE_MAX_THRUST = 0.4
 NO_PROGRESS_S = 25.0
@@ -66,13 +68,19 @@ class Fix:
     course_deg: float | None = None
     valid: bool = True
     accuracy_estimated: bool = False
+    gst_received_seconds: float | None = None
+    accuracy_from_gst: bool = False
 
 
-def fix_problem(fix, now):
+def fix_problem(fix, now, *, require_recent_gst=False):
     if fix is None or not fix.valid or not fix.position.valid:
         return "No valid GPS fix."
     if not finite(fix.capture) or not now - MAX_FIX_AGE_S < fix.capture <= now:
         return "GPS fix is stale or its timestamp is invalid."
+    if (require_recent_gst and finite(fix.gst_received_seconds)
+            and now - GST_RECENT_S <= fix.gst_received_seconds <= now
+            and not fix.accuracy_from_gst):
+        return "Waiting for receiver-reported GST accuracy for the GPS fix."
     if not finite(fix.accuracy_m) or not 0 <= fix.accuracy_m < MAX_ACCURACY_M:
         return "GPS horizontal accuracy must be under 5 m."
     if not finite(fix.speed_mps) or fix.speed_mps < 0:
@@ -95,10 +103,11 @@ class HeadingEstimate:
         self.last_course = None
         self.yaw_source = None
 
-    def update(self, now, fix, yaw=None, magnetometer_deg=None):
+    def update(self, now, fix, yaw=None, magnetometer_deg=None, *, forward_confirmed=False):
         dt = 0 if self.last_time is None else now - self.last_time
         self.last_time = now
-        if (fix.speed_mps > COURSE_MIN_SPEED_MPS and finite(fix.course_deg) and 0 <= fix.course_deg <= 360
+        if (forward_confirmed and finite(fix.speed_mps) and fix.speed_mps > COURSE_MIN_SPEED_MPS
+                and finite(fix.course_deg) and 0 <= fix.course_deg <= 360
                 and (self.last_course is None or fix.capture >= self.last_course)):
             self.heading = fix.course_deg % 360
             self.last_course = fix.capture
@@ -178,8 +187,8 @@ class Guidance:
             if self.acquiring is None:
                 self.acquiring = now, fix.position
             # Drive straight fast enough for GPS course, but never above the blind-leg ceiling.
-            thrust = min(self.speed_limit, ACQUIRE_MAX_THRUST)
-            return Command(thrust, thrust, "acquiring", "Moving straight to acquire GPS course.")
+            self.forward = min(self.speed_limit, ACQUIRE_MAX_THRUST)
+            return Command(self.forward, self.forward, "acquiring", "Moving straight to acquire GPS course.")
 
         self.had_heading = True
         error = math.remainder(bearing - heading_deg, 360) / 180

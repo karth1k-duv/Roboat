@@ -18,6 +18,8 @@ ALIGN_MIN_SPEED_MPS = 0.8
 ALIGN_MAX_YAW_DPS = 5.0
 ALIGN_GAIN = 0.05
 ALIGN_REQUIRED = 20
+MAX_HEADING_AGE_S = 0.5
+RECALIBRATE_REASON = "Saved magnetometer calibration is invalid. Recalibrate in Settings."
 
 
 def _finite3(values):
@@ -148,6 +150,9 @@ def fit(samples, now, source=None):
 def load(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if (not isinstance(data["source"], str) or not data["source"].strip()
+                or type(data["reference_axis"]) is not int or not 0 <= data["reference_axis"] <= 2):
+            return None
         return Calibration(**{key: data[key] for key in Calibration.__dataclass_fields__ if key in data})
     except (OSError, ValueError, TypeError, KeyError):
         return None

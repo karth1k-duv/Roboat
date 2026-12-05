@@ -570,7 +570,10 @@ class TrialRecorder:
             run = self.root / run_id
             if run.is_symlink() or not run.is_dir():
                 raise FileNotFoundError("Unknown propulsion run.")
-            self._completed_manifest(self._directory(run_id))
+            try:
+                summarize(self._completed_manifest(self._directory(run_id)))
+            except (KeyError, TypeError, AttributeError) as error:
+                raise ValueError("Malformed propulsion run manifest.") from error
             trash = self.root / ".trash"
             trash.mkdir(exist_ok=True)
             if trash.is_symlink() or trash.resolve().parent != self.root:

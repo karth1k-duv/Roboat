@@ -176,6 +176,23 @@ class TrialHTTPTests(unittest.TestCase):
         self.assertIn("https://10.42.43.1:8443/#testing", page)
         self.assertEqual(self.request("GET", "/propulsion-test.js")[0], 404)
 
+    def test_delete_malformed_manifest_returns_json_and_preserves_the_run(self):
+        origin = f"http://127.0.0.1:{self.service.server_port}"
+        status, payload = self.request("POST", "/api/start", START, Origin=origin)
+        self.assertEqual(status, 200)
+        run_id = json.loads(payload)["active"]["run_id"]
+        self.recorder.stop()
+        path = Path(self.archive.name) / run_id / "boat" / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        for missing in ("schema_version", "files", "metadata"):
+            with self.subTest(missing=missing):
+                path.write_text(json.dumps({key: value for key, value in manifest.items() if key != missing}))
+                status, payload = self.request("POST", "/api/runs/delete", {"run_id": run_id}, Origin=origin)
+                self.assertEqual(status, 400)
+                self.assertEqual(json.loads(payload), {"error": "Malformed propulsion run manifest."})
+                self.assertTrue(path.exists())
+                self.assertFalse((Path(self.archive.name) / ".trash").exists())
+
     def test_host_and_cross_origin_posts_are_rejected(self):
         self.assertEqual(self.request("POST", "/api/start", START, Origin="http://example.com")[0], 403)
         self.assertEqual(self.request("GET", "/api/status", Host="example.com")[0], 403)
