@@ -2,6 +2,14 @@ export function setText(element, value) {
   if (element.textContent !== value) element.textContent = value;
 }
 
+// Canvas text uses the page's own type tokens (--font-ui / --font-mono in gcs-shell.css).
+let rootStyle;
+export function canvasFont(size, token = "--font-mono", weight = 400) {
+  rootStyle ??= getComputedStyle(document.documentElement);
+  const family = rootStyle.getPropertyValue(token).trim() || (token === "--font-ui" ? "system-ui, sans-serif" : "monospace");
+  return `${weight} ${size}px ${family}`;
+}
+
 function pwmText(status, pwm) {
   if (!status?.online) return "—";
   if (pwm === 0) return "0% · Brake";
@@ -88,10 +96,10 @@ function drawGate(canvas, mapItems, status, liveMap) {
     }
     context.stroke();
   }
-  context.font = "12px system-ui, sans-serif";
+  context.font = canvasFont(14, "--font-ui");
   context.fillStyle = "#a39e93";
   context.textAlign = "left";
-  context.fillText("Ahead ↑", 14, 20);
+  context.fillText("Ahead ↑", 14, 22);
   context.fillText("Port", 14, height - 14);
   context.textAlign = "right";
   context.fillText("Starboard", width - 14, height - 14);
@@ -269,11 +277,12 @@ export function drawHistory(canvas, motorHistory, maximum) {
   context.clearRect(0, 0, width, height);
   const now = performance.now();
   const plot = { x: 38, y: 20, width: width - 49, height: height - 48 };
-  context.font = "11px system-ui, sans-serif";
+  context.font = canvasFont(14);
   context.lineWidth = 1;
   context.fillStyle = "#a39e93";
   context.textAlign = "left";
-  context.fillText("PWM %", 0, 10);
+  context.fillText("PWM %", 0, 12);
+
   for (let tick = 0; tick <= 5; tick++) {
     const y = plot.y + plot.height * tick / 5;
     context.beginPath();

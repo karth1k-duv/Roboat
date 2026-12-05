@@ -96,20 +96,36 @@
       <section id="gcs-sensors" role="tabpanel" aria-labelledby="gcs-tab-sensors" hidden><div class="gcs-page-heading"><h2>Sensors</h2><p>Each source reports Available, Stale, or Unavailable. Readings stay Unavailable until a valid observation arrives.</p></div><div class="gcs-module" data-gcs-sensors><p>Loading sensor status…</p></div></section>
       <section id="gcs-automation" role="tabpanel" aria-labelledby="gcs-tab-automation" hidden></section>
       <section id="gcs-logs" role="tabpanel" aria-labelledby="gcs-tab-logs" hidden><div id="gcs-log-status" role="status">Waiting for recorder status.</div><div id="gcs-log-content"></div><div class="gcs-module" data-gcs-logs></div></section>
-      <section id="gcs-settings" role="tabpanel" aria-labelledby="gcs-tab-settings" hidden><div class="gcs-page-heading"><h2>Settings</h2></div><div class="gcs-settings-grid"><section class="panel gcs-module" aria-labelledby="gcs-display-title"><h3 id="gcs-display-title">Display and station</h3><div id="gcs-settings-extra"></div></section><section class="panel gcs-module gcs-settings-panel gcs-pilot-only" aria-labelledby="gcs-bindings-title"><h3 id="gcs-bindings-title">Control bindings</h3><p>Keyboard and Xbox bindings are edited in the Pilot settings view.</p><button type="button" class="binding-control" id="gcs-open-bindings">Open Pilot control bindings</button></section>
-        <section class="panel gcs-module" aria-labelledby="gcs-sensor-settings-title">
-          <h3 id="gcs-sensor-settings-title">Cameras and sampling</h3>
-          <div id="gcs-sensor-settings"></div>
-        </section>
-        <section class="panel gcs-module" aria-labelledby="gcs-mounts-title">
-          <h3 id="gcs-mounts-title">Sensor positions</h3>
-          <div id="gcs-mounts"></div>
-        </section>
-        <section class="panel gcs-module" aria-labelledby="gcs-compass-title">
-          <h3 id="gcs-compass-title">Magnetometer</h3>
-          <div id="gcs-compass"></div>
-        </section>
-      </div></section>
+      <section id="gcs-settings" role="tabpanel" aria-labelledby="gcs-tab-settings" hidden>
+        <div class="gcs-settings">
+          <nav class="gcs-settings-nav" aria-labelledby="gcs-settings-heading">
+            <h2 id="gcs-settings-heading">Settings</h2>
+            <div class="gcs-settings-sections" role="tablist" aria-orientation="vertical" aria-labelledby="gcs-settings-heading">
+              <button type="button" role="tab" id="gcs-settings-tab-display" aria-controls="gcs-settings-display" aria-selected="true">Display and station</button>
+              <button type="button" role="tab" id="gcs-settings-tab-bindings" class="gcs-pilot-only" aria-controls="gcs-settings-bindings" aria-selected="false" tabindex="-1">Control bindings</button>
+              <button type="button" role="tab" id="gcs-settings-tab-mounts" aria-controls="gcs-settings-mounts" aria-selected="false" tabindex="-1">Sensor positions</button>
+              <button type="button" role="tab" id="gcs-settings-tab-sampling" aria-controls="gcs-settings-sampling" aria-selected="false" tabindex="-1">Cameras and sampling</button>
+              <button type="button" role="tab" id="gcs-settings-tab-compass" aria-controls="gcs-settings-compass" aria-selected="false" tabindex="-1">Magnetometer</button>
+            </div>
+          </nav>
+          <div class="gcs-settings-pane">
+            <section class="gcs-settings-section gcs-module" id="gcs-settings-display" role="tabpanel" aria-labelledby="gcs-display-title"><h3 id="gcs-display-title">Display and station</h3><div id="gcs-settings-extra"></div></section>
+            <section class="gcs-settings-section gcs-module gcs-pilot-only" id="gcs-settings-bindings" role="tabpanel" aria-labelledby="gcs-bindings-title" hidden><h3 id="gcs-bindings-title">Control bindings</h3><div class="gcs-settings-row"><p>Keyboard and Xbox bindings are edited in the Pilot settings view.</p><button type="button" class="binding-control" id="gcs-open-bindings">Open Pilot control bindings</button></div></section>
+            <section class="gcs-settings-section gcs-module" id="gcs-settings-mounts" role="tabpanel" aria-labelledby="gcs-mounts-title" hidden>
+              <h3 id="gcs-mounts-title">Sensor positions</h3>
+              <div id="gcs-mounts"></div>
+            </section>
+            <section class="gcs-settings-section gcs-module" id="gcs-settings-sampling" role="tabpanel" aria-labelledby="gcs-sensor-settings-title" hidden>
+              <h3 id="gcs-sensor-settings-title">Cameras and sampling</h3>
+              <div id="gcs-sensor-settings"></div>
+            </section>
+            <section class="gcs-settings-section gcs-module" id="gcs-settings-compass" role="tabpanel" aria-labelledby="gcs-compass-title" hidden>
+              <h3 id="gcs-compass-title">Magnetometer</h3>
+              <div id="gcs-compass"></div>
+            </section>
+          </div>
+        </div>
+      </section>
     </main>
   </body>
 </html>

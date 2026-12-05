@@ -1,4 +1,5 @@
 import { pilotDriveLease } from "./app.js";
+import { canvasFont } from "./dashboard.js";
 
 const panel = document.querySelector("#gcs-automation");
 const api = "/api/gcs/automation/";
@@ -237,10 +238,10 @@ function drawBasemap({ width, height, left, top, pixelsPerMeter }) {
     }
   }
   ctx.fillStyle = "#000000";
-  ctx.fillRect(10, height - 30, spacing + 16, 22);
+  ctx.fillRect(10, height - 32, spacing + 16, 24);
   ctx.fillStyle = "#f4f1ea";
-  ctx.font = "12px system-ui";
-  ctx.fillText(`${Number(meters.toPrecision(2))} m`, 18, height - 15);
+  ctx.font = canvasFont(14);
+  ctx.fillText(`${Number(meters.toPrecision(2))} m`, 18, height - 16);
   ctx.fillRect(18, height - 13, spacing, 1);
 }
 
@@ -309,7 +310,8 @@ function draw() {
     circle(at, arrival * pixelsPerMeter, color);
     circle(at, 10, "#000000", color);
     ctx.fillStyle = "#000000";
-    ctx.font = "bold 11px system-ui";
+    ctx.font = canvasFont(14, "--font-mono", 600);
+
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.fillText(String(index + 1), ...at);

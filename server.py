@@ -74,12 +74,15 @@ PAGES = {
     "/gcs-mounts.js": ("gcs-mounts.js", "text/javascript"),
     "/gcs-compass.js": ("gcs-compass.js", "text/javascript"),
     "/gcs-sensor-settings.js": ("gcs-sensor-settings.js", "text/javascript"),
-    "/fonts/InterVariable.woff2": ("fonts/InterVariable.woff2", "font/woff2"),
-    "/fonts/JetBrainsMono-Regular.woff2": ("fonts/JetBrainsMono-Regular.woff2", "font/woff2"),
-    "/fonts/JetBrainsMono-Medium.woff2": ("fonts/JetBrainsMono-Medium.woff2", "font/woff2"),
-    "/fonts/JetBrainsMono-Bold.woff2": ("fonts/JetBrainsMono-Bold.woff2", "font/woff2"),
-    "/fonts/Inter-OFL.txt": ("fonts/Inter-OFL.txt", "text/plain"),
-    "/fonts/JetBrainsMono-OFL.txt": ("fonts/JetBrainsMono-OFL.txt", "text/plain"),
+    "/fonts/IBMPlexSans-Regular.woff2": ("fonts/IBMPlexSans-Regular.woff2", "font/woff2"),
+    "/fonts/IBMPlexSans-Medium.woff2": ("fonts/IBMPlexSans-Medium.woff2", "font/woff2"),
+    "/fonts/IBMPlexSans-SemiBold.woff2": ("fonts/IBMPlexSans-SemiBold.woff2", "font/woff2"),
+    "/fonts/IBMPlexSans-Bold.woff2": ("fonts/IBMPlexSans-Bold.woff2", "font/woff2"),
+    "/fonts/IBMPlexMono-Regular.woff2": ("fonts/IBMPlexMono-Regular.woff2", "font/woff2"),
+    "/fonts/IBMPlexMono-Medium.woff2": ("fonts/IBMPlexMono-Medium.woff2", "font/woff2"),
+    "/fonts/IBMPlexMono-SemiBold.woff2": ("fonts/IBMPlexMono-SemiBold.woff2", "font/woff2"),
+    "/fonts/IBMPlex-OFL.txt": ("fonts/IBMPlex-OFL.txt", "text/plain"),
+
 }
 BROWSER_TIMEOUT = 0.35
 ARMED_IDLE_TIMEOUT = 60.0

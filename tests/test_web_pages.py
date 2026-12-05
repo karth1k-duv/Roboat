@@ -21,11 +21,13 @@ class WebPagesTest(unittest.TestCase):
 
     def test_fonts_are_served_with_font_and_text_types(self):
         fonts = {path: kind for path, (_name, kind) in server.PAGES.items() if path.startswith("/fonts/")}
-        self.assertEqual(fonts["/fonts/InterVariable.woff2"], "font/woff2")
-        for weight in ("Regular", "Medium", "Bold"):
-            self.assertEqual(fonts[f"/fonts/JetBrainsMono-{weight}.woff2"], "font/woff2")
-        self.assertEqual(fonts["/fonts/Inter-OFL.txt"], "text/plain")
-        self.assertEqual(fonts["/fonts/JetBrainsMono-OFL.txt"], "text/plain")
+        for weight in ("Regular", "Medium", "SemiBold", "Bold"):
+            self.assertEqual(fonts[f"/fonts/IBMPlexSans-{weight}.woff2"], "font/woff2")
+        for weight in ("Regular", "Medium", "SemiBold"):
+            self.assertEqual(fonts[f"/fonts/IBMPlexMono-{weight}.woff2"], "font/woff2")
+        self.assertEqual(fonts["/fonts/IBMPlex-OFL.txt"], "text/plain")
+        self.assertEqual(len(fonts), 8)
+
 
 
 if __name__ == "__main__":

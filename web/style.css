@@ -3,7 +3,7 @@
    that load this file alone (the recorder's propulsion-test.html) on palette. */
 :root {
   color-scheme: dark;
-  font-family: var(--font-ui, "Inter", system-ui, "Segoe UI", Roboto, sans-serif);
+  font-family: var(--font-ui, "IBM Plex Sans", system-ui, "Segoe UI", Roboto, sans-serif);
   color: var(--text, #f4f1ea);
   background: var(--background, #000000);
 }
@@ -23,12 +23,12 @@ main {
 h1, h2, p { margin: 0; }
 
 h1 {
-  font-size: 1.538rem;
+  font-size: 1.5rem;
   line-height: 1.1;
   letter-spacing: -.02em;
 }
 
-h2 { font-size: 1.077rem; font-weight: 600; }
+h2 { font-size: 1.125rem; font-weight: 600; }
 
 .page-header, .section-header, .power-label {
   display: flex;
@@ -45,7 +45,7 @@ h2 { font-size: 1.077rem; font-weight: 600; }
   gap: 8px;
   align-items: center;
   white-space: nowrap;
-  font-size: .923rem;
+  font-size: 1rem;
   color: var(--muted);
 }
 
@@ -82,7 +82,7 @@ h2 { font-size: 1.077rem; font-weight: 600; }
 .dashboard-tabs button[aria-selected="true"] { border-color: var(--border); background: var(--surface-raised); color: var(--highlight); }
 
 .panel {
-  padding: 10px;
+  padding: var(--pad, 12px);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
@@ -93,7 +93,7 @@ h2 { font-size: 1.077rem; font-weight: 600; }
 .pad {
   display: grid;
   grid-template-columns: repeat(3, 56px);
-  grid-template-rows: repeat(2, 40px);
+  grid-template-rows: repeat(2, 44px);
   grid-template-areas: ". forward ." "left reverse right";
   justify-content: center;
   gap: 4px;
@@ -179,12 +179,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   background: var(--surface-raised);
   border-color: var(--border);
   color: var(--text);
-  font-size: .923rem;
+  font-size: 1rem;
   user-select: none;
   touch-action: none;
 }
 
-.direction span { font-size: 1.154rem; line-height: 1; }
+.direction span { font-size: 1.25rem; line-height: 1.2; }
 .direction:disabled { color: var(--muted); background: var(--surface); }
 .direction:not(:disabled):hover { border-color: var(--accent); }
 .direction[data-held="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -194,10 +194,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .right { grid-area: right; }
 
 .stop {
-  color: #fff;
+  color: var(--on-stop, #000);
   background: var(--stop);
   border-color: var(--stop);
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: .06em;
   touch-action: manipulation;
   min-height: 40px;
@@ -209,18 +209,19 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   justify-content: center;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  font-size: .885rem;
+  gap: 6px;
+  font-size: 1rem;
   color: var(--muted);
 }
 
+/* Key caps are 14px mono inside 16px prose. */
 kbd {
   background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: 3px;
   color: var(--text);
-  padding: 1px 5px;
-  font-size: .846rem;
+  padding: 1px 6px;
+  font-size: .875rem;
   line-height: 1.2;
 }
 
@@ -228,11 +229,11 @@ kbd {
 
 .gamepad-settings label { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
 .gamepad-settings input { accent-color: var(--accent); }
-.gamepad-settings p, #gate-status { margin-top: 8px; color: var(--muted); font-size: .923rem; }
+.gamepad-settings p, #gate-status { margin-top: 8px; color: var(--muted); font-size: 1rem; }
 
 .control-bindings fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .binding-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 236px), 1fr)); gap: 16px; }
-.binding-columns h3 { margin: 0 0 8px; color: var(--soft); font-size: .962rem; font-weight: 600; }
+.binding-columns h3 { margin: 0 0 8px; color: var(--soft); font-size: 1rem; font-weight: 600; }
 .binding-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: center; gap: 8px; margin-bottom: 4px; }
 .binding-row > :first-child { color: var(--muted); }
 .binding-control, .binding-row button, .binding-row select {
@@ -244,20 +245,20 @@ kbd {
   border-radius: var(--radius);
   color: var(--text);
   font: inherit;
-  font-size: .923rem;
+  font-size: 1rem;
 }
 
 .binding-control:hover:not(:disabled), .binding-row :is(button, select):hover:not(:disabled) { border-color: var(--accent); }
 .binding-control { margin-top: 8px; }
 .control-bindings :disabled { color: var(--muted); }
-#binding-message, #binding-lock { color: var(--muted); font-size: .885rem; }
+#binding-message, #binding-lock { color: var(--muted); font-size: 1rem; }
 #binding-message:not(:empty), #binding-lock { margin-top: 8px; }
 
 .map-view { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 8px; }
 #gate button { min-height: 32px; padding: 0 12px; }
 #gate-map { display: block; width: 100%; height: 100%; min-height: 170px; background: var(--background); border: 1px solid var(--border); border-radius: var(--radius); }
 #gate-status { margin: 0; }
-.map-items { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: .885rem; font-variant-numeric: tabular-nums; }
+.map-items { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; list-style: none; color: var(--muted); font-size: 1rem; font-variant-numeric: tabular-nums; }
 
 form {
   display: grid;
@@ -268,7 +269,7 @@ form {
 form label { grid-column: 1 / -1; }
 form .arm { padding: 0 12px; }
 
-label { font-size: .923rem; color: var(--muted); }
+label { font-size: 1rem; color: var(--text); }
 
 input[type="password"] {
   width: 100%;
@@ -291,19 +292,19 @@ input[type="password"] {
 .arm:disabled { border-color: var(--border); background: var(--surface-raised); color: var(--muted); }
 
 /* Pilot notices describe link and arming state, so they keep the amber state colour. */
-.notice { color: var(--warn); font-size: .923rem; line-height: 1.4; }
+.notice { color: var(--warn); font-size: 1rem; line-height: 1.4; }
 .notice:not(:empty) { margin-top: 8px; }
 
 .power {
-  margin-top: 4px;
-  padding: 8px 0 0;
+  margin-top: 12px;
+  padding: 12px 0 0;
   border-top: 1px solid var(--border);
 }
 
-.power label { color: var(--soft); }
+.power label { color: var(--text); }
 
 .power input {
-  margin: 4px 0 0;
+  margin: 8px 0 0;
   width: 100%;
   accent-color: var(--accent);
 }
@@ -317,8 +318,7 @@ input[type="password"] {
 }
 
 .power-label output { min-width: 8ch; text-align: right; }
-.power p { color: var(--muted); font-size: .846rem; line-height: 1.4; }
-.combined { margin-top: 4px; }
+.power p { margin-top: 4px; color: var(--muted); font-size: 1rem; line-height: 1.4; }
 
 .outputs {
   display: grid;
@@ -334,9 +334,10 @@ input[type="password"] {
   border-radius: var(--radius);
 }
 
-.motor span { display: block; font-size: .846rem; color: var(--soft); }
-.motor output { display: block; margin-top: 4px; font-size: 1.231rem; }
-.motor small { display: block; margin-top: 4px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .846rem; color: var(--muted); }
+.motor span { display: block; font-size: 1rem; color: var(--muted); }
+.motor output { display: block; margin-top: 4px; font-size: 1.5rem; line-height: 1.2; }
+/* Numeric estimate under the readout: 14px mono. */
+.motor small { display: block; margin-top: 4px; font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .875rem; color: var(--muted); }
 .estimated-total {
   display: flex;
   justify-content: space-between;
@@ -346,10 +347,10 @@ input[type="password"] {
   padding: 8px 10px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  font-size: .923rem;
+  font-size: 1rem;
 }
-.estimated-total span { color: var(--soft); }
-.estimated-total output { font-size: 1.077rem; }
+.estimated-total span { color: var(--muted); }
+.estimated-total output { font-size: 1.25rem; }
 
 #camera-empty { color: var(--muted); }
 .camera-grid {
@@ -360,19 +361,21 @@ input[type="password"] {
 }
 .camera-grid figure { margin: 0; }
 .camera-grid img { width: 100%; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); }
-.camera-grid figcaption { color: var(--muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .846rem; }
+/* Camera metadata (resolution, rate, age): 14px mono. */
+.camera-grid figcaption { margin-top: 4px; color: var(--muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .875rem; }
 
-.pilot-link-mode { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; }
-.pilot-link-mode label { color: var(--soft); }
+.pilot-link-mode { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+.pilot-link-mode:first-child { margin-top: 0; }
+.pilot-link-mode label { color: var(--text); }
 .pilot-link-mode select { font: inherit; color: var(--text); background: var(--surface-raised);
   min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius); }
 
-.actuator p { margin-top: 8px; color: var(--muted); font-size: .923rem; }
+.actuator p { margin-top: 8px; color: var(--muted); font-size: 1rem; }
 .actuator-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .actuator-controls button { margin: 0; padding: 4px 8px; }
 
-.graph-description { margin-top: 8px; color: var(--muted); font-size: .885rem; }
-.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: .885rem; font-weight: 500; }
+.graph-description { margin-top: 16px; color: var(--muted); font-size: 1rem; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 1rem; font-weight: 500; }
 .legend span::before {
   content: "";
   display: inline-block;
@@ -394,16 +397,17 @@ input[type="password"] {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--background);
-  font-size: .846rem;
+  font-size: .875rem;
   pointer-events: none;
 }
 .current-note {
-  margin-top: 8px;
-  padding-top: 8px;
+  max-width: 80ch;
+  margin-top: 16px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--muted);
-  font-size: .885rem;
-  line-height: 1.4;
+  font-size: 1rem;
+  line-height: 1.45;
 }
 .current-note strong { color: var(--soft); font-weight: 600; }
 
@@ -423,6 +427,7 @@ input[type="password"] {
 }
 
 @media (max-width: 390px) {
-  .page-header h1 { font-size: 1.231rem; }
+  .page-header h1 { font-size: 1.25rem; }
+
   .dashboard-tabs button { padding-inline: 4px; }
 }

@@ -1,28 +1,41 @@
 /* Sensors page, Pilot telemetry readings, GPS map options and Settings preferences. */
-.gcs-data-list, .gcs-sensor-card dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 8px 0 0; }
-.gcs-data-list > div, .gcs-sensor-card dl > div { min-width: 0; overflow-wrap: anywhere; }
-.gcs-data-list dt, .gcs-sensor-card dt { color: var(--soft); font-size: .846rem; }
-.gcs-data-list dd, .gcs-sensor-card dd { margin: 2px 0 0; color: var(--text); font-size: .962rem; font-variant-numeric: tabular-nums; }
+.gcs-data-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--pad) var(--gap-section); margin: var(--gap) 0 0; }
+.gcs-data-list > div { min-width: 0; overflow-wrap: anywhere; }
+.gcs-data-list dt, .gcs-sensor-card dt { color: var(--muted); font-size: var(--text-md); }
+.gcs-data-list dd, .gcs-sensor-card dd { margin: 2px 0 0; color: var(--text); font-size: var(--text-md); font-variant-numeric: tabular-nums; }
 /* Numeric readouts (and the Automation state table): mono, tabular, highlight gold, muted unit. */
 :is(.gcs-data-list, .gcs-sensor-card) dd.gcs-readout, .automation-map .gcs-data-list dd {
   color: var(--highlight); font-family: var(--font-mono); font-weight: 500;
 }
-.gcs-unit { margin-left: 1px; color: var(--muted); font-family: var(--font-ui); font-size: .846rem; font-weight: 400; }
+/* Units sit inside a readout at 14px. */
+.gcs-unit { margin-left: 2px; color: var(--muted); font-family: var(--font-ui); font-size: var(--text-sm); font-weight: 400; }
 
-#gcs-pilot-telemetry { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
-#gcs-pilot-telemetry h3 { margin: 0; color: var(--soft); font-size: 1rem; }
+#gcs-pilot-telemetry { margin-top: var(--gap-section); padding-top: var(--pad); border-top: 1px solid var(--border); }
+#gcs-pilot-telemetry h3 { margin: 0; color: var(--soft); font-size: var(--text-md); }
 
-.gcs-sensor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--gap); }
-.gcs-sensor-card { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
+.gcs-sensor-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: var(--gap-section); align-items: start; }
+.gcs-sensor-card { min-width: 0; padding: var(--pad); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
+/* Sensor fields read as a two-column table: label left, value right, hairline rows.
+   Subgrid keeps every value in a card on one column edge. */
+.gcs-sensor-card dl {
+  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  column-gap: var(--pad); margin: var(--gap) 0 0;
+}
+.gcs-sensor-card dl > div {
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline;
+  min-width: 0; padding: 6px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.gcs-sensor-card dl > div:first-child { border-top: 0; }
+.gcs-sensor-card dd { margin: 0; }
 .gcs-camera-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
-  gap: var(--gap);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: var(--gap-section);
 }
-.gcs-camera-cards[data-camera-cards] { margin-bottom: var(--gap); }
+.gcs-camera-cards[data-camera-cards] { margin-bottom: var(--gap-section); }
 .gcs-camera-cards[hidden], .gcs-camera-cards img[hidden] { display: none; }
 .gcs-camera-cards figure { margin: 0; }
-.gcs-camera-cards figure + figure { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+.gcs-camera-cards figure + figure { margin-top: var(--pad); border-top: 1px solid var(--border); padding-top: var(--pad); }
 .gcs-camera-cards img {
   display: block;
   width: 100%;
@@ -31,45 +44,48 @@
   border-radius: var(--radius);
   background: var(--background);
 }
+/* Camera metadata (resolution, rate, age): 14px mono. */
 .gcs-camera-cards figcaption {
   margin-top: 4px;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: .846rem;
+  font-size: var(--text-sm);
   font-variant-numeric: tabular-nums;
 }
 /* The state text (Available, Stale, Unavailable) carries the meaning; the
    badge stays neutral because CSS cannot tell the states apart. */
 .gcs-shell .gcs-sensor-card > .gcs-sensor-state {
-  display: inline-block; margin: 0 0 2px; padding: 1px 8px;
+  display: inline-block; margin: 0 0 4px; padding: 1px var(--gap);
   border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--surface-raised);
-  color: var(--text); font-size: .846rem; font-weight: 600;
+  color: var(--text); font-size: var(--text-md); font-weight: 600;
 }
 
-.gcs-preferences, .gcs-map-options { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.gcs-preferences { margin: 0 0 4px; }
-.gcs-map-options { margin: 0 0 8px; }
-.gcs-preferences label { display: grid; gap: 4px; color: var(--soft); font-size: .923rem; }
-.gcs-map-options label { display: inline-flex; align-items: center; gap: 8px; color: var(--soft); font-size: .923rem; }
+.gcs-preferences, .gcs-map-options { display: flex; flex-wrap: wrap; gap: var(--gap); align-items: center; }
+.gcs-preferences { gap: var(--pad) var(--gap-section); align-items: end; margin: 0 0 var(--gap-section); }
+.gcs-map-options { margin: 0 0 var(--gap); }
+.gcs-preferences label { display: grid; gap: 4px; color: var(--text); font-size: var(--text-md); font-weight: 500; }
+.gcs-map-options label { display: inline-flex; align-items: center; gap: var(--gap); color: var(--text); font-size: var(--text-md); }
 .gcs-map-options button {
-  min-height: 32px; padding: 0 12px;
+  min-height: 36px; padding: 0 var(--pad);
   border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--surface-raised); color: var(--muted); font-size: .923rem;
+  background: var(--surface-raised); color: var(--muted); font-size: var(--text-md);
 }
 .gcs-map-options button:hover:not(:disabled) { color: var(--text); }
 .gcs-map-options button[aria-pressed="true"] { border-color: var(--accent); color: var(--highlight); }
 
 [data-track] { display: block; width: 100%; height: clamp(260px, 45vh, 520px); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); }
 .gcs-track-view { position: relative; }
+/* Tile attribution overlays the map corner at 14px. */
 [data-map-attribution] {
-  position: absolute; right: 5px; bottom: 5px; max-width: calc(100% - 10px);
-  padding: 2px 5px; border-radius: 3px; background: var(--background);
-  color: var(--text); font-size: .769rem; text-align: right; pointer-events: none;
+  position: absolute; right: 6px; bottom: 6px; max-width: calc(100% - 12px);
+  padding: 2px 6px; border-radius: 3px; background: var(--background);
+  color: var(--text); font-size: var(--text-sm); text-align: right; pointer-events: none;
 }
 [data-geo]:not([hidden]) { resize: vertical; overflow: auto; min-height: 320px; }
 .gcs-shell #gate-map[hidden], .gcs-shell .camera-grid figure[hidden] { display: none; }
-[data-map-message] { margin-top: 8px; color: var(--muted); font-family: var(--font-mono); font-size: .846rem; font-variant-numeric: tabular-nums; }
+/* GPS fix and accuracy line under the map: 14px mono. */
+[data-map-message] { margin-top: var(--gap); color: var(--muted); font-family: var(--font-mono); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 
 @media (max-width: 799px) {
   .gcs-map-options button { min-height: 44px; flex: 1 1 auto; }
