@@ -1,0 +1,30 @@
+[Unit]
+Description=Roboat buoy perception (ZED and OAK frames to the boat map)
+# Reads the frames roboat-live exports to /run/roboat-frames and writes the boat
+# map that roboat-live shows. It never touches motors, serial ports, or Pilot.
+After=roboat-live.service
+Wants=roboat-live.service
+ConditionPathExists=/home/aimmvip/roboat-gcs/current/roboat/perception/live.py
+
+[Service]
+Type=simple
+User=aimmvip
+WorkingDirectory=/home/aimmvip/roboat-gcs/current
+EnvironmentFile=-/etc/roboat/release.env
+# The mounts file is the one Pilot edits (roboat-live StateDirectory=roboat-gcs).
+ExecStart=/usr/bin/python3 -B -m roboat.perception.live --frames /run/roboat-frames --oak-preview /home/aimmvip/roboat-gcs/hardware/oak-preview.jpg --mounts /var/lib/roboat-gcs/sensor-mounts.json --output /run/roboat-perception/boat-map.jsonl --revision ${ROBOAT_RELEASE}
+Restart=on-failure
+RestartSec=3
+Nice=5
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadOnlyPaths=-/var/lib/roboat-gcs
+RuntimeDirectory=roboat-perception
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

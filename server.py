@@ -22,7 +22,8 @@ import time
 
 from actuator import ActuatorInterlock, ActuatorRejected
 from camera_preview import (
-    CameraPreview, DEFAULT_PREVIEW_FPS, SharedJpegPreview, ZED_PROFILES, frame_rate, preview_rate,
+    CameraPreview, DEFAULT_EXPORT_FPS, DEFAULT_PREVIEW_FPS, SharedJpegPreview, ZED_PROFILES, export_rate, frame_rate,
+    preview_rate,
 )
 from gate import GateSimulation
 from roboat.autonomy.goto import (
@@ -58,6 +59,8 @@ CAMERA_STREAM_TIMEOUT = 5.0
 ZED_DEPTH_REASON = "ZED depth needs the ZED SDK (not installed)"
 # Operator names for --camera 1 and 2 (ROBOAT_ZED1, ROBOAT_ZED2); keys stay zed1/zed2.
 ZED_NAMES = {1: "ZED front", 2: "ZED rear"}
+# Mount ids (config/sensor-mounts.json) that name the exported frame files for perception.
+ZED_CAMERA_IDS = {1: "zed_front", 2: "zed_rear"}
 PAGES = {
     "/": ("index.html", "text/html"),
     "/app.js": ("app.js", "text/javascript"),
@@ -2010,6 +2013,12 @@ def main():
                         help="ZED resolution family to try (default: auto)")
     parser.add_argument("--camera-preview-fps", type=preview_rate, default=DEFAULT_PREVIEW_FPS,
                         help="maximum ZED and shared RGB preview rate (default 30, capped at 30)")
+    parser.add_argument("--zed-frame-dir", type=Path, default=os.environ.get("ROBOAT_ZED_FRAME_DIR") or None,
+                        metavar="DIR",
+                        help="also publish full ZED frames for perception as DIR/<mount id>.rbf "
+                             "(also ROBOAT_ZED_FRAME_DIR)")
+    parser.add_argument("--zed-export-fps", type=export_rate, default=DEFAULT_EXPORT_FPS, metavar="FPS",
+                        help="maximum ZED frame export rate, 1 to 15 (default 10)")
     parser.add_argument("--bind", default="127.0.0.1", help="local Wi-Fi IPv4 address")
     parser.add_argument("--hotspot-bind", default=os.environ.get("ROBOAT_HOTSPOT_BIND"),
                         metavar="IP", help="also listen on this specific private hotspot address")
@@ -2159,11 +2168,19 @@ def main():
     except (OSError, ValueError) as error:
         logging.getLogger(__name__).warning("Using default sensor settings (%s)", error)
         starting_settings = sensor_defaults()
+
+    def frame_export(index):
+        if args.zed_frame_dir is None or index not in ZED_CAMERA_IDS:
+            return {}
+        camera_id = ZED_CAMERA_IDS[index]
+        return {"frame_export": args.zed_frame_dir / f"{camera_id}.rbf", "camera_id": camera_id,
+                "export_fps": args.zed_export_fps}
+
     camera_previews = {
         f"/api/camera/{index}.jpg": CameraPreview(
             cv2, device, done, name=ZED_NAMES[index], preview_fps=args.camera_preview_fps,
             capture_fps=args.camera_capture_fps, zed_profile=args.zed_profile,
-            settings=starting_settings.get(f"zed{index}"),
+            settings=starting_settings.get(f"zed{index}"), **frame_export(index),
         )
         for index, device in enumerate(args.camera, start=1)
     }

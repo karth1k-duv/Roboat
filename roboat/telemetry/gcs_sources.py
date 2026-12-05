@@ -18,6 +18,7 @@ CAMERA_FIELDS = (
     "kind", "depth_units", "min_m", "median_m", "max_m", "center_depth_m",
     "valid_fraction", "width", "height", "rotate_180",
     "capture_profile", "usb_speed_mbps", "fallback_reason", "preview_limit_fps",
+    "exported_frames", "export_skipped", "export_failures",
 )
 
 

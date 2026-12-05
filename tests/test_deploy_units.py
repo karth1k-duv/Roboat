@@ -102,13 +102,64 @@ class DeployUnitsTest(unittest.TestCase):
         self.assertIn('if [[ -f "$target/roboat/sensors/zed_hid_imu.py" ]]; then', switch)
         self.assertIn("service_action stop roboat-zed-imu", switch)
 
+    def test_perception_runs_sandboxed_from_current_beside_pilot(self):
+        unit = (SYSTEMD / "roboat-perception.service").read_text(encoding="utf-8")
+        lines = unit.splitlines()
+        root = "/home/aimmvip/roboat-gcs"
+        for setting in (
+            "After=roboat-live.service", "Wants=roboat-live.service",
+            f"ConditionPathExists={root}/current/roboat/perception/live.py",
+            "User=aimmvip", f"WorkingDirectory={root}/current", "EnvironmentFile=-/etc/roboat/release.env",
+            "Restart=on-failure", "Nice=5", "UMask=0077", "NoNewPrivileges=yes", "PrivateTmp=yes",
+            "ProtectSystem=full", "ProtectHome=read-only", "ReadOnlyPaths=-/var/lib/roboat-gcs",
+            "RuntimeDirectory=roboat-perception", "RuntimeDirectoryPreserve=yes", "WantedBy=multi-user.target",
+        ):
+            self.assertIn(setting, lines)
+        # No serial, video, or motor access: perception only reads files and writes the map.
+        for forbidden in ("dialout", "DeviceAllow", "SupplementaryGroups", "server.py", "actuator"):
+            self.assertNotIn(forbidden, unit)
+        start = [line for line in lines if line.startswith("ExecStart=")]
+        self.assertEqual(len(start), 1)
+        self.assertIn("/usr/bin/python3 -B -m roboat.perception.live ", start[0])
+        self.assertLessEqual(set(re.findall(r"\$\{(\w+)\}", unit)), {"ROBOAT_RELEASE"})
+        self.assertIn("--revision ${ROBOAT_RELEASE}", start[0])
+
+    def test_perception_shares_frames_map_and_mounts_with_pilot(self):
+        live = (SYSTEMD / "roboat-live.service").read_text(encoding="utf-8").splitlines()
+        pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8")
+        perception = (SYSTEMD / "roboat-perception.service").read_text(encoding="utf-8")
+
+        def flag(text, name):
+            return re.search(rf"{name} (\S+)", text)[1]
+
+        self.assertIn("RuntimeDirectory=roboat-frames", pilot.splitlines())
+        self.assertIn("RuntimeDirectoryMode=0750", pilot.splitlines())
+        self.assertEqual(flag(pilot, "--zed-frame-dir"), "/run/roboat-frames")
+        self.assertEqual(flag(perception, "--frames"), flag(pilot, "--zed-frame-dir"))
+        self.assertEqual(flag(perception, "--output"), flag(pilot, "--map-observations"))
+        self.assertTrue(flag(perception, "--output").startswith("/run/roboat-perception/"))
+        self.assertEqual(flag(perception, "--oak-preview"), flag(pilot, "--oak-preview"))
+        # server.py keeps the active mounts in $STATE_DIRECTORY, which StateDirectory=roboat-gcs makes /var/lib/roboat-gcs.
+        self.assertIn("StateDirectory=roboat-gcs", live)
+        self.assertEqual(flag(perception, "--mounts"), "/var/lib/roboat-gcs/sensor-mounts.json")
+
+    def test_installer_manages_and_checks_perception_like_other_units(self):
+        self.assertRegex(INSTALLER, r"enabled_services=\([^)]*\broboat-perception\b")
+        self.assertRegex(INSTALLER, r"systemctl enable [^\n]*\broboat-perception\b")
+        self.assertRegex(INSTALLER, r"python3 -B -c 'import server,[^']*\broboat\.perception\.live'")
+        switch = re.search(r"^switch_to\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
+        self.assertLess(switch.index("for service in roboat-propulsion-lab roboat-live"),
+                        switch.index("service_action restart roboat-perception"))
+        self.assertIn('if [[ -f "$target/roboat/perception/live.py" ]]; then', switch)
+        self.assertIn("service_action stop roboat-perception", switch)
+
     def test_installer_refuses_while_armed_or_recording(self):
         guard = INSTALLER.index('pilot_idle || fail')
         self.assertLess(guard, INSTALLER.index('if [[ ${1:-} == --rollback ]]'))
         self.assertLess(INSTALLER.index('recorder_idle || fail'), INSTALLER.index('install_units "$release"'))
 
     def test_activation_rolls_back_on_each_sensor_restart_failure(self):
-        for service in ("roboat-oak-preview", "roboat-zed-imu"):
+        for service in ("roboat-oak-preview", "roboat-zed-imu", "roboat-perception"):
             with self.subTest(service=service):
                 self.check_unit_rollback(failed_service=service)
 
@@ -144,6 +195,7 @@ systemctl() {
                 [[ $(<"$units/roboat-live.service.d/99-gcs-current.conf") == 'old local drop-in' ]]
                 [[ $(<"$units/roboat-live.service.d/95-legacy.conf") == 'old legacy drop-in' ]]
                 [[ ! -e "$units/roboat-zed-imu.service" ]]
+                [[ ! -e "$units/roboat-perception.service" ]]
             fi
             ;;
         restart)
@@ -189,6 +241,8 @@ fi
             (base / "current").write_bytes(b"./old\n")
             (candidate / "roboat/sensors").mkdir(parents=True)
             (candidate / "roboat/sensors/zed_hid_imu.py").touch()
+            (candidate / "roboat/perception").mkdir()
+            (candidate / "roboat/perception/live.py").touch()
             ignored = {"roboat-https-443.service", "roboat-ssh-guard.service"}
             for path in SYSTEMD.rglob("*"):
                 if path.is_file() and path.name not in ignored:
@@ -225,6 +279,11 @@ fi
             for service in ("roboat-live", "roboat-propulsion-lab", "roboat-oak-preview"):
                 self.assertLess(reloaded, result.stdout.index(f"old restarted {service}"))
             self.assertIn("stopped roboat-zed-imu.service", result.stdout)
+            self.assertIn("stopped roboat-perception.service", result.stdout)
+            if not failed_service:
+                candidate_log = result.stdout[:result.stdout.index("Release 1111111")]
+                self.assertLess(candidate_log.index(f"{'1' * 40} restarted roboat-live"),
+                                candidate_log.index(f"{'1' * 40} restarted roboat-perception"))
             self.assertEqual({path.name for path in (base / "enabled").iterdir()}, {"roboat-sim"})
             restored = {path.relative_to(base / "units").as_posix(): path.read_text()
                         for path in (base / "units").rglob("*") if path.is_file()}

@@ -4,7 +4,7 @@
 #   install-gcs.sh RELEASE.tgz COMMIT   install a `git archive` of COMMIT
 #   install-gcs.sh --rollback           switch back to the previous release
 #
-# Pilot, the recorder, OAK, and the ZED IMU publisher run from ~/roboat-gcs/current (a symlink into
+# Pilot, the recorder, OAK, the ZED IMU publisher, and perception run from ~/roboat-gcs/current (a symlink into
 # ~/roboat-gcs/releases). The script refuses to restart anything while Pilot
 # or the actuator is armed or a recording is active, verifies the result over
 # HTTPS, and switches back automatically if the checks fail. It never arms,
@@ -19,7 +19,8 @@ units=/etc/systemd/system
 ca=/etc/roboat/tls/roboat-pilot-ca.crt
 pilot=https://10.42.43.1:8443
 stamp=$(date +%Y%m%d%H%M%S)
-enabled_services=(roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks roboat-sim)
+enabled_services=(roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-perception roboat-max-clocks
+                  roboat-sim)
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'install-gcs: %s\n' "$*" >&2; exit 1; }
@@ -77,6 +78,14 @@ switch_to() {
             service_action stop roboat-zed-imu || failed=1
         fi
     fi
+    # Perception reads the frames roboat-live exports, so it restarts after Pilot.
+    if [[ -f "$units/roboat-perception.service" ]]; then
+        if [[ -f "$target/roboat/perception/live.py" ]]; then
+            service_action restart roboat-perception || failed=1
+        else
+            service_action stop roboat-perception || failed=1
+        fi
+    fi
     return "$failed"
 }
 
@@ -110,6 +119,7 @@ managed_paths() {
     for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/99-gcs-current.conf \
                 roboat-propulsion-lab.service roboat-propulsion-lab.service.d/99-gcs-current.conf \
                 roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service \
+                roboat-perception.service \
                 tailscaled.service.d/50-roboat-uplink-table200.conf roboat-max-clocks.service; do
         printf '%s\n' "$path"
     done
@@ -200,7 +210,8 @@ install_units() {
         sudo systemctl disable roboat-sim >/dev/null 2>&1 || return 1
         say "disabled the legacy roboat-sim service (roboat-live replaces it)"
     fi
-    sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-max-clocks >/dev/null 2>&1
+    sudo systemctl enable roboat-live roboat-propulsion-lab roboat-oak-preview roboat-zed-imu roboat-perception \
+        roboat-max-clocks >/dev/null 2>&1
 }
 
 new_backup() {
@@ -238,7 +249,7 @@ mkdir -p "$releases" "$hardware"
 if [[ ! -d $release ]]; then
     staging=$(mktemp -d "$releases/.staging.XXXXXX")
     tar -xzmf "$archive" -C "$staging"
-    (cd "$staging" && python3 -B -c 'import server, roboat.propulsion.lab, roboat.sensors.oak_preview, roboat.sensors.zed_hid_imu')
+    (cd "$staging" && python3 -B -c 'import server, roboat.propulsion.lab, roboat.sensors.oak_preview, roboat.sensors.zed_hid_imu, roboat.perception.live')
     mv "$staging" "$release"
 fi
 
