@@ -323,6 +323,15 @@ class MainTest(unittest.TestCase):
             record = json.loads(output.read_text(encoding="utf-8"))
         self.assertEqual((record["kind"], record["valid"], record["revision"]), ("boat_map", False, "abc"))
 
+    def test_missing_mounts_file_falls_back_to_the_repository_default(self, _):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "boat-map.jsonl"
+            with self.assertLogs("roboat.perception.live", "INFO") as logs:
+                self.assertEqual(live.main(["--frames", tmp, "--output", str(output), "--once",
+                                            "--mounts", str(Path(tmp) / "missing.json")]), 0)
+            self.assertTrue(output.exists())
+        self.assertTrue(any("missing.json not found" in line for line in logs.output))
+
     def test_bad_calibration_fails_at_startup(self, _):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / "SN1.conf"

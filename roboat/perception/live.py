@@ -306,11 +306,20 @@ def parse_args(argv=None):
     return args
 
 
+def load_mount_config(path, fallback=DEFAULT_MOUNTS):
+    """Load the mounts Pilot saved, or the repository default before the first save (as server.py does)."""
+    try:
+        return load_mounts(path)
+    except FileNotFoundError:
+        LOGGER.info("perception: %s not found, using %s", path, fallback)
+        return load_mounts(fallback)
+
+
 def main(argv=None):
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = detector.load_config(args.colors)
-    mounts = load_mounts(args.mounts).mounts
+    mounts = load_mount_config(args.mounts).mounts
     sources = build_sources(args.frames, args.oak_preview)
     for _, path in args.zed_calibration:
         load_zed_conf(path, 1280, 720)  # fail at startup, not on every frame

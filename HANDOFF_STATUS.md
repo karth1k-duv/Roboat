@@ -80,6 +80,11 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 These entries record earlier checkpoints on `main`, including release `da3ad3f` and OAK flags applied directly from `main`.
 
+- **Phase 2 buoy detection (2026-12-05, in progress, branch `buoy-detection`, not merged or deployed):**
+  - Exists: `roboat/perception/` (camera models and ZED `SN*.conf` loading, geometry, stereo matching, color detector with `config/buoy-colors.json`, boat map fusion, metrics), the `roboat.perception.live` process, `record` and `replay` tools, the roboat-live ZED frame export (`--zed-frame-dir`, `/run/roboat-frames`), and the `roboat-perception` unit wired into `deploy/install-gcs.sh`. Guide: [docs/perception.md](docs/perception.md).
+  - Checked: the full unit suite on the laptop, including the cv2/numpy pixel tests (this laptop has cv2 and numpy; they skip where those are missing). The HSV ranges are untuned starting values.
+  - Needs hardware: the pixel tests on the Jetson; recorded and labeled video for the 98 % color, 10 % range and 0.1 s latency targets; Jetson CPU load of the 10 fps export from both ZEDs; the OAK preview's real update rate and field of view; real `SN*.conf` files. Deploying the unit and the roboat-live drop-in change needs the owner's OK. Once deployed, the map shows stale or unavailable whenever perception isn't writing.
+
 - **Deployed and checked on the boat (2026-12-04 evening):**
   - **Uno monitor mode:** in Simulation, Pilot keeps the Uno port open and sends only STOP and neutral U92 frames. `/api/status` `uno` reads connected, monitor, disarmed, 0/0.
   - **Servo labels:** "Actuator" is now "Servo" in the operator UI. API keys still use `actuator`.
