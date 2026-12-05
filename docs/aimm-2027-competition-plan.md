@@ -6,6 +6,8 @@ Purdue Indianapolis placed fourth on the water and sixth in the report and prese
 
 ## Sensor layout
 
+The proposed race configuration is **two outward-facing OAKs, two to four ZEDs, a 360° LiDAR, FLIR thermal cameras, and radar, with no GPS receiver aboard**. Start with the front and rear ZEDs and the two side OAKs shown below. Qualify LiDAR and the first FLIR on that baseline, then evaluate the second FLIR and the existing Simrad. Test extra ZED positions only after trials identify a repeatable coverage gap.
+
 ![Top-down Roboat layout with front and rear ZEDs, OAK cameras on both sides, a centerline LiDAR, and two proposed FLIR mounts](assets/roboat-dual-oak-layout.svg)
 
 The boat's reported envelope is 96 × 40 in. X points forward, Y points to port, and Z points up from top-deck center. Coordinates refer to sensor housings. Measure optical offsets and confirm the sightlines with the loaded boat before drilling or saving updated transforms. [Reported hull dimensions](../config/roboat-hull-reported.json) · [Current mount configuration](../config/sensor-mounts.json)
@@ -19,7 +21,7 @@ The boat's reported envelope is 96 × 40 in. X points forward, Y points to port,
 | Ouster OS0-32 360° LiDAR | Raised on the centerline near midships. Check the entire sweep for blocked sectors with the boat loaded. Supplies range for ordinary GPS-free navigation. | Requested from AIMM with power, interface, cable, and mount. |
 | FLIR 1 | Forward thermal view beside the front ZED. Position it so both sensors see the same practice markers. | Camera on hand. Compatible interface and mount pending. |
 | FLIR 2 | Adjustable aft-port trial position. Move it to the sector where thermal trials show a gap. | Camera on hand. Interface and usefulness pending. |
-| u-blox NEO-M9N | Existing forward position. Record GNSS and ground speed for practice comparisons. Disconnect for GPS-free scoring attempts. | Existing. Defer a new RTK receiver and base station. |
+| u-blox NEO-M9N | Removable practice reference for position and ground speed. Leave it ashore in the proposed race configuration. | Existing. Defer a new RTK receiver and base station. |
 | Simrad radar | Bench and shore evaluation for IR/radar guidance. Add to the race layout if it improves reliable eligible completions and passes the loaded trim check. | Team reports one on hand. Confirm the exact model and data interface. |
 | ESP32 floating sensor | Measure an approved environmental quantity and transmit samples to the dock receiver. | Task hardware. Validate the float, device ID, and data delivery. |
 
@@ -27,17 +29,19 @@ The new port OAK, LiDAR, and FLIR locations are planning positions. The existing
 
 ## Scoring profiles
 
-**GPS-free course profile.** Use the two ZEDs, gyro, OAK views, and LiDAR when available. Start from a fresh local frame and disconnect GNSS for the whole scored sequence where practical. Use visible buoy bearings and valid local ranges to line up for gates, verify passage, and find the next course marker. Use the gyro for short turns and re-establish alignment at the next observed landmark. During loss of the required observations, slow, hold, or abort according to the supervised recovery procedure. Keep the physical stop and operator takeover available.
+**GPS-free course profile.** The course details require onboard completion without GPS or external control intervention. Start each run in a fresh local frame aligned to a known launch heading or observed course markers, with the M9N removed for the proposed race setup. Use the ZEDs, OAK views, and LiDAR when available to line up for gates, verify passage, and find the next course marker. Use the gyro for short turns and re-establish alignment at the next observed landmark. During loss of the required observations, slow, hold, or abort according to the supervised recovery procedure. Keep the physical stop and operator takeover available. [Course details](https://www.trine.edu/innovation-one/aimm/documents/AIMM-ICC%20Competition%20Course%20Details%2012-13%202025.pdf)
 
-**IR/radar guidance profile.** Start with one FLIR and test real buoy visibility at useful ranges. Evaluate radar alongside thermal if it provides reliable range that improves completions. Gate inputs to the organizer-approved sensors for the active task and log any intervention or source change. The linked score log shows one IR/radar award per eligible task. Ask how IMU stabilization, RGB color classification, LiDAR, source changes between tasks, and bonus stacking will be judged before claiming credit. [Course details](https://www.trine.edu/innovation-one/aimm/documents/AIMM-ICC%20Competition%20Course%20Details%2012-13%202025.pdf) · [Score log](https://www.trine.edu/innovation-one/aimm/documents/Score%20LOG_2025.pdf)
+**IR/radar guidance profile.** Start with one FLIR and test real buoy visibility at useful ranges. Evaluate radar alongside thermal if it provides reliable range that improves completions. Restrict the guidance process to the organizer-approved inputs and initialize it without state from other sensors. Log the actual inputs and any intervention or source change. The score log shows one IR/radar award per eligible task. The course details restrict guidance to IR and/or radar. Confirm the treatment of IMU stabilization, RGB color classification, and source changes between tasks before claiming credit. [Course details](https://www.trine.edu/innovation-one/aimm/documents/AIMM-ICC%20Competition%20Course%20Details%2012-13%202025.pdf) · [Score log](https://www.trine.edu/innovation-one/aimm/documents/Score%20LOG_2025.pdf)
 
 **Practice instrumentation.** Use the M9N, shore video, and Ground Control logs to compare repeat runs. Use measured course marks and shore video for reference when the M9N's position uncertainty is larger than the clearance being checked. Retain data age and fix accuracy in the record. Reconsider a borrowed RTK setup and InCORS if water testing identifies a practical need for a separate GPS-assisted profile. The course plan uses onboard guidance. A live drone feed would require an organizer eligibility decision and adds a separate aircraft to manage.
 
-## Course work and practice points
+## Course work and published points
 
-The **2025 score log linked from the AIMM site is a practice reference**. The current event page calls Slalom Challenge 1 and lists Slalom and Challenge 3 as required for the primary vessel. The linked course details call Gate Challenge 1 and Slalom Challenge 2. Practice both and confirm the official qualifiers, task numbering, operating window, and scoring rules for 2027. [Current rules](https://www.trine.edu/innovation-one/aimm/rules.aspx) · [Course details](https://www.trine.edu/innovation-one/aimm/documents/AIMM-ICC%20Competition%20Course%20Details%2012-13%202025.pdf)
+AIMM program support confirmed on December 2, 2026 that the website's Challenge Competition Scoresheet, Score Log, Technical Design Report rubric, Design Presentation rubric, and Vehicle Safety Inspection checklist are current for 2027. Use those published documents for planning. [AIMM rules and documents](https://www.trine.edu/innovation-one/aimm/rules.aspx)
 
-| Task | Linked practice points | Team acceptance evidence |
+The rules page calls Slalom Challenge 1 and lists Slalom and Challenge 3 as requirements for the primary vessel. The course details call Gate Challenge 1 and Slalom Challenge 2, and say Challenge 1 must be completed to record a score. Rehearse Gate and Slalom and confirm which tasks are required to qualify and record a score. [Current rules](https://www.trine.edu/innovation-one/aimm/rules.aspx) · [Course details](https://www.trine.edu/innovation-one/aimm/documents/AIMM-ICC%20Competition%20Course%20Details%2012-13%202025.pdf)
+
+| Task | Published points used for planning | Team acceptance evidence |
 | --- | ---: | --- |
 | Gate | 15 | Untethered departure, gate entry, and full-hull exit. Archive the observer video and contact count. |
 | Slalom | 40 | Four correct passes with no unplanned contact. Record entry and exit at the official timing gates. |
@@ -49,7 +53,7 @@ The **2025 score log linked from the AIMM site is a practice reference**. The cu
 | Receive | 30 | Show a working dock link (20) and deliver validated data to the judges (10). |
 | Return | 10 | Complete the marked return under onboard guidance. Record observer and judge confirmation. |
 
-For eligible Tasks 1–7, the linked form lists **+10 autonomous completion**, **+5 GPS-agnostic**, and **+5 IR/radar guidance** per task, with **+10 per credited autonomous transition**. Seven eligible GPS-free tasks would yield 35 points under that form, and seven eligible IR/radar tasks would also yield 35 if awarded. Plan complete transitions in one route and confirm how awards stack.
+For eligible Tasks 1–7, the scoresheet lists **+10 autonomous completion**, **+5 GPS-agnostic**, and **+5 IR/radar guidance** per task, with **+10 per credited autonomous transition**. Seven eligible GPS-free tasks would yield 35 points if awarded. Seven eligible IR/radar tasks would also yield 35 if awarded. Plan complete transitions in one route and confirm how awards stack.
 
 The form lists **+15 for each of two fastest segment times** and **up to 60 for average task time**, with at least four completed challenges required for the overall timing award. Reserve the first scored opportunity for a complete, reliable setup. Use remaining time for retries or faster runs as the judges permit. Track applicable buoy contacts (−2 each), remote interventions (−5 each), and a failed waterline validation (−30) on practice scorecards. [Score log and deductions](https://www.trine.edu/innovation-one/aimm/documents/Score%20LOG_2025.pdf) · [Scoring and retry details](https://www.trine.edu/innovation-one/aimm/documents/Challenge%20Competition%20Scoresheet_4-3-2025.pdf)
 
@@ -72,7 +76,7 @@ These are team planning allowances. Keep the roughly $400 previously considered 
 
 1. **Request the AIMM kit items first.** The 2025 per-team list includes one OS0-32, two ZEDs with 5 m cords, a Boson USB VPC kit, and a Boson USB/Analog VPC kit. Confirm which items were allocated to Indianapolis and ask for the LiDAR's matching installation accessories. A second OAK is an additional request because the list shows one OAK. [Per-team materials list](https://www.trine.edu/innovation-one/aimm/documents/AIMM%20ICC_Team%20items%20for%202025.pdf)
 2. **Get the existing feeds reliable.** Verify both ZEDs enumerate at USB 3 and record concurrently on the AGX Orin. Size the PoE network for both proposed OAK ports and the EAP225-Outdoor if it shares the switch. Verify the switch's input supply, powered-port budget, and separate LiDAR power requirements. Record frame drops and end-to-end delay under a full sensor load.
-3. **Prove the need for paid cameras.** Borrow the port OAK or temporarily trial an existing camera at that angle. Compare the same approach from multiple offsets and record misses. Purchase a new camera when the second side view recovers a repeatable missed detection or transition while the other mounts are in use. For targets already in view with unreliable range, prioritize testing the supplied LiDAR.
+3. **Prove the need for paid cameras.** Borrow the port OAK or temporarily trial an existing camera at that angle. Compare the same approach from multiple offsets and record misses. For targets already in view with unreliable range, prioritize testing the supplied LiDAR. Evaluate any third or fourth ZED one at a time against a recorded coverage gap. At 1080p30, Stereolabs estimates roughly 250 MB/s per USB ZED, about 1 GB/s for four. Verify the Orin's USB controller layout, live perception latency, dropped frames, and recording stability with the intended suite. Check power and loaded trim before committing additional mounts. [Stereolabs multi-camera guidance](https://docs.stereolabs.com/docs/development/zed-sdk/modules/camera/multi-camera)
 4. **Earn each new sensor's place on the loaded boat.** Get one forward FLIR working before committing a second mount. If the Simrad is a HALO20, the vendor lists about 13 lb without cable and 18 W typical. Confirm data reaches the Jetson and that actual buoy returns justify carrying it. Check trim and waterline for the full competition load. [HALO20 specifications](https://www.simrad-yachting.com/simrad/type/radar/halo20simradradar-645c8d41/)
 
 ## Trials and team checkpoints
@@ -91,4 +95,15 @@ The handoff records two ZEDs at USB 2 speeds during bench bring-up and existing 
 
 Archive each attempt with the Git revision, course and ruleset version, task and gate times, selected and actually consumed sensors, calibration IDs, data age and validity, operator inputs, and observer or judge outcome. Capture shore video where permitted. Label simulation, bench, and field runs. Before claiming hardware readiness, record USB/PoE stability, gyro and depth validity, on-water trim, and all outstanding safety checks. [Ground Control guide](ground-control.md) · [Evidence and run archive](competition-requirements.md)
 
-Get written AIMM answers for the 2027 qualifiers and task numbering, the total scoring window and retry rules, permitted sensor inputs for each award, how GPS-free status should be shown, whether navigation and classification inputs are judged separately, and whether bonuses stack on the same task or across distinct runs.
+## Organizer decisions pending
+
+The December 2 reply referred the scoring questions to the scoring lead. Keep these decisions open until AIMM replies.
+
+| Open question | Decision it affects |
+| --- | --- |
+| Can autonomy, GPS-agnostic, IR/radar, and transition awards stack? | Which profiles and awards to plan for on one completed route. |
+| Which sensors and supporting measurements qualify, and how will judges verify them? | Guidance inputs, GPS-free evidence, and whether IMU stabilization or RGB classification can accompany IR/radar guidance. |
+| Can a repeated task earn additional points with different inputs? How is average task time calculated across deployments? | Whether to retry a completed task and how to prioritize speed attempts within the allotted hour. |
+| Is Identify limited to one selected color? Are center and rim landing awards mutually exclusive? | The points to budget for Identify and Launch. |
+| Which Gate and Slalom numbering and completion requirements apply? | The mandatory tasks, their order, and the points needed to record a run. |
+| How should previously supplied kit items count toward the budget? | The cost and fair-market-value ledger for the proposed sensor suite. |

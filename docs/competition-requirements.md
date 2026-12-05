@@ -1,6 +1,6 @@
 # Competition evidence and hardware inventory
 
-Treat the 2025 scoresheet as a practice checklist. The faculty lead confirms the 2027 Gate and Slalom numbering, qualifiers, retry policy, eligible sensors, and award combinations with the organizers. Record their decision and source before creating a 2027 rules file. [Current rules](https://www.trine.edu/innovation-one/aimm/rules.aspx) · [2025 scoresheet](https://www.trine.edu/innovation-one/aimm/documents/Challenge%20Competition%20Scoresheet_4-3-2025.pdf)
+AIMM program support confirmed on December 2, 2026 that the published scoresheet and score log apply for 2027. Use their point entries for practice and planning. Record organizer decisions on the Gate and Slalom qualifiers, retries, eligible sensors, and award combinations before creating a 2027 rules file. [AIMM competition plan](aimm-2027-competition-plan.md#organizer-decisions-pending) · [Published scoresheet](https://www.trine.edu/innovation-one/aimm/documents/Challenge%20Competition%20Scoresheet_4-3-2025.pdf)
 
 | Practice requirement | Owner role | Acceptance evidence |
 | --- | --- | --- |

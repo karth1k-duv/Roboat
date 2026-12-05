@@ -122,7 +122,7 @@ These entries record earlier checkpoints on `main`, including release `da3ad3f` 
 
 ## Decisions
 
-- **2027 competition planning.** Use $5,000 as the whole-boat planning budget. Start with onboard GPS-free navigation and evaluate thermal and radar as scoring options. The [AIMM plan](docs/aimm-2027-competition-plan.md) records the planned mount geometry, funding split, and organizer questions. Field verification and 2027 scoring confirmation are pending.
+- **2027 competition planning.** The candidate race suite uses two OAKs, two ZEDs with up to two more if field tests show a coverage gap, LiDAR, FLIR, and radar, with the practice M9N ashore. AIMM's December 2 reply confirmed the published scoring forms, judging rubrics, and safety checklist. The $5,000 whole-boat budget, field checks, and open scoring interpretations are tracked in the [AIMM plan](docs/aimm-2027-competition-plan.md).
 
 - **Mount file in JSON, not YAML.** The standard library reads it, and atomic, versioned saves need no new dependency. Saved versions go to `/var/lib/roboat-gcs/` on the Jetson.
 - **Host aliases.** The server accepts only listener IPs and the configured aliases (`--host-alias` or `ROBOAT_HOST_ALIASES`). DNS-rebinding protection is unchanged for any other name.
