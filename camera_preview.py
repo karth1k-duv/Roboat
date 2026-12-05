@@ -3,6 +3,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import logging
 import math
 import os
 from pathlib import Path
@@ -19,6 +20,10 @@ _STALE_AFTER_SECONDS = 2.0
 _RATE_WINDOW_SECONDS = 10.0
 DEFAULT_PREVIEW_FPS = 30.0
 MAX_PREVIEW_FPS = 30.0
+DEFAULT_EXPORT_FPS = 10.0
+MIN_EXPORT_FPS = 1.0
+MAX_EXPORT_FPS = 15.0
+_EXPORT_JPEG_QUALITY = 90
 _CAPTURE_CHECK_SECONDS = 2.0
 _MIN_CAPTURE_RATE_FRACTION = 0.90
 ZED_PROFILES = ("auto", "hd720", "vga")
@@ -56,6 +61,13 @@ def frame_rate(value):
 
 def preview_rate(value):
     return min(frame_rate(value), MAX_PREVIEW_FPS)
+
+
+def export_rate(value):
+    fps = frame_rate(value)
+    if not MIN_EXPORT_FPS <= fps <= MAX_EXPORT_FPS:
+        raise ValueError(f"Frame export rate must be {MIN_EXPORT_FPS:g} to {MAX_EXPORT_FPS:g} fps")
+    return fps
 
 
 def usb_link_speed(video_device, sysfs=Path("/sys/class/video4linux")):
@@ -214,8 +226,12 @@ class CameraPreview(_PreviewSource):
     """Capture one V4L2 stream and retain only its latest JPEG preview."""
 
     def __init__(self, cv, device, done, name=None, *, preview_fps=DEFAULT_PREVIEW_FPS,
-                 capture_fps=None, zed_profile="auto", settings=None):
+                 capture_fps=None, zed_profile="auto", settings=None,
+                 frame_export=None, camera_id=None, export_fps=DEFAULT_EXPORT_FPS):
         super().__init__(preview_fps)
+        self._export = None
+        if frame_export is not None:
+            self._export = _FrameExport(frame_export, camera_id, export_fps, str(device))
         self._lock = threading.Condition()
         if zed_profile not in ZED_PROFILES:
             raise ValueError(f"Unknown ZED profile: {zed_profile}")
@@ -276,6 +292,8 @@ class CameraPreview(_PreviewSource):
                             preview_limit_fps=self._applied_preview_fps)
             if self._mode is None:
                 snapshot["capture_fps"] = None
+            if self._export is not None:
+                snapshot.update(self._export.counts())
         return snapshot
 
     def _capture(self):
@@ -391,6 +409,8 @@ class CameraPreview(_PreviewSource):
                     self._status.online = True
             if self._mode is None:
                 continue
+            if self._export is not None:
+                self._export.offer(cv, stereo, monotonic, epoch, mode)
             if ((next_preview is not None and monotonic + 1e-9 < next_preview)
                     or (pending is not None and not pending.done())):
                 with self._lock:
@@ -504,3 +524,78 @@ class SharedJpegPreview(_PreviewSource):
         if self._network_address is not None:
             snapshot["network_address"] = self._network_address
         return snapshot
+
+
+class _FrameExport:
+    """Publish full side-by-side frames for perception without slowing the preview.
+
+    One dedicated worker encodes and writes. A frame that comes due while the
+    previous export is still running is skipped and counted, so a slow disk or
+    encoder can never hold up capture, and a failure only increments a counter.
+    """
+
+    def __init__(self, path, camera_id, fps, source):
+        from roboat.perception import frames
+
+        self._frames = frames
+        self.path = Path(path)
+        self.camera_id = camera_id or self.path.stem
+        self.interval = 1.0 / frame_rate(fps)
+        self.source = source
+        self._lock = threading.Lock()
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zed-export")
+        self._pending = None
+        self._next = None
+        self._sequence = 0
+        self._last_failure = None
+        self.exported_frames = 0
+        self.export_skipped = 0
+        self.export_failures = 0
+
+    def counts(self):
+        with self._lock:
+            return {"exported_frames": self.exported_frames, "export_skipped": self.export_skipped,
+                    "export_failures": self.export_failures}
+
+    def offer(self, cv, stereo, monotonic, epoch, mode):
+        """Called from the capture loop; returns at once in every case."""
+        if self._next is not None and monotonic + 1e-9 < self._next:
+            return
+        self._next = monotonic + self.interval
+        if self._pending is not None and not self._pending.done():
+            with self._lock:
+                self.export_skipped += 1
+            return
+        try:
+            self._pending = self._executor.submit(self._write, cv, stereo, epoch, mode.label())
+        except RuntimeError as error:
+            self._failed(error)
+
+    def _write(self, cv, stereo, epoch, mode_label):
+        try:
+            height, width = stereo.shape[:2]
+            ok, jpeg = cv.imencode(".jpg", stereo, [cv.IMWRITE_JPEG_QUALITY, _EXPORT_JPEG_QUALITY])
+            if not ok or jpeg is None:
+                raise ValueError("JPEG encoding failed")
+            self._sequence += 1
+            header = {"camera": self.camera_id, "sequence": self._sequence, "capture_seconds": epoch,
+                      "width": int(width), "height": int(height), "layout": "side_by_side",
+                      "mode": mode_label, "source": self.source}
+            self._frames.write_frame(self.path, header, jpeg.tobytes())
+        except Exception as error:
+            self._failed(error)
+            return
+        with self._lock:
+            self.exported_frames += 1
+            self._last_failure = None
+
+    def _failed(self, error):
+        # Temporary file names make each OSError message unique, so repeats are judged by kind.
+        kind = (type(error), getattr(error, "errno", None))
+        with self._lock:
+            self.export_failures += 1
+            repeated = kind == self._last_failure
+            self._last_failure = kind
+        if not repeated:
+            logging.getLogger(__name__).warning("%s frame export failed: %s", self.camera_id,
+                                                str(error) or type(error).__name__)

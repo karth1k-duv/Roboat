@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
@@ -64,6 +64,32 @@ class ServerMainTest(unittest.TestCase):
                 self.assertEqual(camera.call_args.kwargs["capture_fps"], capture)
                 self.assertEqual(camera.call_args.kwargs["preview_fps"], preview)
                 self.assertEqual(camera.call_args.kwargs["zed_profile"], profile)
+
+    def run_cameras(self, environment, *flags):
+        with patch.dict(sys.modules, {"cv2": MagicMock()}), patch.object(server, "CameraPreview") as camera:
+            self.run_main(environment, "--camera", "front", "--camera", "rear", *flags, simulation_only=False)
+        return [call.kwargs for call in camera.call_args_list]
+
+    def test_zed_frame_export_is_off_unless_a_frame_directory_is_set(self):
+        for kwargs in self.run_cameras(None):
+            self.assertFalse({"frame_export", "camera_id", "export_fps"} & kwargs.keys())
+
+    def test_zed_frame_directory_names_each_export_by_mount_id(self):
+        frames = self.directory / "frames"
+        for environment, flags, rate in (
+            (None, ("--zed-frame-dir", str(frames)), 10.0),
+            ({"ROBOAT_ZED_FRAME_DIR": str(frames)}, ("--zed-export-fps", "4"), 4.0),
+        ):
+            with self.subTest(flags=flags):
+                front, rear = self.run_cameras(environment, *flags)
+                self.assertEqual((front["frame_export"], front["camera_id"], front["export_fps"]),
+                                 (frames / "zed_front.rbf", "zed_front", rate))
+                self.assertEqual((rear["frame_export"], rear["camera_id"]), (frames / "zed_rear.rbf", "zed_rear"))
+
+    def test_zed_export_rate_is_limited_to_15_fps(self):
+        for rate in ("0.5", "16"):
+            with self.subTest(rate=rate), self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                self.run_main(None, "--zed-export-fps", rate)
 
     def test_uses_systemd_state_and_cache_directories(self):
         self.run_main(self.service_environment)
