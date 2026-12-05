@@ -46,7 +46,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
   - `zed_right`: (0.8509, −0.1778, 0.0762) m.
   - The repo default still holds v1 until the owner confirms the 100° roll.
 
-## Night of 2026-12-04 → 05 (deployed as release `7af072a`)
+## Night of 2026-12-04 → 05 (deployed as release `e042e29`, 2026-12-05 about 09:30 UTC; previous `7af072a`)
 
 - **Live on the Jetson:** release `7af072a`, deployed 2026-12-05 about 08:55 UTC with the rollback installer; the previous release is `7794c73`. After the deploy: the page, `/api/gcs/compass`, `/api/gcs/sensor-settings` and `/api/gcs/autopilot/state` returned 200, the Inter font is served, arm without a password returned 401, Pilot was in Simulation and disarmed, and all six roboat services were active. No sensors were attached at the dorm.
 - **Magnetometer:** Settings → Magnetometer runs a 60 s spin calibration (hard and soft iron, a fixed reference axis, turn direction from the gyro, bound to one ZED). The GPS alignment learns only while driving forward. Go to point uses the magnetometer for heading while stopped once it's aligned. It hasn't been calibrated on the boat yet.
