@@ -560,6 +560,23 @@ class TrialRecorder:
         runs.sort(key=lambda run: run["started_utc"], reverse=True)
         return runs[:100]
 
+    def delete(self, run_id):
+        """Move a finished run into .trash beside the archive; it can be restored by moving it back."""
+        if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", run_id):
+            raise ValueError("Unknown run id.")
+        with self.lock:
+            if self.active and self.active.summary["run_id"] == run_id:
+                raise TrialConflict("Stop this recording before deleting it.")
+            run = self.root / run_id
+            self._directory(run_id)
+            if run.is_symlink() or not run.is_dir():
+                raise FileNotFoundError("Unknown propulsion run.")
+            trash = self.root / ".trash"
+            trash.mkdir(exist_ok=True)
+            target = trash / f"{run_id}-deleted-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
+            os.replace(run, target)
+            return {"deleted": run_id, "trash": f".trash/{target.name}"}
+
     def load(self, run_id):
         directory = self._directory(run_id)
         manifest = self._completed_manifest(directory)

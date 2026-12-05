@@ -1,7 +1,7 @@
-// Ground Control data and recorder controls are open on the Roboat network. Only Pilot
-// commands in app.js send the Pilot password; this client never reads or sends it.
-export async function gcsRequest(path, { method = "GET", body, raw = false, signal } = {}) {
-  const headers = {};
+// Ground Control data and recorder controls are open on the Roboat network. Callers pass the
+// Pilot password in `headers` only for writes that need it (deleting a saved run).
+export async function gcsRequest(path, { method = "GET", body, raw = false, signal, headers: extra = {} } = {}) {
+  const headers = { ...extra };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch("/api/gcs" + path, {
     method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store",

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 
 LAB_COLLECTIONS = {"/api/status", "/api/runs"}
-LAB_WRITES = {"/api/start", "/api/stop", "/api/marker", "/api/note"}
+LAB_WRITES = {"/api/start", "/api/stop", "/api/marker", "/api/note", "/api/runs/delete"}
 LAB_EXPORT = re.compile(r"/api/runs/[A-Za-z0-9][A-Za-z0-9_-]{0,79}/(?:records\.csv|records\.jsonl|report\.json|replay\.json)")
 REPLAY_QUERY = re.compile(r"(?:offset=[0-9]{1,6}(?:&limit=[0-9]{1,3})?|limit=[0-9]{1,3})")
 CONTENT_TYPES = {"application/json", "application/x-ndjson", "text/csv"}

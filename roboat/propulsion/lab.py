@@ -28,7 +28,7 @@ PAGES = {
 EXPORT = re.compile(
     r"/api/runs/([A-Za-z0-9][A-Za-z0-9_-]{0,79})/(records\.csv|records\.jsonl|report\.json|replay\.json)"
 )
-POSTS = ("/api/start", "/api/stop", "/api/marker", "/api/note")
+POSTS = ("/api/start", "/api/stop", "/api/marker", "/api/note", "/api/runs/delete")
 INTEGER = re.compile(r"0|[1-9][0-9]{0,8}")
 MAX_REQUEST_BYTES = 4096
 
@@ -106,6 +106,10 @@ class LabHandler(BaseHTTPRequestHandler):
                 state = recorder.start(body)
             elif path == "/api/stop":
                 state = recorder.stop()
+            elif path == "/api/runs/delete":
+                if set(body) != {"run_id"}:
+                    raise ValueError("Send only the run id.")
+                state = recorder.delete(body["run_id"])
             elif path == "/api/marker":
                 if set(body) != {"label"}:
                     raise ValueError("Send only a marker label.")
@@ -118,6 +122,8 @@ class LabHandler(BaseHTTPRequestHandler):
             self.respond(409, {"error": str(error)})
         except ValueError as error:
             self.respond(400, {"error": str(error)})
+        except FileNotFoundError:
+            self.respond(404, {"error": "That run no longer exists."})
         except OSError:
             self.respond(503, {"error": "The Propulsion Lab could not write to its archive."})
         else:

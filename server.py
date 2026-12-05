@@ -1499,6 +1499,12 @@ class PilotHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 self.reply(400, {"error": "Send a JSON request of at most 4096 bytes."})
                 return
+        if route == "/api/runs/delete":
+            # Deleting saved data needs the Pilot password, unlike starting or stopping a recording.
+            password = self.headers.get("X-Pilot-Password", "")
+            if not password.isascii() or not secrets.compare_digest(password, self.server.control.pilot_password):
+                self.reply(401, {"error": "Check the pilot password."})
+                return
         if not (self.gcs_browser_write() if method == "POST" else self.gcs_host() is not None):
             return
         code, payload, content_type = gateway.request(method, route, data)
