@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="890" viewBox="0 0 1000 890" role="img" aria-labelledby="title description">
+  <title id="title">Roboat dual-OAK sensor layout</title>
+  <desc id="description">Top view of the reported 96 by 40 inch Roboat hull, bow up. ZED cameras face forward and aft on the centerline. The current starboard OAK and proposed port OAK face outward. Proposed additions include a raised centerline LiDAR, a forward FLIR beside the bow ZED, and an optional FLIR on the aft port quarter.</desc>
+  <defs>
+    <marker id="current-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#292922"/>
+    </marker>
+    <marker id="proposed-arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#745822"/>
+    </marker>
+    <pattern id="deck" width="30" height="30" patternUnits="userSpaceOnUse">
+      <rect width="30" height="30" fill="#F1E9D5"/>
+      <circle cx="3" cy="3" r="1.45" fill="#CEB888"/>
+    </pattern>
+  </defs>
+
+  <rect width="1000" height="890" fill="#F9F8F4"/>
+  <g font-family="Inter, system-ui, Arial, sans-serif" fill="#262622">
+    <text x="64" y="69" font-size="40" font-weight="750">Roboat dual-OAK sensor layout</text>
+    <text x="65" y="104" font-size="19" fill="#57564E">Top view · Reported 96 × 40 in hull</text>
+    <path d="M65 128 H935" stroke="#D9D4C4" stroke-width="2"/>
+    <text x="500" y="193" text-anchor="middle" font-size="16" font-weight="700" letter-spacing="2" fill="#57564E">BOW</text>
+
+    <path d="M450 254 H550 L600 359 V734 H400 V359 Z" fill="url(#deck)" stroke="#84795D" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M500 255 V733" stroke="#ADA083" stroke-width="1.7" stroke-dasharray="6 7"/>
+
+    <!-- Stern propulsion reference -->
+    <g fill="#E2E0D7" stroke="#ACA99C" stroke-width="1.5">
+      <rect x="422" y="743" width="16" height="32" rx="5"/>
+      <rect x="562" y="743" width="16" height="32" rx="5"/>
+      <rect x="474" y="677" width="12" height="18" rx="4" stroke-dasharray="3 3"/>
+      <rect x="514" y="677" width="12" height="18" rx="4" stroke-dasharray="3 3"/>
+    </g>
+
+    <!-- Installed forward and rear ZEDs -->
+    <g fill="none" stroke="#292922" stroke-width="2.7" marker-end="url(#current-arrow)">
+      <path d="M500 314 V219"/>
+      <path d="M500 712 V771"/>
+    </g>
+    <g fill="#292922">
+      <rect x="482" y="316" width="36" height="16" rx="4"/>
+      <rect x="482" y="694" width="36" height="16" rx="4"/>
+    </g>
+    <g fill="#FFFDF6">
+      <circle cx="490" cy="324" r="2.4"/>
+      <circle cx="510" cy="324" r="2.4"/>
+      <circle cx="490" cy="702" r="2.4"/>
+      <circle cx="510" cy="702" r="2.4"/>
+    </g>
+    <g fill="none" stroke="#6F6C60" stroke-width="1.6">
+      <path d="M518 324 L647 304 H696"/>
+      <path d="M518 702 L646 708 H696"/>
+    </g>
+    <text x="712" y="298" font-size="23" font-weight="700">Front ZED 2i</text>
+    <text x="712" y="326" font-size="17" fill="#57564E">Forward stereo view</text>
+    <text x="712" y="702" font-size="23" font-weight="700">Rear ZED 2i</text>
+    <text x="712" y="730" font-size="17" fill="#57564E">Rear stereo view</text>
+
+    <!-- Outward OAK views, centered across the beam -->
+    <path d="M610 494 H687" stroke="#292922" stroke-width="2.7" fill="none" marker-end="url(#current-arrow)"/>
+    <rect x="592" y="480" width="16" height="28" rx="4" fill="#292922"/>
+    <g fill="#FFFDF6">
+      <circle cx="600" cy="487" r="2.3"/>
+      <circle cx="600" cy="494" r="2.3"/>
+      <circle cx="600" cy="501" r="2.3"/>
+    </g>
+    <text x="712" y="489" font-size="23" font-weight="700">Starboard OAK</text>
+    <text x="712" y="517" font-size="17" fill="#57564E">Right side · current mount</text>
+
+    <path d="M390 494 H313" stroke="#745822" stroke-width="2.7" stroke-dasharray="6 4" fill="none" marker-end="url(#proposed-arrow)"/>
+    <rect x="392" y="480" width="16" height="28" rx="4" fill="#F7E5B9" stroke="#745822" stroke-width="2.3" stroke-dasharray="4 3"/>
+    <g fill="#745822">
+      <circle cx="400" cy="487" r="2.3"/>
+      <circle cx="400" cy="494" r="2.3"/>
+      <circle cx="400" cy="501" r="2.3"/>
+    </g>
+    <text x="288" y="489" text-anchor="end" fill="#745822" font-size="23" font-weight="700">Port OAK</text>
+    <text x="288" y="517" text-anchor="end" font-size="17" fill="#57564E">Left side · proposed</text>
+
+    <!-- Proposed centerline LiDAR -->
+    <circle cx="500" cy="445" r="30" fill="#F4E5BE" stroke="#745822" stroke-width="1.9" stroke-dasharray="5 4"/>
+    <circle cx="500" cy="445" r="11.5" fill="#E0CA94" stroke="#745822" stroke-width="2.2" stroke-dasharray="4 3"/>
+    <path d="M530 445 L642 407 H696" fill="none" stroke="#8A7038" stroke-width="1.6"/>
+    <text x="712" y="400" fill="#745822" font-size="23" font-weight="700">360° LiDAR</text>
+    <text x="712" y="428" font-size="17" fill="#57564E">Raised centerline mount</text>
+
+    <!-- Proposed thermal camera positions -->
+    <g fill="none" stroke="#745822" stroke-width="2.7" stroke-dasharray="6 4" marker-end="url(#proposed-arrow)">
+      <path d="M448 314 V233"/>
+      <path d="M411 603 L358 647"/>
+    </g>
+    <g fill="#F7E5B9" stroke="#745822" stroke-width="2.3" stroke-dasharray="4 3">
+      <rect x="439" y="316" width="18" height="16" rx="4"/>
+      <rect x="410" y="586" width="18" height="16" rx="4"/>
+    </g>
+    <g fill="#745822">
+      <circle cx="448" cy="324" r="3"/>
+      <circle cx="419" cy="594" r="3"/>
+    </g>
+    <g fill="none" stroke="#8A7038" stroke-width="1.6">
+      <path d="M439 324 L353 304 H304"/>
+      <path d="M410 594 L352 589 H304"/>
+    </g>
+    <text x="288" y="298" text-anchor="end" fill="#745822" font-size="23" font-weight="700">FLIR 1</text>
+    <text x="288" y="326" text-anchor="end" font-size="17" fill="#57564E">Forward thermal view</text>
+    <text x="288" y="583" text-anchor="end" fill="#745822" font-size="23" font-weight="700">FLIR 2</text>
+    <text x="288" y="611" text-anchor="end" font-size="17" fill="#57564E">Optional aft-port trial</text>
+
+    <text x="500" y="802" text-anchor="middle" font-size="16" font-weight="700" letter-spacing="2" fill="#57564E">STERN</text>
+    <path d="M65 822 H935" stroke="#D9D4C4" stroke-width="2"/>
+    <path d="M65 856 H97" stroke="#292922" stroke-width="3"/>
+    <text x="109" y="862" font-size="17" fill="#57564E">Current mount</text>
+    <path d="M289 856 H321" stroke="#745822" stroke-width="3" stroke-dasharray="6 4"/>
+    <text x="334" y="862" font-size="17" fill="#57564E">Proposed mount</text>
+    <text x="935" y="862" text-anchor="end" font-size="17" fill="#57564E">Arrows show viewing direction</text>
+  </g>
+</svg>
