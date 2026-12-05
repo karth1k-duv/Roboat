@@ -1,10 +1,6 @@
 .gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth { display: flex; }
 .gcs-shell main:has(#gcs-settings:not([hidden])) .gcs-auth form { grid-template-columns: auto minmax(0, 280px); }
 .gcs-shell main:has(#gcs-settings:not([hidden])) #arm { display: none; }
-.gcs-settings-grid > :is([aria-labelledby="gcs-mounts-title"], [aria-labelledby="gcs-sensor-settings-title"]) {
-  grid-column: 1 / -1;
-  min-width: 0;
-}
 
 .gcs-mount-meta { display: flex; flex-wrap: wrap; gap: var(--gap) 24px; margin: 0 0 var(--gap-section); }
 .gcs-mount-meta div { min-width: 0; }
@@ -76,13 +72,12 @@
 
 /* Settings → Magnetometer: readout table, then actions. */
 .gcs-compass-readout {
-  display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
-  gap: 0 var(--pad); margin: 0 0 var(--pad);
+  display: grid; grid-template-columns: var(--settings-label, minmax(0, max-content)) minmax(0, 1fr);
+  gap: 0; margin: 0 0 var(--pad);
 }
-.gcs-compass-readout dt, .gcs-compass-readout dd { padding: 6px 0; border-top: 1px solid var(--border); }
-.gcs-compass-readout :is(dt, dd):nth-child(-n + 2) { border-top: 0; }
+.gcs-compass-readout dt, .gcs-compass-readout dd { padding: 10px 0; border-bottom: 1px solid var(--border); }
 .gcs-compass-readout dt { color: var(--muted); }
-.gcs-compass-readout dd { margin: 0; color: var(--highlight); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.gcs-compass-readout dd { margin: 0; padding-left: 24px; color: var(--highlight); font-family: var(--font-mono); overflow-wrap: anywhere; }
 .gcs-compass-actions { display: flex; flex-wrap: wrap; gap: var(--gap); }
 #gcs-compass > p { max-width: 72ch; margin: var(--gap) 0 0; color: var(--muted); line-height: 1.45; }
 #gcs-compass > p:empty { display: none; }

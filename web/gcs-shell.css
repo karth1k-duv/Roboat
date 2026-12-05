@@ -296,9 +296,70 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
 .gcs-page-heading h2 { margin: 0; font-size: var(--text-xl); color: var(--text); }
 .gcs-page-heading p { max-width: 72ch; margin: 4px 0 0; color: var(--muted); line-height: 1.45; }
 .gcs-module > p:only-child { color: var(--muted); }
-.gcs-settings-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: var(--gap-section); align-items: start; }
-.gcs-settings-panel p { color: var(--muted); line-height: 1.45; }
-.gcs-settings-panel .binding-control { margin-top: var(--pad); }
+
+/* ---- Settings: a section list on the left, one flat pane on the right.
+   Rows are label | control with hairlines between them; only the pane scrolls. ---- */
+.gcs-shell main > #gcs-settings { padding-bottom: var(--pad); }
+.gcs-settings {
+  --settings-label: minmax(150px, 220px);
+  display: grid; grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
+  gap: var(--gap-section); height: 100%; min-height: 0;
+}
+.gcs-settings-nav { display: grid; align-content: start; gap: var(--pad); min-width: 0; }
+.gcs-settings-nav h2 { font-size: var(--text-xl); color: var(--text); }
+.gcs-settings-sections { display: grid; gap: 2px; }
+.gcs-shell .gcs-settings-sections button {
+  min-height: 44px; padding: 0 var(--pad); text-align: left;
+  border-color: transparent; background: transparent; color: var(--muted);
+}
+.gcs-shell .gcs-settings-sections button:hover { background: var(--surface); color: var(--text); }
+.gcs-shell .gcs-settings-sections button[aria-selected="true"] {
+  border-color: var(--border); background: var(--surface-raised); color: var(--highlight); font-weight: 600;
+}
+.gcs-settings-pane {
+  min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface);
+}
+.gcs-settings-section { padding: 0 var(--gap-section) var(--gap-section); }
+.gcs-settings-section > h3 {
+  position: sticky; top: 0; z-index: 1;
+  margin: 0 calc(-1 * var(--gap-section)); padding: var(--pad) var(--gap-section);
+  border-bottom: 1px solid var(--border); background: var(--surface-raised);
+  color: var(--soft); font-size: var(--text-lg);
+}
+.gcs-settings-section p { color: var(--muted); line-height: 1.45; }
+.gcs-settings-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--pad) var(--gap-section);
+  padding: var(--pad) 0; border-bottom: 1px solid var(--border);
+}
+.gcs-settings-row p { margin: 0; max-width: 60ch; }
+.gcs-shell .gcs-settings-row .binding-control { margin: 0; }
+
+/* Display and station: preferences and station facts as label | value rows. */
+#gcs-settings-extra .gcs-preferences { display: grid; gap: 0; margin: 0; }
+#gcs-settings-extra .gcs-preferences label {
+  display: grid; grid-template-columns: var(--settings-label) minmax(0, 320px); align-items: center; column-gap: 24px;
+  padding: 10px 0; border-bottom: 1px solid var(--border); font-weight: 400;
+}
+#gcs-settings-extra .gcs-data-list {
+  display: grid; grid-template-columns: var(--settings-label) minmax(0, 1fr); column-gap: 24px; margin: 0;
+}
+#gcs-settings-extra .gcs-data-list > div {
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline;
+  padding: 10px 0; border-bottom: 1px solid var(--border);
+}
+#gcs-settings-extra .gcs-data-list :is(dt, dd) { margin: 0; }
+
+/* Fieldsets lose their boxes: a hairline separates each group. */
+.gcs-settings-pane .gcs-settings-section fieldset {
+  min-width: 0; margin: 0; padding: var(--pad) 0;
+  border: 0; border-bottom: 1px solid var(--border); border-radius: 0;
+}
+.gcs-settings-pane .gcs-settings-section legend { padding: 0; color: var(--soft); font-weight: 600; }
+/* Cameras and sampling: the camera name is the row label, its controls sit to the right. */
+#gcs-sensor-settings fieldset { display: grid; grid-template-columns: var(--settings-label) minmax(0, 1fr); column-gap: 24px; align-items: start; }
+#gcs-sensor-settings legend { float: left; padding-top: 32px; }
+.gcs-settings-pane .gcs-settings-section fieldset:last-of-type { border-bottom: 0; }
 
 /* ---- Narrow screens: same lock, stacked header ---- */
 @media (max-width: 799px) {
@@ -325,6 +386,16 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
   .gcs-shell :is(button, select, input:not([type="checkbox"], [type="radio"], [type="range"])) { min-height: 44px; }
   .gcs-shell .actuator-controls button { flex: 1 1 auto; }
   .gcs-shell .gamepad-settings label { min-height: 44px; }
+  /* Settings: the section list becomes a wrapping row of buttons above the pane. */
+  .gcs-settings { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: var(--pad); --settings-label: minmax(120px, 40%); }
+  .gcs-settings-nav h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .gcs-settings-sections { display: flex; flex-wrap: wrap; gap: 4px; }
+  .gcs-shell .gcs-settings-sections button { flex: 1 1 auto; min-height: 40px; padding: 0 10px; text-align: center; border-color: var(--border); background: var(--surface); }
+  .gcs-settings-section { padding: 0 var(--pad) var(--pad); }
+  .gcs-settings-section > h3 { margin: 0 calc(-1 * var(--pad)); padding: 10px var(--pad); }
+  #gcs-sensor-settings fieldset { grid-template-columns: minmax(0, 1fr); }
+  #gcs-sensor-settings legend { padding-top: 0; margin-bottom: var(--gap); }
+  .gcs-settings-row { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 480px) {
@@ -357,6 +428,13 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
 [data-compact-monitor="true"] .gcs-shell #gate-map { height: 100%; }
 [data-compact-monitor="true"] .gcs-header-right { grid-template-columns: minmax(0, 1fr); }
 [data-compact-monitor="true"] .gcs-shell .gcs-tabs button { min-height: 44px; }
+/* Phone held sideways: shorter tab rows, and the map drops its title strip (the Map tab already
+   names it) unless the Run gate button is showing, so the map keeps a usable height without scrolling. */
+@media (max-height: 520px) {
+  [data-compact-monitor="true"] .gcs-shell :is(.gcs-tabs, .dashboard-tabs) button { min-height: 36px; }
+  [data-compact-monitor="true"] .gcs-shell .map-view:has(#gate[hidden]) { grid-template-rows: minmax(120px, 1fr) auto auto; }
+  [data-compact-monitor="true"] .gcs-shell .map-view:has(#gate[hidden]) > .section-header { display: none; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }

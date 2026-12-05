@@ -40,6 +40,46 @@ document.querySelector("#gcs-open-bindings").addEventListener("click", () => {
   document.querySelector("#tab-settings").click();
 });
 
+// Settings: a vertical list of sections; one section shows at a time and the choice is kept for the session.
+const settingSections = [...document.querySelectorAll(".gcs-settings-sections [role=tab]")];
+const settingKey = "gcs-settings-section";
+const availableSections = () => settingSections.filter(tab => tab.getClientRects().length || !tab.matches(".gcs-pilot-only"));
+
+function selectSection(tab, focus = false, remember = true) {
+  for (const item of settingSections) {
+    const active = item === tab;
+    item.setAttribute("aria-selected", String(active));
+    item.tabIndex = active ? 0 : -1;
+    document.getElementById(item.getAttribute("aria-controls")).hidden = !active;
+  }
+  if (focus) tab.focus();
+  if (remember) try { sessionStorage.setItem(settingKey, tab.id); } catch {}
+}
+
+for (const tab of settingSections) {
+  tab.addEventListener("click", () => selectSection(tab));
+  tab.addEventListener("keydown", event => {
+    const list = availableSections();
+    const index = list.indexOf(tab);
+    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[event.key];
+    const next = step ? list[(index + step + list.length) % list.length]
+      : event.key === "Home" ? list[0] : event.key === "End" ? list.at(-1) : null;
+    if (!next) return;
+    event.preventDefault();
+    selectSection(next, true);
+  });
+}
+
+document.addEventListener("gcs:layout", () => {
+  let saved = null;
+  try { saved = sessionStorage.getItem(settingKey); } catch {}
+  const current = settingSections.find(tab => tab.getAttribute("aria-selected") === "true");
+  const wanted = settingSections.find(tab => tab.id === saved) ?? current;
+  // Control bindings is a Pilot-only section; the phone Monitor layout falls back to the first section.
+  const usable = !(monitor.matches && wanted?.matches(".gcs-pilot-only"));
+  selectSection(usable && wanted ? wanted : settingSections[0], false, false);
+});
+
 monitor.addEventListener("change", setMonitorLayout);
 setMonitorLayout();
 
