@@ -252,20 +252,20 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
 .gcs-shell .mode[data-armed="true"] { border-color: var(--ok); color: var(--ok); }
 
 /* ---- Pilot layout ----
-   The map fills the left. The three control groups sit in two columns on the right:
-   Pilot setup in the first, Steering over Servo in the second. Sized so the whole Map view
-   fits 1024x700 and larger without any scrolling; the map takes whatever height is left. */
+   The map fills the left and one control column sits on the right. Sized so the whole
+   Map view fits 1280x720 and larger without any scrolling. */
 .gcs-shell #gcs-pilot { padding: var(--pad) 0; }
 .gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr) auto; gap: var(--gap-section); height: 100%; min-height: 0; }
 .gcs-shell .workspace { grid-template-rows: auto minmax(0, 1fr); gap: var(--gap); }
+/* One sidebar column: Pilot setup, Steering, Servo. Pilot setup takes the spare height so the
+   column ends flush with the map, and nothing in it scrolls. */
 .gcs-shell .controls {
-  grid-template-columns: minmax(272px, 300px) minmax(300px, 320px);
-  grid-template-rows: auto 1fr;
-  align-items: start;
-  column-gap: var(--gap-section); row-gap: var(--gap-section);
-  min-height: 0; overflow: auto;
+  display: flex; flex-direction: column; gap: var(--gap);
+  width: clamp(380px, 30vw, 440px);
+  min-height: 0; overflow: auto; /* Only scrolls below 720 px tall, never clips a control. */
 }
-.gcs-shell .controls > .setup { grid-row: 1 / span 2; }
+.gcs-shell .controls > .setup { flex: 1 1 auto; display: flex; flex-direction: column; }
+.gcs-shell .controls > :not(.setup) { flex: 0 0 auto; }
 #gcs-map { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
 #gcs-pilot-telemetry:empty { display: none; }
 /* The map row shrinks to fit rather than pushing the panel into a scroll. */
@@ -379,8 +379,8 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
   .gcs-auth-note { display: none; }
   .gcs-shell .gcs-tabs button { flex: 1 0 auto; padding-inline: var(--pad); }
   .gcs-shell .dashboard { grid-template-columns: minmax(0, 1fr); height: auto; }
-  .gcs-shell .controls { grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); overflow: visible; }
-  .gcs-shell .controls > .setup { grid-row: auto; }
+  .gcs-shell .controls { width: auto; overflow: visible; }
+  .gcs-shell .controls > .setup { flex: 0 0 auto; }
   .gcs-shell .workspace > .panel { overflow: visible; }
   .gcs-shell .dashboard-tabs button { min-height: 44px; }
   .gcs-shell #gate-map { height: clamp(240px, 45svh, 440px); }
@@ -439,4 +439,47 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
 
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; }
+}
+
+/* ---- Pilot sidebar, compact single column (fits 1280x720 up without scrolling) ---- */
+.gcs-shell .controls .panel { padding: var(--gap) var(--pad); }
+.gcs-shell .controls .panel > :is(h2, .section-header):first-child { min-height: 36px; margin-bottom: var(--gap); }
+/* Each slider is one row: label, slider, value. */
+.gcs-shell .setup .power {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(110px, 44%) minmax(5ch, auto);
+  align-items: center; column-gap: var(--gap); margin-top: 6px; padding-top: 6px;
+}
+.gcs-shell .setup .power-label { display: contents; }
+.gcs-shell .setup .power-label label { grid-column: 1; line-height: 1.2; }
+.gcs-shell .setup .power input { grid-column: 2; grid-row: 1; margin: 0; }
+.gcs-shell .setup .power-label output { grid-column: 3; grid-row: 1; min-width: 0; }
+.gcs-shell .setup .power p { grid-column: 1 / -1; font-size: var(--text-sm); margin: 2px 0 0; }
+.gcs-shell .setup .power p:not([id]) { display: none; } /* Static helper text; the title says it. */
+.gcs-shell .setup .pilot-link-mode { margin-top: 6px; }
+/* Steering: smaller joystick and pad, key hint and controller toggle on one line. */
+.gcs-shell .controls .joystick { width: 76px; height: 76px; }
+.gcs-shell .controls .pad { grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(2, 36px); }
+.gcs-shell .controls .helm { display: grid; grid-template-columns: auto 1fr; column-gap: var(--pad); align-items: center; }
+.gcs-shell .controls .helm > .section-header, .gcs-shell .controls .helm > .steering-controls { grid-column: 1 / -1; }
+.gcs-shell .controls .helm > .key-guide { margin: var(--gap) 0 0; }
+.gcs-shell .controls .helm > .gamepad-settings { margin: var(--gap) 0 0; justify-self: end; white-space: nowrap; }
+.gcs-shell .controls .helm .gamepad-settings label { min-height: 0; }
+/* Servo: buttons and status share one row under the header. */
+.gcs-shell .controls #actuator { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--pad); align-items: center; }
+.gcs-shell .controls #actuator > .section-header { grid-column: 1 / -1; }
+.gcs-shell .controls #actuator-status { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Taller screens: spread the setup rows instead of leaving a gap, and let the servo status wrap. */
+.gcs-shell .controls > .setup { justify-content: space-between; }
+@media (min-height: 860px) {
+  .gcs-shell .controls #actuator-status { white-space: normal; }
+  .gcs-shell .controls .joystick { width: 96px; height: 96px; }
+  .gcs-shell .controls .pad { grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(2, 44px); }
+}
+/* Short laptop screens (720 px tall): tighten further so the column still fits. */
+@media (max-height: 760px) {
+  .gcs-shell .setup #power-limit { display: none; }
+  .gcs-shell .setup .power, .gcs-shell .setup .pilot-link-mode { margin-top: 2px; padding-top: 2px; }
+  .gcs-shell .controls .panel > :is(h2, .section-header):first-child { min-height: 30px; margin-bottom: 4px; }
+  .gcs-shell .controls .joystick { width: 66px; height: 66px; }
+  .gcs-shell .controls .pad { grid-template-rows: repeat(2, 32px); }
 }
