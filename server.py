@@ -169,7 +169,7 @@ class Control:
         self.compass_session = None
         self.compass_heading = None
         self.compass_source = None
-        self.compass_reason = "Not calibrated. Start a compass calibration in Settings."
+        self.compass_reason = "Not calibrated. Start a magnetometer calibration in Settings."
         self.compass_saved_updates = 0
 
     def _clear_uno(self, reason):
@@ -530,7 +530,7 @@ class Control:
                 compass.save(self.compass_path, self.compass)
                 self.compass_saved_updates = self.compass.alignment_updates
             except OSError as error:
-                self.compass_reason = f"Could not save the compass calibration: {error}"
+                self.compass_reason = f"Could not save the magnetometer calibration: {error}"
 
     def compass_start(self):
         with self.lock:
@@ -542,7 +542,7 @@ class Control:
     def compass_clear(self):
         with self.lock:
             self.compass = self.compass_session = self.compass_heading = None
-            self.compass_reason = "Not calibrated. Start a compass calibration in Settings."
+            self.compass_reason = "Not calibrated. Start a magnetometer calibration in Settings."
             if self.compass_path is not None:
                 Path(self.compass_path).unlink(missing_ok=True)
             return self._compass_state()

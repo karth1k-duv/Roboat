@@ -9,12 +9,12 @@ if (root) {
   const help = document.createElement("p");
   help.textContent = "Start, then turn the boat slowly through at least one full circle within a minute, with the "
     + "motors and electronics in their running positions. Afterwards, drive straight above 0.8 m/s with a GPS fix "
-    + "so the compass learns true north. Go to point then uses it for heading while stopped.";
+    + "so the magnetometer learns true north. Go to point then uses it for heading while stopped.";
   const actions = document.createElement("div");
   actions.className = "gcs-compass-actions";
   const start = document.createElement("button");
   start.type = "button";
-  start.textContent = "Calibrate compass";
+  start.textContent = "Calibrate magnetometer";
   const clear = document.createElement("button");
   clear.type = "button";
   clear.textContent = "Clear calibration";
@@ -80,7 +80,7 @@ if (root) {
 
   start.addEventListener("click", () => post("calibrate"));
   clear.addEventListener("click", () => {
-    if (window.confirm("Clear the compass calibration?")) post("clear");
+    if (window.confirm("Clear the magnetometer calibration?")) post("clear");
   });
   refresh();
   setInterval(refresh, 1000);
