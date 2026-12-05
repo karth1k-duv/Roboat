@@ -154,6 +154,7 @@ class ZedHidImuTest(unittest.TestCase):
         poll = Mock()
         ioctl = Mock()
         windows = []
+        yaw_batches = []
 
         def poll_reports(timeout_ms):
             next_sample = (clock.samples + 1) / 400
@@ -169,6 +170,7 @@ class ZedHidImuTest(unittest.TestCase):
         poll.poll.side_effect = poll_reports
         zed.collect_windows(5, shutdown, windows.append, ioctl, monotonic=lambda: clock.now,
                             clock=lambda: 1000 + clock.now, poll_factory=lambda: poll,
+                            publish_yaw=lambda rows, mag: yaw_batches.append(rows),
                             read=lambda fd, size: raw_report(clock.samples * 64))
         self.assertEqual(clock.samples, 440)
         self.assertTrue(20 <= len(windows) <= 22)
@@ -177,6 +179,10 @@ class ZedHidImuTest(unittest.TestCase):
         self.assertEqual(first["measured_rate_hz"], 400)
         self.assertAlmostEqual(sum(w["sample_count"] for w in windows) / sum(w["window_seconds"] for w in windows),
                                400, delta=1)
+        self.assertGreater(len(yaw_batches), 18)
+        sequences = {row[0] for batch in yaw_batches for row in batch}
+        self.assertEqual(sequences, set(range(1, max(sequences) + 1)))
+        self.assertAlmostEqual(yaw_batches[0][0][-1], 31.25)
         ioctl.assert_called_once_with(5, 0xC0024806, b"\x21\xf2")
 
     def test_window_rate_changes_without_changing_hid_stream(self):

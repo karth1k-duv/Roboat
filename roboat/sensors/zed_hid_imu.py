@@ -6,6 +6,7 @@ https://github.com/stereolabs/zed-open-capture
 """
 
 import argparse
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from struct import Struct
 from tempfile import NamedTemporaryFile
 from threading import Event
 import time
+from uuid import uuid4
 
 from roboat.core.sensor_settings import SensorSettingsWatcher, ZED_IMU_DEFAULT_HZ, value_or
 
@@ -34,6 +36,7 @@ HID_ID = "0003:00002B03:0000F881"
 PILOT_PORTS = {"2": "zed1", "4.1": "zed2"}
 PILOT_CONTROLLER = "3610000.usb"
 WINDOW_SECONDS = 1 / ZED_IMU_DEFAULT_HZ
+YAW_PUBLISH_PERIOD_S = 0.05
 KEEPALIVE_SECONDS = 1.0
 STREAM_TIMEOUT = 2.0
 RAW_DATA = Struct("<BBQ6hBBIhB3hBIBIBhIIhh")
@@ -147,6 +150,9 @@ class ImuWindow:
         self.diagnostics = {}
         self.new_readings = {}
         self.capture_seconds = None
+        self.yaw_samples = deque(maxlen=768)
+        self.yaw_sequence = 0
+        self.yaw_magnetometer = None
 
     @property
     def deadline(self):
@@ -167,6 +173,16 @@ class ImuWindow:
         self.last_ticks = ticks
         self.samples.append(report)
         self.capture_seconds = received
+        acceleration = report["acceleration_mps2"]
+        magnitude = math.hypot(*acceleration)
+        yaw = (sum(a * g for a, g in zip(acceleration, report["angular_velocity_dps"])) / magnitude
+               if 7 <= magnitude <= 12.5 else None)
+        self.yaw_sequence += 1
+        self.yaw_samples.append((self.yaw_sequence, received, report["device_timestamp_ns"], yaw))
+        if "magnetometer_ut" in report:
+            self.yaw_magnetometer = (self.yaw_sequence, received, report["magnetometer_ut"], acceleration)
+        while self.yaw_samples[0][1] < received - 0.65:
+            self.yaw_samples.popleft()
         return True
 
     def take(self, now):
@@ -215,7 +231,8 @@ def write_snapshot(path, sample):
 
 
 def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, monotonic=time.monotonic, clock=time.time,
-                    read=os.read, poll_factory=None, publish_rate=lambda: ZED_IMU_DEFAULT_HZ):
+                    read=os.read, poll_factory=None, publish_rate=lambda: ZED_IMU_DEFAULT_HZ,
+                    publish_yaw=None):
     """Drain input reports as they arrive, with separate publication and ping deadlines."""
     poll = (poll_factory or select.poll)()
     poll_in = 0x0001  # Linux POLLIN, also used by the offline fake poll.
@@ -223,6 +240,8 @@ def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, mono
     started = monotonic()
     window = ImuWindow(started)
     next_ping = started + KEEPALIVE_SECONDS
+    next_yaw = started + YAW_PUBLISH_PERIOD_S
+    last_yaw_sequence = 0
     last_fresh = started
     while not shutdown.is_set():
         now = monotonic()
@@ -231,6 +250,11 @@ def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, mono
         sample = window.take(now)
         if sample is not None:
             publish({**sample, "publish_hz": rate})
+        if publish_yaw is not None and now >= next_yaw:
+            next_yaw = now + YAW_PUBLISH_PERIOD_S
+            if window.yaw_sequence > last_yaw_sequence:
+                publish_yaw(list(window.yaw_samples), window.yaw_magnetometer)
+                last_yaw_sequence = window.yaw_sequence
         if now - last_fresh >= STREAM_TIMEOUT:
             status = bytearray([STREAM_STATUS]) + bytearray(64)
             detail = "stream status unavailable"
@@ -243,6 +267,8 @@ def collect_windows(fd, shutdown, publish, ioctl, *, firmware_release=None, mono
             ioctl(fd, feature_ioctl(len(KEEPALIVE)), KEEPALIVE)
             next_ping = now + KEEPALIVE_SECONDS
         timeout = min(window.deadline, next_ping, last_fresh + STREAM_TIMEOUT) - monotonic()
+        if publish_yaw is not None:
+            timeout = min(timeout, next_yaw - monotonic())
         events = poll.poll(max(0, math.ceil(timeout * 1000)))
         if not events:
             continue
@@ -296,6 +322,8 @@ def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=rea
 
     def capture(device, sequence):
         path = output_dir / f"{device.source}-imu.json"
+        yaw_path = output_dir / f"{device.source}-yaw.json"
+        stream_id = uuid4().hex
         release = device.firmware_release
         firmware = None if release is None else f"{release >> 8}.{release & 0xFF}"
 
@@ -307,8 +335,17 @@ def run(output_dir, shutdown, *, revision, discover=discover_devices, reader=rea
             })
             state(device.source, "streaming", f"{device.node}, USB port {device.port}")
 
+        def publish_yaw(samples, magnetometer):
+            write_snapshot(yaw_path, {
+                "schema_version": 1, "stream_id": stream_id, "source": device.source,
+                "revision": revision, "serial_number": device.serial, "samples": samples,
+                "magnetometer": magnetometer,
+            })
+
         try:
             options = {"publish_rate": publish_rate} if sensor_settings is not None else {}
+            if reader is read_device:
+                options["publish_yaw"] = publish_yaw
             reader(device, shutdown, publish, **options)
         except OSError as error:
             if not shutdown.is_set():

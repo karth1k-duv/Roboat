@@ -13,9 +13,13 @@ files=(
     roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py
     roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py roboat/core/sensor_settings.py
     roboat/autonomy/goto.py roboat/autonomy/navigation.py roboat/autonomy/compass.py
+    roboat/autonomy/pilot_mission.py roboat/localization/local_state.py roboat/localization/course_memory.py
+    roboat/missions/mission_config.py roboat/missions/behaviors.py roboat/missions/runner.py
     roboat/sensors/oak_preview.py roboat/sensors/oak_imu.py roboat/sensors/zed_hid_imu.py
     roboat/simulation/virtual_vessel.py roboat/telemetry/gcs_sources.py
+    roboat/simulation/course.py roboat/simulation/autonomy.py
     config/sensor-mounts.json
+    config/autonomy-course.json config/autonomy-speed.json config/roboat-hull-reported.json
     web/index.html web/app.js web/bindings.js web/dashboard.js web/style.css
     web/gcs-shell.js web/gcs-client.js web/gcs-testing.js web/gcs-sensors.js web/gcs-mounts.js web/gcs-compass.js web/gcs-automation.js
     web/gcs-sensor-settings.js

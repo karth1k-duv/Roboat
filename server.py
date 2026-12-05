@@ -32,6 +32,7 @@ from roboat.autonomy.goto import (
 )
 import roboat.autonomy.compass as compass
 from roboat.autonomy.navigation import read_geofence, read_gps, read_imu_sample, read_yaw
+from roboat.autonomy.pilot_mission import MISSION_MAX_RUN, MissionRun, run_local_mission
 from roboat.core.drive_math import MAX_BUDGET_AMPS, MAX_TRIM, MOTOR_MODEL_AMPS, mix
 from roboat.core.gcs_gateway import GcsGateway, finite, host_alias, lab_route, listener_host, mapping, same_origin_browser
 from roboat.core.map_snapshot import read_map_snapshot
@@ -41,6 +42,9 @@ from roboat.core.sensor_settings import (
     defaults as sensor_defaults,
 )
 from roboat.sensors.oak_imu import IMU_STALE_SECONDS
+from roboat.missions.mission_config import CONFIG as MISSION_CONFIG, load_course as load_mission_course
+from roboat.missions.runner import Mission, thrust_record
+from roboat.simulation.autonomy import SimPerception, practice_markers
 from roboat.simulation.virtual_vessel import AutomationRunner, to_geo
 from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS, zed_imu_status
@@ -169,6 +173,12 @@ class Control:
         self.drive_neutral = False
         self.drive_limits = None
         self.autopilot = None
+        self.local_mission = None
+        self.mission_course_path = MISSION_CONFIG / "autonomy-course.json"
+        self.mission_speed_path = MISSION_CONFIG / "autonomy-speed.json"
+        self.mission_evidence_dir = None
+        self.mission_evidence = deque()
+        self.mission_power = 0
         self.nav_fix = None
         self.sim_heading = None
         self.sim_track = deque(maxlen=300)
@@ -198,13 +208,14 @@ class Control:
             "last_reply_seconds": None, "warning": None,
         }
 
-    def _disarm(self, reason="Stopped by the pilot."):
+    def _disarm(self, reason="Stopped by the pilot.", *, operator=False):
         self.propulsion_generation += 1
         self.servo_generation += 1
         self.servo_epoch += 1
         self.stop_pending = True
         self.poll_link.set()
         self._end_goto(reason)
+        self._end_mission(reason, operator=operator)
         self.lease = None
         self.link_paused = False
         self._set_targets((0, 0), (0, 0))
@@ -227,6 +238,7 @@ class Control:
                 self._disarm("Pilot link lost for 60 s. Disarmed.")
             else:
                 self._end_goto("Pilot link timed out.")
+                self._end_mission("Pilot link timed out.")
                 self._set_targets((0, 0), (0, 0))
                 self.link_paused = True
         if self._goto_active:
@@ -245,6 +257,21 @@ class Control:
                 reason = "Go-to-point guidance timed out."
             if reason:
                 self._end_goto(reason)
+        if self._mission_active:
+            run = self.local_mission
+            heartbeat = run.started if run.heartbeat is None else run.heartbeat
+            if self.lease is None or not self.firmware_armed:
+                self._end_mission("Pilot drive is disarmed.")
+            elif now >= heartbeat + GOTO_HEARTBEAT_TIMEOUT:
+                self._end_mission("Mission heartbeat timed out.")
+            elif now >= run.started + MISSION_MAX_RUN:
+                self._end_mission("Maximum mission time reached.")
+            elif now >= run.last_tick + GOTO_COMMAND_TIMEOUT:
+                self._end_mission("Mission guidance timed out.")
+            elif self.target != (0, 0) or self.u92_target != (0, 0):
+                wall = time.time()
+                if not run.mission.state.valid(wall) or not run.mission.memory.current(wall):
+                    self._neutral_mission()
         servo_lease = self.actuator.lease
         self.actuator.expire(now)
         if servo_lease != self.actuator.lease:
@@ -284,7 +311,8 @@ class Control:
             "estimated_amps_total": round(estimated_left + estimated_right, 2) if online else None,
             "simulated": self.simulated,
             "mode_transition": self.mode_request is not None,
-            "drive_source": "goto" if self._goto_active else "gate" if self.gate and self.lease else "manual",
+            "drive_source": ("mission" if self._mission_active else "goto" if self._goto_active
+                             else "gate" if self.gate and self.lease else "manual"),
             "uno": uno,
             "actuator": self.actuator.status(),
             "servo_epoch": self.servo_epoch,
@@ -384,6 +412,9 @@ class Control:
             self.sequence = sequence
             self.last_drive = time.monotonic()
             self.drive_neutral = not (forward or turn)
+            if self._mission_active and not self.drive_neutral:
+                self._disarm("Manual input canceled the mission. Arm again to drive.", operator=True)
+                return self._status()
             if self._goto_active and not self.drive_neutral:
                 self._disarm("Manual input canceled Go to point. Arm again to drive.")
                 return self._status()
@@ -398,7 +429,10 @@ class Control:
                     self._disarm("Manual input stopped the gate run. Arm again to steer.")
                 return self._status()
             self.drive_limits = total_pwm, budget_amps, trim, u92_trim, motors
-            if not self._goto_active:
+            self.mission_power = power
+            if self._mission_active and power == 0:
+                self._set_targets((0, 0), (0, 0))
+            if not (self._goto_active or self._mission_active):
                 self._apply_drive(forward, turn, power)
             return self._status()
 
@@ -490,6 +524,8 @@ class Control:
                 raise Rejected(409, "Arm drive on the Pilot tab in this browser first.")
             if self._goto_active:
                 raise Rejected(409, "Stop the current Go-to-point run first.")
+            if self._mission_active:
+                raise Rejected(409, "Stop the current mission first.")
             if not self.firmware_armed or self.link_paused or not self.drive_neutral:
                 raise Rejected(409, "Wait for an armed motor link and a neutral Pilot drive packet.")
             if not self.simulated and (self.simulation_only or body.get("confirm_real_time") is not True):
@@ -555,6 +591,116 @@ class Control:
             "arrival_radius_m": run.guidance.arrival_radius_m if run else 2.0,
         }
 
+    @property
+    def _mission_active(self):
+        return self.local_mission is not None and self.local_mission.mission.active
+
+    def _neutral_mission(self):
+        self.propulsion_generation += 1
+        self._set_targets((0, 0), (0, 0))
+        self.poll_link.set()
+
+    def _end_mission(self, reason, status="stopped", *, operator=False):
+        if self._mission_active:
+            self._neutral_mission()
+            now = time.time()
+            mission = self.local_mission.mission
+            command = mission.stop(now, reason, status=status, operator=operator)
+            mission.record_command(now, command, {"minn_kota": self.target, "u92": self.u92_target})
+
+    def mission_start(self, body, lease):
+        if set(body) - {"gps_free", "confirm_real_time"} or body.get("gps_free", True) is not True:
+            raise Rejected(400, "Mission starts accept GPS-free mode and props-clear confirmation only.")
+        try:
+            course = load_mission_course(self.mission_course_path, self.mission_speed_path)
+        except (OSError, ValueError, RecursionError) as error:
+            raise Rejected(409, str(error)) from error
+        with self.lock:
+            self._check_deadlines()
+            if self.mode_request is not None:
+                raise Rejected(409, "Wait for Pilot to finish changing mode.")
+            if self.lease is None or self.lease != lease or self.gate is not None:
+                raise Rejected(409, "Arm drive on the Pilot tab in this browser first.")
+            if self._mission_active or self._goto_active:
+                raise Rejected(409, "Stop the current autonomous drive first.")
+            if not self.firmware_armed or self.link_paused or not self.drive_neutral or self.drive_limits is None:
+                raise Rejected(409, "Wait for an armed motor link and a neutral Pilot drive packet.")
+            if not self.simulated and (self.simulation_only or body.get("confirm_real_time") is not True):
+                raise Rejected(409, "Real time requires an explicit props-clear and kill-switch confirmation.")
+            if not self.simulated and (course.raw["verification"] != "practice_measured"
+                                       or course.speed.calibration != "practice_measured"):
+                raise Rejected(409, "Real time requires a measured practice course and thrust table.")
+            run_id = "mission-" + secrets.token_hex(12)
+            revision = os.environ.get("ROBOAT_RELEASE", "working-tree")
+            self._cancel_compass()
+            camera = None
+            if self.simulated:
+                markers = practice_markers(self.free_drive.pose, radius=course.raw["buoy_radius_m"])
+                camera = SimPerception(0, markers, revision=revision)
+            evidence = self.mission_evidence.append if self.mission_evidence_dir is not None else None
+            now = time.monotonic()
+            self.local_mission = MissionRun(Mission(course, run_id, revision, time.time(), simulated=self.simulated,
+                                                   emit=evidence),
+                                            secrets.token_urlsafe(18), now, now, camera=camera,
+                                            evidence_ready=evidence is None)
+            return {**self._mission_state(), "heartbeat_token": self.local_mission.token}
+
+    def mission_heartbeat(self, token):
+        with self.lock:
+            self._check_deadlines()
+            run = self.local_mission
+            if (run is None or not isinstance(token, str) or not token.isascii()
+                    or not secrets.compare_digest(token, run.token)):
+                raise Rejected(409, "Mission heartbeat belongs to a different run.")
+            if self._mission_active:
+                run.heartbeat = time.monotonic()
+            return self._mission_state()
+
+    def mission_state(self):
+        with self.lock:
+            self._check_deadlines()
+            return self._mission_state()
+
+    def _mission_state(self):
+        run = self.local_mission
+        state = run.mission.status_snapshot() if run else {"status": "idle", "active": False, "gps_free": True}
+        return {**state, "mode": "simulation" if self.simulated else "realtime", "armed": self.lease is not None,
+                "commands": {"minn_kota": self.target if self._mission_active else (0, 0),
+                             "u92": self.u92_target if self._mission_active else (0, 0)},
+                "evidence": f"{run.mission.run_id}.jsonl" if run and run.evidence_ready
+                and self.mission_evidence_dir is not None else None}
+
+    def mission_tick(self, run, records, chart, magnetometer, *, now):
+        with self.lock:
+            self._check_deadlines()
+            if not self._mission_active or self.local_mission is not run or self.mode_request is not None:
+                return
+            run.last_tick = time.monotonic()
+            mission = run.mission
+            for sample in records:
+                mission.ingest(sample, now)
+            if magnetometer is not None:
+                mission.ingest(magnetometer, now)
+            if chart is not None and chart.kind == "boat_map":
+                mission.ingest(chart, now)
+            applied = tuple(max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
+            if run.heartbeat is None or not run.evidence_ready:
+                return
+            command = mission.step(now)
+            if not mission.active:
+                self._neutral_mission()
+            else:
+                self._apply_drive((command.left + command.right) / 2, (command.left - command.right) / 2,
+                                  self.mission_power)
+            mission.record_command(now, command, {"minn_kota": self.target, "u92": self.u92_target})
+            capture = self.motor_sample_seconds
+            if capture is not None and mission.started <= capture <= now and capture != run.last_thrust_capture:
+                run.last_thrust_capture = capture
+                run.thrust_sequence += 1
+                mission.ingest(thrust_record(mission.run_id, mission.revision, run.thrust_sequence, capture, applied,
+                                             source="virtual-mixer" if self.simulated else "pilot-mixer-feedback"),
+                               now)
+
     def load_compass(self, path):
         self.compass_path = path
         self.compass = compass.load(path)
@@ -568,6 +714,8 @@ class Control:
     def compass_tick(self, sample, fix):
         """Collect calibration samples, learn GPS alignment and publish the compass heading."""
         with self.lock:
+            if self._mission_active:
+                return
             self._check_deadlines()
             now, monotonic = time.time(), time.monotonic()
             self.compass_heading = self.compass_capture = None
@@ -702,7 +850,7 @@ class Control:
 
     def goto_tick(self, *, simulated, fix=None, yaw=None):
         with self.lock:
-            if simulated != self.simulated or self.mode_request is not None:
+            if simulated != self.simulated or self.mode_request is not None or self._mission_active:
                 return
             if not simulated:
                 self.nav_fix = fix
@@ -766,7 +914,7 @@ class Control:
     def stop(self):
         with self.lock:
             self._check_deadlines()
-            self._disarm()
+            self._disarm(operator=True)
             return self._status()
 
     def actuator_request(self, action, body):
@@ -1140,11 +1288,15 @@ def run_autopilot(control, done, gateway, imu_directory):
         started = time.monotonic()
         with control.lock:
             simulated = control.simulated
+            gps_free_active = control._mission_active
             run = control.autopilot if control._goto_active else None
             preferred = run.estimator.yaw_source if run else None
             calibrating = control.compass_session is not None
             identity = (control.compass_session.get("source") if calibrating else
                         control.compass.source if control.compass is not None else None)
+        if gps_free_active:
+            done.wait(GOTO_PERIOD)
+            continue
         fix = yaw = None
         if not simulated:
             fix = read_gps(gateway.navigation())
@@ -1297,6 +1449,10 @@ class PilotHandler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
+        if self.path == "/api/gcs/mission/state":
+            if self.gcs_host() is not None:
+                self.reply(200, self.server.control.mission_state())
+            return
         if self.path == "/api/gcs/compass":
             if self.gcs_host() is not None:
                 self.reply(200, self.server.control.compass_state())
@@ -1407,6 +1563,9 @@ class PilotHandler(BaseHTTPRequestHandler):
                 return
 
     def do_POST(self):
+        if self.path.startswith("/api/gcs/mission/"):
+            self.autopilot_post(self.path.removeprefix("/api/gcs/mission/"), mission=True)
+            return
         if self.path.startswith("/api/gcs/compass/"):
             self.compass_post(self.path.removeprefix("/api/gcs/compass/"))
             return
@@ -1532,10 +1691,13 @@ class PilotHandler(BaseHTTPRequestHandler):
         else:
             self.reply(200, result)
 
-    def autopilot_post(self, action):
-        if action not in ("goto", "heartbeat", "stop"):
+    def autopilot_post(self, action, *, mission=False):
+        start = "start" if mission else "goto"
+        if action not in (start, "heartbeat", "stop"):
             self.reply(404, {"error": "Unknown autopilot route."})
             return
+        if action != "stop":
+            body, error = self.gcs_command_body(512, required=True)
         control = self.server.control
         password = self.headers.get("X-Pilot-Password", "")
         if not password.isascii() or not secrets.compare_digest(password, control.pilot_password):
@@ -1545,17 +1707,18 @@ class PilotHandler(BaseHTTPRequestHandler):
             return
         if action == "stop":
             control.stop()
-            self.reply(200, control.goto_state())
+            self.reply(200, control.mission_state() if mission else control.goto_state())
             return
-        body, error = self.gcs_command_body(512, required=True)
         if error is not None:
             self.reply(error.status, {"error": error.message})
             return
         try:
-            if action == "goto":
-                result = control.goto_start(body, self.headers.get("X-Pilot-Lease"))
+            if action == start:
+                begin = control.mission_start if mission else control.goto_start
+                result = begin(body, self.headers.get("X-Pilot-Lease"))
             else:
-                result = control.goto_heartbeat(body.get("heartbeat_token"))
+                heartbeat = control.mission_heartbeat if mission else control.goto_heartbeat
+                result = heartbeat(body.get("heartbeat_token"))
         except Rejected as error:
             self.reply(error.status, {"error": error.message})
         else:
@@ -2039,6 +2202,9 @@ def main():
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
     parser.add_argument("--oak-depth-dir", type=Path, help="directory containing the OAK depth JPEG and JSON")
     parser.add_argument("--zed-imu-dir", type=Path, help="directory containing the ZED HID IMU JSON snapshots")
+    parser.add_argument("--mission-course", type=Path, default=MISSION_CONFIG / "autonomy-course.json")
+    parser.add_argument("--mission-speed-table", type=Path, default=MISSION_CONFIG / "autonomy-speed.json")
+    parser.add_argument("--mission-evidence-dir", type=Path, help="defaults to mission-evidence under Pilot state")
     parser.add_argument("--oak-ip", default=os.environ.get("ROBOAT_OAK_IPV4"),
                         help="configured OAK IPv4 address shown in Sensors")
     parser.add_argument("--hotspot-tls-pem", type=Path, default=os.environ.get("ROBOAT_HOTSPOT_TLS_PEM"),
@@ -2162,6 +2328,9 @@ def main():
         pilot_password=pilot_password, simulation_only=args.simulation_only,
     )
     control.geofence_path = mounts_path.parent / "autopilot-geofence.json"
+    control.mission_course_path = args.mission_course
+    control.mission_speed_path = args.mission_speed_table
+    control.mission_evidence_dir = args.mission_evidence_dir or mounts_path.parent / "mission-evidence"
     control.load_compass(mounts_path.parent / "compass-calibration.json")
     done = threading.Event()
     sensor_settings = SensorSettingsStore(args.sensor_settings)
@@ -2245,6 +2414,10 @@ def main():
         autopilot_worker = threading.Thread(
             target=run_autopilot, args=(control, done, gateway, zed_imu_dir), daemon=True, name="Pilot Go to point",
         )
+        mission_worker = threading.Thread(
+            target=run_local_mission, args=(control, done, zed_imu_dir, args.map_observations),
+            daemon=True, name="Pilot local mission",
+        )
 
         def terminate(_signum, _frame):
             raise KeyboardInterrupt
@@ -2254,6 +2427,7 @@ def main():
             signal.signal(signal.SIGTERM, terminate)
             worker.start()
             autopilot_worker.start()
+            mission_worker.start()
             server.serve_forever(poll_interval=0.1)
         except KeyboardInterrupt:
             pass
@@ -2269,6 +2443,8 @@ def main():
                 worker.join(timeout=1)
             if autopilot_worker.ident is not None:
                 autopilot_worker.join(timeout=1)
+            if mission_worker.ident is not None:
+                mission_worker.join(timeout=1)
             signal.signal(signal.SIGTERM, previous_sigterm)
 
 

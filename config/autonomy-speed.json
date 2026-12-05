@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "calibration": "placeholder_simulation_only",
+  "points": [[0, 0], [0.1, 0.18], [0.25, 0.45], [0.5, 0.9], [1, 1.8]]
+}

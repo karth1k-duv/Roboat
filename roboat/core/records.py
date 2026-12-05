@@ -39,6 +39,13 @@ def write_record(stream, record):
     stream.write(record.to_json() + "\n")
 
 
+def record_reference(record):
+    """Provenance fields for another record that contributed to a result."""
+    return {"run_id": record.run_id, "source": record.source, "sequence": record.sequence,
+            "capture_seconds": record.capture_seconds, "revision": record.revision,
+            "kind": record.kind, "valid": record.valid}
+
+
 def read_records(stream):
     for number, line in enumerate(stream, 1):
         if not line.strip():

@@ -19,7 +19,8 @@ class ServerMainTest(unittest.TestCase):
         self.components = MagicMock()
         self.enterContext(patch.multiple(server, **{
             name: getattr(self.components, name)
-            for name in ("Control", "TileCache", "GcsGateway", "AutomationRunner", "MountStore", "PilotServer", "run_link")
+            for name in ("Control", "TileCache", "GcsGateway", "AutomationRunner", "MountStore", "PilotServer",
+                         "run_link", "run_local_mission")
         }))
         self.previous_sigterm = signal.getsignal(signal.SIGTERM)
         self.addCleanup(signal.signal, signal.SIGTERM, self.previous_sigterm)
@@ -98,6 +99,9 @@ class ServerMainTest(unittest.TestCase):
         self.run_main(self.service_environment)
         self.assert_paths(self.directory / "state/sensor-mounts.json", self.directory / "cache/tiles/sat")
         self.assert_sensor_path(self.directory / "state/sensor-settings.json")
+        control = self.components.Control.return_value
+        self.assertEqual(control.mission_evidence_dir, self.directory / "state/mission-evidence")
+        self.assertIs(self.components.run_local_mission.call_args.args[0], control)
 
     def test_explicit_sensor_settings_path_overrides_systemd_state_directory(self):
         settings = self.directory / "custom-sensor-settings.json"

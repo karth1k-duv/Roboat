@@ -4,6 +4,7 @@ import json
 
 from roboat.autonomy.compass import MAX_HEADING_AGE_S
 from roboat.autonomy.goto import Fix, Point, Yaw, finite, offset
+from roboat.core.records import Record
 from roboat.sensors.zed_hid_imu import PILOT_PORTS
 
 HDOP_TO_METERS = 3
@@ -79,6 +80,54 @@ def read_yaw(directory, now, preferred=None):
             # Both sidecars use positive rotation about up. Compass heading increases clockwise.
             return Yaw(-yaw, capture, source)
     return None
+
+
+def read_zed_yaw_batch(directory, now, *, preferred=None, after=None, calibration=None):
+    """Recover every retained report, including samples between Pilot ticks."""
+    if directory is None:
+        return (), None
+    for source in (preferred,) if preferred else PILOT_PORTS.values():
+        try:
+            data = mapping(read_json(directory / f"{source}-yaw.json", 98000))
+            samples = data.get("samples")
+            stream, revision = data.get("stream_id"), data.get("revision")
+            if (data.get("schema_version") != 1 or data.get("source") != source
+                    or not all(isinstance(v, str) and v.strip() for v in (stream, revision))
+                    or not isinstance(samples, list) or not 1 <= len(samples) <= 768):
+                continue
+            latest = samples[-1]
+            if not isinstance(latest, list) or len(latest) != 4 or not finite(latest[1]) or not 0 <= now - latest[1] <= 0.25:
+                continue
+            records = []
+            for row in samples:
+                if not isinstance(row, list) or len(row) != 4:
+                    raise ValueError("Invalid ZED sample.")
+                sequence, captured, device_ns, yaw = row
+                if (type(sequence) is not int or sequence <= 0 or not finite(captured)
+                        or type(device_ns) is not int or not 0 <= device_ns < 2**64):
+                    raise ValueError("Invalid ZED sample header.")
+                if after and stream == after[0] and sequence <= after[1]:
+                    continue
+                if captured <= now:
+                    valid = finite(yaw) and abs(yaw) <= 360
+                    records.append(Record(stream, source, sequence, captured, revision, "zed_yaw", valid, {
+                        "yaw_rate_dps": -yaw if valid else None, "device_seconds": device_ns / 1e9,
+                    }))
+        except (OSError, ValueError, RecursionError):
+            continue
+        magnetometer = None
+        serial = data.get("serial_number")
+        identity = f"serial:{serial.strip()}" if isinstance(serial, str) and serial.strip() else source
+        mag = data.get("magnetometer")
+        if calibration and calibration.source == identity and isinstance(mag, list) and len(mag) == 4:
+            seq, capture, magnetic, accel = mag
+            if type(seq) is int and seq > 0 and finite(capture) and 0 <= now - capture <= 0.25:
+                heading = calibration.sensor_heading(magnetic, accel)
+                if heading is not None:
+                    magnetometer = Record(stream, source, seq, capture, revision, "local_magnetometer",
+                                          True, {"heading_deg": heading})
+        return records, magnetometer
+    return (), None
 
 
 def read_geofence(path):

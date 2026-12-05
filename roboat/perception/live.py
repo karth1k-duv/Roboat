@@ -128,7 +128,7 @@ class LiveLoop:
         self.missing = set()  # cameras whose frame file is absent
         self._last_sequence = {}
         self._jpeg_sequence = {}
-        self._current = {}  # camera -> (capture_seconds, observations), guarded by _lock
+        self._current = {}  # camera -> (capture_seconds, sequence, observations), guarded by _lock
         self._last_error_log = {}
         self._log = None if log is None else Path(log).open("a", encoding="utf-8", buffering=1)
 
@@ -219,7 +219,7 @@ class LiveLoop:
             self.latencies_s.append(latency)
             self.ages_s.append(age)
             self.stats["frames"] += 1
-            self._current[source.camera] = (frame.capture_seconds, observations)
+            self._current[source.camera] = (frame.capture_seconds, frame.sequence, observations)
         self._write_log(frame, True, {
             "camera": frame.camera, "frame_sequence": frame.sequence, "layout": frame.layout,
             "latency_s": round(latency, 4), "age_s": round(age, 4),
@@ -234,12 +234,15 @@ class LiveLoop:
                              if now - entry[0] <= self.max_age_s}
             if self._current:
                 capture = min(entry[0] for entry in self._current.values())
-                objects = fuse([item for _, observations in self._current.values() for item in observations])
+                objects = fuse([item for _, _, observations in self._current.values() for item in observations])
                 valid = True
             else:
                 capture, objects, valid = now, [], False
             record = snapshot_record(objects, run_id=self.run_id, source=SNAPSHOT_SOURCE, sequence=self.sequence,
-                                     capture_seconds=capture, revision=self.revision, valid=valid)
+                                     capture_seconds=capture, revision=self.revision, valid=valid,
+                                     inputs=[{"source": source, "sequence": seq, "capture_seconds": timestamp,
+                                              "revision": self.revision, "valid": True}
+                                             for source, (timestamp, seq, _) in sorted(self._current.items())])
             self.sequence += 1
             self.stats["snapshots"] += 1
             self._last_publish = time.monotonic()

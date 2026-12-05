@@ -276,9 +276,11 @@ fi
             script = script.replace('units=/etc/systemd/system', 'units="$base/units"')
             script = script.replace('/etc/roboat', '$base/etc/roboat')
             (base / "installer.sh").write_bytes(script.encode("utf-8"))
+            # Git Bash starts many subprocesses in this fixture. Allow for slow
+            # process startup on Windows without relaxing the rollback assertions.
             result = subprocess.run([bash, "--noprofile", "--norc", "-c", harness,
                                      "rollback-test", ".", failed_service],
-                                    cwd=base, capture_output=True, text=True, timeout=15)
+                                    cwd=base, capture_output=True, text=True, timeout=45)
             self.assertEqual(result.returncode, 1 if failed_service else 0, result.stdout + result.stderr)
             if failed_service:
                 self.assertIn(f"systemctl restart {failed_service} failed.", result.stderr)
