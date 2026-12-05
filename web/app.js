@@ -56,6 +56,9 @@ const heldPointers = new Map();
 const motorHistory = [];
 const joystick = { pointer: null, forward: 0, turn: 0, x: 0, y: 0 };
 const GAMEPAD_DEAD_ZONE = 0.15;
+// Many Xbox sticks top out around 0.85 of full deflection; treat that as full so a fully
+// pushed stick reaches 100% instead of about 80%.
+const GAMEPAD_FULL_DEFLECTION = 0.85;
 let currentPad = null;
 let padCommand = null;
 let configuredBudget = null;
@@ -145,9 +148,8 @@ function gamepadInput(pad) {
   const x = pad.axes[stick];
   const y = pad.axes[stick + 1];
   const radius = Math.hypot(x, y);
-  const magnitude = Math.min(1, radius);
-  const scale = magnitude > GAMEPAD_DEAD_ZONE
-    ? (magnitude - GAMEPAD_DEAD_ZONE) / ((1 - GAMEPAD_DEAD_ZONE) * radius) : 0;
+  const magnitude = Math.min(1, (radius - GAMEPAD_DEAD_ZONE) / (GAMEPAD_FULL_DEFLECTION - GAMEPAD_DEAD_ZONE));
+  const scale = radius > GAMEPAD_DEAD_ZONE ? magnitude / radius : 0;
   return { forward: -y * scale, turn: x * scale };
 }
 
