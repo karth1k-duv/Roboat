@@ -71,6 +71,7 @@
 }
 
 ::selection { background: var(--accent); color: var(--on-accent); }
+p { text-wrap: pretty; }
 
 /* Numerals line up everywhere; readouts additionally use the mono face. */
 body, table, output, dl, input { font-variant-numeric: tabular-nums; }

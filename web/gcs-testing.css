@@ -35,9 +35,10 @@
 #gcs-testing label:has(> textarea) textarea { display: block; margin-top: 4px; }
 #gcs-testing :is(select, input, textarea), #gcs-logs :is(select, input) { width: 100%; min-height: 40px; }
 #gcs-testing textarea { resize: vertical; }
-#gcs-testing fieldset { margin: 0; padding: 6px var(--pad) var(--gap); border: 1px solid var(--border); border-radius: var(--radius); }
-#gcs-testing legend { padding: 0 4px; color: var(--soft); font-size: var(--text-md); font-weight: 500; }
-.gcs-checks { display: flex; flex-wrap: wrap; gap: 4px var(--gap-section); }
+/* Sources sit between hairlines rather than in a box inside the card. */
+#gcs-testing fieldset { margin: 0; padding: var(--gap) 0; border: 0; border-block: 1px solid var(--border); border-radius: 0; }
+#gcs-testing legend { float: left; width: 100%; margin-bottom: 4px; padding: 0; color: var(--soft); font-size: var(--text-md); font-weight: 500; }
+.gcs-checks { clear: both; display: flex; flex-wrap: wrap; gap: 4px var(--gap-section); }
 .gcs-checks label { display: flex !important; align-items: center; gap: var(--gap) !important; min-height: 36px; color: var(--text) !important; font-weight: 400 !important; cursor: pointer; }
 .gcs-checks input { width: 18px !important; min-height: 18px !important; height: 18px; margin: 0; accent-color: var(--accent); }
 
