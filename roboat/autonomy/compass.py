@@ -38,14 +38,18 @@ def _unit(v):
     return None if norm < 1e-9 else tuple(x / norm for x in v)
 
 
-def raw_heading(mag, accel):
+def raw_heading(mag, accel, reference_axis=None):
     """Degrees clockwise (seen from above) from magnetic north to a fixed sensor axis."""
     if not (_finite3(mag) and _finite3(accel)):
         return None
     up = _unit(accel)  # At rest the accelerometer reads the upward reaction to gravity.
     if up is None:
         return None
-    reference = min(((1, 0, 0), (0, 1, 0), (0, 0, 1)), key=lambda axis: abs(_dot(axis, up)))
+    axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    # A fixed calibrated axis; re-choosing it per sample can jump 90 degrees with slight tilt.
+    reference = axes[reference_axis] if reference_axis is not None else min(axes, key=lambda axis: abs(_dot(axis, up)))
+    if abs(_dot(reference, up)) > 0.9:
+        return None
     forward = _unit(tuple(r - _dot(reference, up) * u for r, u in zip(reference, up)))
     north = _unit(tuple(m - _dot(mag, up) * u for m, u in zip(mag, up)))
     if forward is None or north is None:
@@ -63,6 +67,8 @@ class Calibration:
     created_seconds: float
     alignment_deg: float | None = None
     alignment_updates: int = 0
+    reference_axis: int | None = None
+    source: str | None = None
 
     @property
     def aligned(self):
@@ -72,7 +78,7 @@ class Calibration:
         return [(m - o) * s for m, o, s in zip(mag, self.offset_ut, self.scale)]
 
     def sensor_heading(self, mag, accel):
-        heading = raw_heading(self.corrected(mag), accel) if _finite3(mag) else None
+        heading = raw_heading(self.corrected(mag), accel, self.reference_axis) if _finite3(mag) else None
         if heading is None:
             return None
         return (-heading if self.mirror else heading) % 360
@@ -98,7 +104,7 @@ class Calibration:
         return True
 
 
-def fit(samples, now):
+def fit(samples, now, source=None):
     """Fit a calibration from (time, mag_ut, accel_mps2, yaw_rate_dps) samples of a slow spin."""
     usable = [s for s in samples if _finite3(s[1]) and _finite3(s[2])]
     if len(usable) < MIN_SAMPLES:
@@ -106,14 +112,19 @@ def fit(samples, now):
     lows = [min(s[1][i] for s in usable) for i in range(3)]
     highs = [max(s[1][i] for s in usable) for i in range(3)]
     radii = [(h - l) / 2 for h, l in zip(highs, lows)]
-    horizontal = sorted(radii)[1:]
+    gravity = [sum(s[2][i] for s in usable) / len(usable) for i in range(3)]
+    vertical = max(range(3), key=lambda i: abs(gravity[i]))
+    horizontal = [radii[i] for i in range(3) if i != vertical]
     if min(horizontal) <= 1.0:
         raise ValueError("The magnetometer barely changed; turn the boat a full circle.")
     mean_radius = sum(horizontal) / len(horizontal)
     calibration = Calibration(
         offset_ut=[(h + l) / 2 for h, l in zip(highs, lows)],
-        scale=[mean_radius / r if r > 1.0 else 1.0 for r in radii],
-        mirror=False, coverage_deg=0.0, samples=len(usable), created_seconds=now)
+        # A flat spin barely moves the vertical axis; scaling it would amplify noise and tilt.
+        scale=[1.0 if i == vertical else mean_radius / r for i, r in enumerate(radii)],
+        mirror=False, coverage_deg=0.0, samples=len(usable), created_seconds=now,
+        reference_axis=min((i for i in range(3) if i != vertical), key=lambda i: abs(gravity[i])),
+        source=source)
     headings, gyro_turn, previous_time = [], 0.0, None
     for time_s, mag, accel, yaw in usable:
         heading = calibration.sensor_heading(mag, accel)

@@ -173,6 +173,7 @@ class Control:
         self.compass_source = None
         self.compass_reason = "Not calibrated. Start a magnetometer calibration in Settings."
         self.compass_saved_updates = 0
+        self.last_forward = 0.0
 
     def _clear_uno(self, reason):
         self.uno_last_ack = None
@@ -381,6 +382,7 @@ class Control:
             return self._status()
 
     def _apply_drive(self, forward, turn, power):
+        self.last_forward = forward
         total_pwm, budget_amps, trim, u92_trim, motors = self.drive_limits
         self.budget_amps = min(budget_amps, self.max_budget_amps)
         limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
@@ -450,7 +452,8 @@ class Control:
     def goto_heartbeat(self, token):
         with self.lock:
             self._check_deadlines()
-            if self.autopilot is None or token != self.autopilot.token:
+            if (self.autopilot is None or not isinstance(token, str)
+                    or not secrets.compare_digest(token, self.autopilot.token)):
                 raise Rejected(409, "Go-to-point heartbeat belongs to a different run.")
             if self._goto_active:
                 self.autopilot.heartbeat = time.monotonic()
@@ -498,11 +501,13 @@ class Control:
             if session is not None:
                 if session["samples"] and session["samples"][-1][0] == capture:
                     return
+                if session.setdefault("source", source) != source:
+                    return  # Keep one camera's samples; the other ZED is mounted differently.
                 session["samples"].append((capture, mag, accel, yaw))
                 if now - session["started"] >= COMPASS_CALIBRATION_SECONDS:
                     self.compass_session = None
                     try:
-                        calibration = compass.fit(session["samples"], now)
+                        calibration = compass.fit(session["samples"], now, source=session.get("source"))
                     except ValueError as error:
                         self.compass_reason = f"Calibration failed: {error}"
                         return
@@ -513,13 +518,19 @@ class Control:
             calibration = self.compass
             if calibration is None:
                 return
+            if calibration.source is not None and source != calibration.source:
+                self.compass_heading = None
+                self.compass_reason = "The calibrated ZED magnetometer is not reporting."
+                return
             if (fix is not None and fix.valid and isinstance(fix.speed_mps, (int, float))
                     and fix.speed_mps > compass.ALIGN_MIN_SPEED_MPS and finite(fix.course_deg)
-                    and finite(yaw) and abs(yaw) < compass.ALIGN_MAX_YAW_DPS and now - fix.capture < 1.0):
+                    and finite(yaw) and abs(yaw) < compass.ALIGN_MAX_YAW_DPS and now - fix.capture < 1.0
+                    and self.last_forward > 0.1):  # Reversing would teach a 180 degree error.
                 if calibration.align(mag, accel, fix.course_deg) and (
                         calibration.alignment_updates - self.compass_saved_updates >= 20):
                     self._save_compass()
-            self.compass_heading = calibration.heading(mag, accel) if mag is not None else self.compass_heading
+            # Only a heading from this window counts; a missing magnetometer report clears it.
+            self.compass_heading = calibration.heading(mag, accel) if mag is not None and accel is not None else None
             if calibration.aligned:
                 self.compass_reason = None
             else:
@@ -534,8 +545,14 @@ class Control:
             except OSError as error:
                 self.compass_reason = f"Could not save the magnetometer calibration: {error}"
 
+    def _compass_idle(self):
+        if self.lease is not None or self._goto_active:
+            raise Rejected(409, "Disarm Pilot and stop Go to point before changing the magnetometer calibration.")
+
     def compass_start(self):
         with self.lock:
+            self._compass_idle()
+            self.compass_heading = None
             self.compass_session = {"started": time.time(), "samples": []}
             self.compass_reason = (f"Calibrating: turn the boat slowly through at least one full circle "
                                    f"over {COMPASS_CALIBRATION_SECONDS:g} s.")
@@ -543,6 +560,7 @@ class Control:
 
     def compass_clear(self):
         with self.lock:
+            self._compass_idle()
             self.compass = self.compass_session = self.compass_heading = None
             self.compass_reason = "Not calibrated. Start a magnetometer calibration in Settings."
             if self.compass_path is not None:
@@ -928,7 +946,9 @@ def run_autopilot(control, done, gateway, imu_directory):
                 yaw = read_yaw(imu_directory, time.time(), preferred)
         control.goto_tick(simulated=simulated, fix=fix, yaw=yaw)
         if not simulated or control.compass_session is not None:
-            control.compass_tick(read_imu_sample(imu_directory, time.time()), fix)
+            calibrated = control.compass.source if control.compass is not None and control.compass_session is None else None
+            sources = (calibrated,) if calibrated else ("zed1", "zed2")
+            control.compass_tick(read_imu_sample(imu_directory, time.time(), sources), fix)
         done.wait(max(0, GOTO_PERIOD - (time.monotonic() - started)))
 
 
@@ -1266,7 +1286,12 @@ class PilotHandler(BaseHTTPRequestHandler):
         if body_error is not None:
             self.reply(body_error.status, {"error": body_error.message})
             return
-        self.reply(200, control.compass_start() if action == "calibrate" else control.compass_clear())
+        try:
+            result = control.compass_start() if action == "calibrate" else control.compass_clear()
+        except Rejected as error:
+            self.reply(error.status, {"error": error.message})
+        else:
+            self.reply(200, result)
 
     def autopilot_post(self, action):
         body, body_error = self.gcs_command_body(512, required=action in ("goto", "heartbeat"))

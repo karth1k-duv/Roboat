@@ -10,6 +10,8 @@ MAX_ACCURACY_M = 5.0
 ACQUIRE_TIME_S = 15.0
 ACQUIRE_DISTANCE_M = 10.0
 COURSE_MIN_SPEED_MPS = 0.3
+# Without a heading the boat drives straight blind, so cap that leg below the run's speed limit.
+ACQUIRE_MAX_THRUST = 0.4
 NO_PROGRESS_S = 25.0
 ARRIVAL_HOLD_S = 0.5
 
@@ -174,8 +176,8 @@ class Guidance:
                 return self.stop("Heading estimate lost.")
             if self.acquiring is None:
                 self.acquiring = now, fix.position
-            # Drive straight at the operator's speed limit so the boat moves fast enough for GPS course.
-            thrust = self.speed_limit
+            # Drive straight fast enough for GPS course, but never above the blind-leg ceiling.
+            thrust = min(self.speed_limit, ACQUIRE_MAX_THRUST)
             return Command(thrust, thrust, "acquiring", "Moving straight to acquire GPS course.")
 
         self.had_heading = True

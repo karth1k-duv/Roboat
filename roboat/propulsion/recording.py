@@ -568,11 +568,13 @@ class TrialRecorder:
             if self.active and self.active.summary["run_id"] == run_id:
                 raise TrialConflict("Stop this recording before deleting it.")
             run = self.root / run_id
-            self._directory(run_id)
             if run.is_symlink() or not run.is_dir():
                 raise FileNotFoundError("Unknown propulsion run.")
+            self._completed_manifest(self._directory(run_id))
             trash = self.root / ".trash"
             trash.mkdir(exist_ok=True)
+            if trash.is_symlink() or trash.resolve().parent != self.root:
+                raise OSError("The archive's .trash folder is not a plain folder inside the archive.")
             target = trash / f"{run_id}-deleted-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
             os.replace(run, target)
             return {"deleted": run_id, "trash": f".trash/{target.name}"}

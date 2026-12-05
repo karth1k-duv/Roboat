@@ -63,3 +63,57 @@ class CompassTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompassControlTest(unittest.TestCase):
+    def setUp(self):
+        import server
+        from tests.test_u92_drive import armed_control
+        self.server = server
+        self.armed_control = armed_control
+
+    def test_missing_magnetometer_clears_the_heading(self):
+        control = self.server.Control(100, simulated=False, pilot_password="test-Password")
+        control.compass = compass.fit(spin(), 0.0)
+        _, mag, accel, _ = spin()[0]
+        for _ in range(compass.ALIGN_REQUIRED):
+            control.compass.align(mag, accel, 90.0)
+        control.compass_tick(("zed1", 1.0, mag, list(accel), 0.0), None)
+        self.assertIsNotNone(control.compass_heading)
+        control.compass_tick(("zed1", 1.1, None, list(accel), 0.0), None)
+        self.assertIsNone(control.compass_heading)
+
+    def test_calibration_is_refused_while_armed(self):
+        control, _lease = self.armed_control()
+        with self.assertRaises(self.server.Rejected):
+            control.compass_start()
+        with self.assertRaises(self.server.Rejected):
+            control.compass_clear()
+
+
+class CompassSafetyTest(unittest.TestCase):
+    def test_alignment_ignores_reversing_and_other_camera(self):
+        import time
+        import server
+        from roboat.autonomy.goto import Fix, Point
+
+        control = server.Control(100, simulated=False, pilot_password="test-Password")
+        control.compass = compass.fit(spin(), 0.0, source="zed1")
+        _, mag, accel, _ = spin()[0]
+        fix = Fix(Point(40.0, -86.0), time.time(), 1.0, 1.5, 120.0)
+        control.last_forward = -0.6
+        control.compass_tick(("zed1", 1.0, mag, list(accel), 0.0), fix)
+        self.assertEqual(control.compass.alignment_updates, 0)
+        control.last_forward = 0.6
+        control.compass_tick(("zed1", 1.1, mag, list(accel), 0.0), fix)
+        self.assertEqual(control.compass.alignment_updates, 1)
+        control.compass_tick(("zed2", 1.2, mag, list(accel), 0.0), fix)
+        self.assertIsNone(control.compass_heading)
+        self.assertEqual(control.compass.alignment_updates, 1)
+
+    def test_blind_acquisition_is_capped(self):
+        from roboat.autonomy.goto import ACQUIRE_MAX_THRUST, Fix, Guidance, Point
+
+        guidance = Guidance(Point(40.001, -86.0), speed_limit=1.0)
+        command = guidance.step(10, Fix(Point(40.0, -86.0), 10, 1.0, 0.0), None)
+        self.assertEqual((command.status, command.left), ("acquiring", ACQUIRE_MAX_THRUST))
