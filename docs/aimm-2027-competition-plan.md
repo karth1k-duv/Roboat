@@ -88,6 +88,17 @@ Boat frame: X forward, Y to port, Z up, from top-deck center, in inches. The rep
 | NEO-M9N GNSS | Removable, X +26, Z −10 | Practice only: track, ground speed, thrust-to-speed table, checking GPS-free drift. Off the boat for scored runs. | USB | Installed |
 | ESP32 floating sensor and dock receiver | Task hardware | Deploy and Receive. | Wi-Fi to the dock | Planned |
 
+**Compute: the Jetson only.** Every camera, the LiDAR and all autonomy run on the one AGX Orin. No second computer is planned for now.
+
+### Drone (option under evaluation)
+
+A small UAV is an option for its own task only, most likely Launch if that task is the landing event (the scoresheet's center and rim landing awards point that way; confirm with AIMM).
+
+- **AprilTags on the boat.** A landing pad on the deck with tags at two sizes, a large one to find the boat from altitude and a small one for the final descent. Tags give the drone the pad's position and heading relative to its camera, which is the standard way to land on a moving boat.
+- **Jetson only.** The drone keeps its own flight controller. Its camera streams to the Jetson, which detects the tags and sends the landing target back over the drone's telemetry link, so no computer rides on the drone. Measure the round-trip delay before relying on it.
+- **Never steers the boat.** If the drone sent guidance to the boat, the boat's GPS-agnostic and autonomy credit would be at risk. Ask AIMM before any drone run whether a UAV is allowed and how it is scored.
+- **Not in the $5,000 yet.** Decide after AIMM answers and the boat's own tasks are on track.
+
 ### What still has to be measured
 
 - **USB 3 on the Jetson.** Both ZEDs at once at 720p, with dropped frames and delay logged over an hour. The handoff records both at USB 2 today. Stereolabs estimates about 250 MB/s per ZED at 1080p30, so two are fine on paper. [Stereolabs multi-camera guidance](https://docs.stereolabs.com/docs/development/zed-sdk/modules/camera/multi-camera)
@@ -234,3 +245,4 @@ AIMM's December 2 reply passed the scoring questions to the scoring lead, Jason 
 | Is Identify limited to one selected color? Are center and rim landing awards mutually exclusive? | Identify and Launch budgets |
 | Which Gate and Slalom numbering and completion requirements apply? | Mandatory tasks and their order |
 | How do previously supplied kit items count toward the budget? | The procurement ledger |
+| Is a UAV allowed, which task does it score in, and does it affect the boat's GPS-agnostic or autonomy credit? | Whether to build the drone option |
