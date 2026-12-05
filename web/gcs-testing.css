@@ -1,23 +1,23 @@
 /* Testing and Logs pages. Tokens come from gcs-shell.css. */
-#gcs-testing:not([hidden]), #gcs-logs:not([hidden]) { display: grid; gap: var(--gap); align-content: start; color: var(--text); }
-#gcs-logs h4 { margin: 0; font-size: .962rem; }
+#gcs-testing:not([hidden]), #gcs-logs:not([hidden]) { display: grid; gap: var(--gap-section); align-content: start; color: var(--text); }
+#gcs-logs h4 { margin: 0; font-size: var(--text-md); }
 #gcs-testing p, #gcs-logs p { margin: 4px 0 0; }
-[data-gcs-testing], [data-gcs-logs] { display: grid; gap: var(--gap); min-width: 0; }
+[data-gcs-testing], [data-gcs-logs] { display: grid; gap: var(--gap-section); min-width: 0; }
 #gcs-log-content:empty { display: none; }
 #gcs-log-status {
-  padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius);
+  padding: var(--gap) var(--pad); border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--surface); color: var(--muted);
 }
 
-.gcs-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.gcs-panel-head h2 { font-size: 1.231rem; }
+.gcs-panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--gap-section); }
+.gcs-panel-head h2 { font-size: var(--text-xl); }
 .gcs-panel-head p, .gcs-muted { color: var(--muted); line-height: 1.45; }
 .gcs-panel-head > div > p { max-width: 72ch; }
 /* Recorder connection state: a square-cornered badge with a status dot. */
 .gcs-pill {
-  display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 10px;
+  display: inline-flex; align-items: center; gap: var(--gap); min-height: 32px; padding: 2px 10px;
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
-  font-size: .923rem; font-weight: 500; white-space: nowrap;
+  font-size: var(--text-md); font-weight: 500; white-space: nowrap;
 }
 .gcs-pill::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .gcs-pill[data-state="online"] { color: var(--text); }
@@ -25,74 +25,93 @@
 .gcs-pill[data-state="offline"] { color: var(--text); }
 .gcs-pill[data-state="offline"]::before { background: var(--danger); }
 
-.gcs-test-grid { display: grid; grid-template-columns: minmax(250px, .9fr) minmax(0, 1.3fr); gap: var(--gap); align-items: start; }
-.gcs-card { min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
+.gcs-test-grid { display: grid; grid-template-columns: minmax(280px, .9fr) minmax(0, 1.3fr); gap: var(--gap-section); align-items: start; }
+.gcs-card { min-width: 0; padding: var(--pad); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); }
 
-#gcs-testing form { display: grid; gap: 10px; margin: 0; }
-#gcs-testing label, #gcs-logs label { display: grid; gap: 4px; color: var(--soft); font-size: .923rem; font-weight: 500; }
+#gcs-testing form { display: grid; gap: var(--pad); margin: 0; }
+#gcs-testing label, #gcs-logs label { display: grid; gap: 4px; color: var(--text); font-size: var(--text-md); font-weight: 500; }
 /* Keep "Notes (optional)" on one line above the textarea. */
 #gcs-testing label:has(> textarea) { display: block; }
 #gcs-testing label:has(> textarea) textarea { display: block; margin-top: 4px; }
-#gcs-testing :is(select, input, textarea), #gcs-logs :is(select, input) { width: 100%; min-height: 36px; }
+#gcs-testing :is(select, input, textarea), #gcs-logs :is(select, input) { width: 100%; min-height: 40px; }
 #gcs-testing textarea { resize: vertical; }
-#gcs-testing fieldset { margin: 0; padding: 6px 10px 8px; border: 1px solid var(--border); border-radius: var(--radius); }
-#gcs-testing legend { padding: 0 4px; color: var(--soft); font-size: .923rem; }
-.gcs-checks { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-.gcs-checks label { display: flex !important; align-items: center; gap: 8px !important; min-height: 32px; color: var(--text) !important; font-weight: 400 !important; cursor: pointer; }
-.gcs-checks input { width: 16px !important; min-height: 16px !important; height: 16px; margin: 0; accent-color: var(--accent); }
+#gcs-testing fieldset { margin: 0; padding: 6px var(--pad) var(--gap); border: 1px solid var(--border); border-radius: var(--radius); }
+#gcs-testing legend { padding: 0 4px; color: var(--soft); font-size: var(--text-md); font-weight: 500; }
+.gcs-checks { display: flex; flex-wrap: wrap; gap: 4px var(--gap-section); }
+.gcs-checks label { display: flex !important; align-items: center; gap: var(--gap) !important; min-height: 36px; color: var(--text) !important; font-weight: 400 !important; cursor: pointer; }
+.gcs-checks input { width: 18px !important; min-height: 18px !important; height: 18px; margin: 0; accent-color: var(--accent); }
 
-#gcs-testing button, #gcs-logs button { min-height: 36px; padding: 0 12px; }
+#gcs-testing button, #gcs-logs button { min-height: 40px; padding: 0 var(--pad); }
 #gcs-testing button:hover:not(:disabled), #gcs-logs button:hover:not(:disabled) { border-color: var(--accent); }
 #gcs-testing [data-start] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
 #gcs-testing [data-start]:hover:not(:disabled) { border-color: var(--soft); background: var(--soft); }
 #gcs-testing [data-start]:disabled { border-color: var(--border); background: var(--surface-raised); color: var(--muted); }
-#gcs-testing [data-stop] { margin-left: 8px; }
+#gcs-testing [data-stop] { margin-left: var(--gap); }
 #gcs-testing :disabled, #gcs-logs :disabled { cursor: not-allowed; }
 .gcs-notice { min-height: 1.4em; color: var(--muted); }
 .gcs-notice[data-error="true"] { color: var(--danger); }
 
-/* Live readings: label, mono value, unit and provenance. */
-.gcs-measure-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--gap); }
-.gcs-reading { min-width: 0; display: grid; gap: 2px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); }
-.gcs-reading span { color: var(--soft); font-size: .846rem; }
-.gcs-reading small { color: var(--muted); font-size: .808rem; }
+/* Live readings: one instrument block of cells (label, mono value, unit and provenance),
+   divided by hairlines instead of eight separate cards. */
+.gcs-measure-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px;
+  margin-top: var(--pad); overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--border);
+}
+.gcs-reading { min-width: 0; display: grid; gap: 2px; padding: var(--gap) 10px; background: var(--surface-raised); }
+.gcs-reading span { color: var(--muted); font-size: var(--text-md); }
+/* Unit and provenance under each value: 14px, part of the dense readout. */
+.gcs-reading small { color: var(--muted); font-size: var(--text-sm); }
 .gcs-reading strong {
-  font-family: var(--font-mono); font-size: 1.231rem; font-weight: 500;
+  font-family: var(--font-mono); font-size: var(--text-xl); font-weight: 500;
   font-variant-numeric: tabular-nums; color: var(--highlight); overflow-wrap: anywhere;
 }
-#gcs-testing canvas:not([hidden]), #gcs-logs canvas:not([hidden]) { display: block; width: 100%; height: 220px; margin-top: 8px; }
+#gcs-testing canvas:not([hidden]), #gcs-logs canvas:not([hidden]) { display: block; width: 100%; height: 220px; margin-top: var(--gap); }
 
 .gcs-log-filters, .gcs-log-tools { display: flex; align-items: end; gap: var(--gap); flex-wrap: wrap; }
-.gcs-log-filters label { flex: 1 1 220px; }
-.gcs-run-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: var(--gap); }
-.gcs-run { display: grid; justify-items: start; gap: 4px; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.gcs-run-open { min-height: 32px !important; padding: 2px 0 !important; border: 0 !important; background: none !important; color: var(--text) !important; text-align: left; font-weight: 600 !important; }
+.gcs-log-filters label { flex: 1 1 240px; }
+/* Saved runs: one list with hairline rows (name, kind, delete) rather than a wall of cards. */
+.gcs-run-list {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface);
+}
+.gcs-run-list:empty { display: none; }
+.gcs-run {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--gap) var(--pad);
+  min-width: 0; padding: 6px var(--pad);
+}
+.gcs-run + .gcs-run { border-top: 1px solid var(--border); }
+.gcs-run-open { min-height: 36px !important; padding: 4px 0 !important; border: 0 !important; background: none !important; color: var(--text) !important; text-align: left; font-weight: 600 !important; }
 .gcs-run-open:hover { color: var(--highlight) !important; }
 .gcs-run-notes, .gcs-run-id { display: block; font-weight: 400; overflow-wrap: anywhere; }
 .gcs-run-notes { color: var(--muted); }
-.gcs-run > span { color: var(--muted); font-size: .885rem; }
-.gcs-run-id { color: var(--muted); font-family: var(--font-mono); font-size: .808rem; }
+.gcs-run > span { color: var(--muted); font-size: var(--text-md); }
+/* Run IDs are machine identifiers: 14px mono. */
+.gcs-run-id { color: var(--muted); font-family: var(--font-mono); font-size: var(--text-sm); }
 .gcs-simulated { color: var(--soft) !important; }
-[data-downloads] { display: flex; gap: 4px 16px; flex-wrap: wrap; }
-[data-downloads] a { display: inline-flex; align-items: center; min-height: 32px; }
-.gcs-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--gap); margin-block: 8px; }
-.gcs-metrics div { display: grid; gap: 2px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); }
-.gcs-metrics small { color: var(--soft); text-transform: capitalize; }
-.gcs-metrics strong { font-family: var(--font-mono); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--highlight); }
-.gcs-log-tools label { min-width: 170px; }
-[data-replay-panel] { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+[data-downloads] { display: flex; gap: 4px var(--gap-section); flex-wrap: wrap; }
+[data-downloads] a { display: inline-flex; align-items: center; min-height: 36px; }
+.gcs-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: var(--gap); margin-block: var(--gap) var(--pad); }
+.gcs-metrics div { display: grid; gap: 2px; padding: var(--gap) 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-raised); }
+.gcs-metrics small { color: var(--muted); font-size: var(--text-md); text-transform: capitalize; }
+.gcs-metrics strong { font-family: var(--font-mono); font-size: var(--text-lg); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--highlight); }
+.gcs-log-tools label { min-width: 180px; }
+[data-replay-panel] { margin-top: var(--pad); padding-top: var(--pad); border-top: 1px solid var(--border); }
 [data-replay-panel] .gcs-panel-head > div { display: flex; flex-wrap: wrap; gap: 4px; }
+/* Raw record dump: 14px mono. */
 [data-record] {
-  max-height: 280px; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius);
-  background: var(--background); color: var(--muted); font-family: var(--font-mono); font-size: .808rem;
+  max-height: 280px; overflow: auto; padding: var(--gap); border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--background); color: var(--muted); font-family: var(--font-mono); font-size: var(--text-sm);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
-[data-compare-items] { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+[data-compare-items] { display: flex; flex-wrap: wrap; gap: 4px; margin-top: var(--gap); }
 
 @media (max-width: 760px) { .gcs-test-grid { grid-template-columns: 1fr; } }
 @media (max-width: 520px) {
-  .gcs-panel-head { align-items: flex-start; flex-direction: column; }
+  .gcs-panel-head { align-items: flex-start; flex-direction: column; gap: var(--gap); }
   .gcs-shell .gcs-card > .gcs-panel-head:first-child { flex-direction: row; align-items: center; }
   .gcs-measure-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #gcs-testing button, #gcs-logs button { min-height: 44px; }
+  .gcs-run { grid-template-columns: minmax(0, 1fr) auto; }
+  .gcs-run > span { grid-row: 2; }
 }

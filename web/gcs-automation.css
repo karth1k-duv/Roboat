@@ -3,10 +3,10 @@
 #gcs-automation [hidden] { display: none; }
 .automation-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: var(--gap);
-  padding: 4px 0; margin-bottom: var(--gap); background: var(--background);
+  padding: 4px 0; margin-bottom: var(--pad); background: var(--background);
 }
-.automation-toolbar label { display: grid; gap: 4px; min-width: 0; }
-.automation-toolbar select { min-width: 0; max-width: 100%; min-height: 36px; }
+.automation-toolbar label { display: grid; gap: 4px; min-width: 0; color: var(--text); font-weight: 500; }
+.automation-toolbar select { min-width: 0; max-width: 100%; min-height: 40px; }
 .automation-toolbar.automation-driving { position: sticky; top: 0; z-index: 2; }
 .automation-toolbar .stop { flex: none; min-height: 44px; }
 .automation-readings, .automation-options label { font-variant-numeric: tabular-nums; }
@@ -22,19 +22,19 @@
 /* Safety notice: no hardware is driven from this page. */
 .automation-banner {
   display: flex; align-items: center; gap: 8px;
-  margin: 0 0 var(--gap); padding: 6px 10px;
+  margin: 0 0 var(--gap-section); padding: var(--gap) var(--pad);
   border: 1px solid var(--warn); border-radius: var(--radius);
   background: var(--surface); color: var(--text); font-weight: 600;
 }
 .automation-banner::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
-.automation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 340px); gap: var(--gap); align-items: start; }
+.automation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: var(--gap-section); align-items: start; }
 .automation-layout .panel { min-width: 0; }
 .gcs-shell .automation-map > .gcs-page-heading:first-child {
-  margin: -10px -10px 10px; padding: 6px 10px;
+  margin: calc(-1 * var(--pad)) calc(-1 * var(--pad)) var(--pad); padding: var(--gap) var(--pad);
   border-bottom: 1px solid var(--border); border-radius: var(--radius-panel) var(--radius-panel) 0 0;
   background: var(--surface-raised);
 }
-.gcs-shell .automation-map > .gcs-page-heading h2 { color: var(--soft); font-size: 1.077rem; }
+.gcs-shell .automation-map > .gcs-page-heading h2 { color: var(--soft); font-size: var(--text-lg); }
 .automation-map-frame { position: relative; }
 .automation-map canvas {
   display: block; width: 100%; height: clamp(280px, 52vh, 560px);
@@ -42,22 +42,23 @@
   background: var(--background); cursor: crosshair; touch-action: none;
 }
 .automation-zoom { position: absolute; top: 8px; right: 8px; display: grid; gap: 4px; }
-.automation-zoom button { width: 36px; }
+.automation-zoom button { width: 40px; min-height: 40px; }
 .automation-waypoints { margin: 0; padding: 0 0 0 2em; font-variant-numeric: tabular-nums; }
-.automation-waypoints li { padding: 8px 0; border-top: 1px solid var(--border); }
+.automation-waypoints li { padding: var(--gap) 0; border-top: 1px solid var(--border); }
 .automation-waypoints li::marker { color: var(--soft); font-family: var(--font-mono); }
 .automation-waypoints li > div, .automation-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .automation-waypoints li > div { margin-top: 4px; }
 .automation-empty { color: var(--muted); }
-.automation-options { display: grid; gap: 8px; margin: 10px 0; }
-.automation-options label { display: grid; gap: 4px; color: var(--soft); font-size: .923rem; }
-.automation-layout :is(input, button) { min-height: 32px; }
-.automation-zoom button { padding: 0; font-size: 1.154rem; }
+.automation-options { display: grid; gap: var(--pad); margin: var(--pad) 0; }
+.automation-options label { display: grid; gap: 4px; color: var(--text); font-size: var(--text-md); font-weight: 500; }
+.automation-layout :is(input, button) { min-height: 36px; }
+.automation-zoom button { padding: 0; font-size: var(--text-xl); }
 .gcs-shell .automation-actions button:first-child { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .gcs-shell .automation-actions button:first-child:hover:not(:disabled) { border-color: var(--soft); background: var(--soft); }
 .gcs-shell .automation-actions button:first-child:disabled { border-color: var(--border); background: var(--surface-raised); color: var(--muted); }
 .automation-layout button:hover:not(:disabled) { border-color: var(--accent); }
-.automation-message { margin: 8px 0 0; color: var(--danger); overflow-wrap: anywhere; }
+.automation-message { margin: var(--gap) 0 0; color: var(--danger); overflow-wrap: anywhere; }
+
 .automation-message:empty { margin: 0; }
 
 @media (max-width: 799px) {
