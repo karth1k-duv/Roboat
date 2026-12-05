@@ -111,7 +111,7 @@ class SensorSettingsTest(unittest.TestCase):
         config = self.store.load()
         config["settings"]["zed1"]["profile"] = "VGA@30"
         with self.assertRaises(OSError):
-            self.store.save(config, apply=Mock(side_effect=OSError("apply failed")))
+            self.store.save(config, apply=Mock(side_effect=[OSError("apply failed"), None]))
         self.assertFalse(self.path.exists())
         self.assertEqual(list(self.path.parent.iterdir()), [])
         self.assertEqual(self.store.load()["version"], 0)
@@ -193,11 +193,18 @@ class SensorSettingsAPITest(unittest.TestCase):
         original = self.store.path.read_bytes()
         update = self.store.load()
         update["settings"]["zed2"]["profile"] = "VGA@30"
-        with patch.object(self.server, "configure_zeds", side_effect=OSError("apply failed")):
+        first, second = Mock(), Mock()
+        second.configure.side_effect = [OSError("apply failed"), None, None]
+        self.server.camera_previews.update({"/api/camera/1.jpg": first, "/api/camera/2.jpg": second})
+        update["settings"]["zed1"]["profile"] = "VGA@60"
+        with patch.object(self.server, "applied_sensor_settings", return_value=saved["applied"]):
             self.assertEqual(self.request("PUT", body=update)[0], 500)
-        self.assertEqual(self.store.path.read_bytes(), original)
-        self.assertEqual(self.request("GET")[1], saved)
-        status, retried = self.request("PUT", body=update)
+            for sensor, camera in (("zed1", first), ("zed2", second)):
+                self.assertEqual([call.args[0] for call in camera.configure.call_args_list],
+                                 [update["settings"][sensor], saved["settings"][sensor]])
+            self.assertEqual(self.store.path.read_bytes(), original)
+            self.assertEqual(self.request("GET")[1], saved)
+            status, retried = self.request("PUT", body=update)
         self.assertEqual((status, retried["version"]), (200, 2))
 
     def test_applied_rates_are_live_and_independent_of_a_gps_fix(self):

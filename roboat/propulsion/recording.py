@@ -222,6 +222,7 @@ class TrialRecorder:
         self.active = None
         self.error = None
         self.latest = dict.fromkeys(STALE_AFTER_SECONDS)
+        self.gst_received_seconds = None
         self.idle_reasons = {}
         self.arrivals = {kind: deque(maxlen=8) for kind in self.latest}
         self.sequences = {}
@@ -253,9 +254,14 @@ class TrialRecorder:
                 "error": self.error,
             }
 
+    def observe_gst(self, received_seconds):
+        with self.lock:
+            self.gst_received_seconds = received_seconds
+
     def navigation(self):
         with self.lock:
-            return {"simulated": self.simulated, "gps": as_api_record(self.latest["gps"], time.time())}
+            return {"simulated": self.simulated, "gps": as_api_record(self.latest["gps"], time.time()),
+                    "gst_received_seconds": self.gst_received_seconds}
 
     def _source_status(self, kind, record, now):
         if record is not None:
@@ -532,6 +538,8 @@ class TrialRecorder:
         manifest = run_manifest.load_manifest(directory)
         if manifest["ruleset"] not in RULESETS or manifest["files"] is None:
             raise FileNotFoundError("Unknown or incomplete propulsion run.")
+        if not isinstance(manifest["files"], dict):
+            raise ValueError("Malformed propulsion run manifest.")
         return manifest
 
     def history(self):
@@ -554,7 +562,7 @@ class TrialRecorder:
             try:
                 directory = self._directory(item.name)
                 runs.append(summarize(self._completed_manifest(directory)))
-            except (OSError, ValueError, KeyError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 continue
             last_stamp = stamp
         runs.sort(key=lambda run: run["started_utc"], reverse=True)
@@ -572,7 +580,7 @@ class TrialRecorder:
                 raise FileNotFoundError("Unknown propulsion run.")
             try:
                 summarize(self._completed_manifest(self._directory(run_id)))
-            except (KeyError, TypeError, AttributeError) as error:
+            except (KeyError, TypeError, AttributeError, ValueError, RecursionError) as error:
                 raise ValueError("Malformed propulsion run manifest.") from error
             trash = self.root / ".trash"
             trash.mkdir(exist_ok=True)

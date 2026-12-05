@@ -24,7 +24,7 @@ RECALIBRATE_REASON = "Saved magnetometer calibration is invalid. Recalibrate in 
 
 def _finite3(values):
     return (isinstance(values, (list, tuple)) and len(values) == 3
-            and all(isinstance(v, (int, float)) and math.isfinite(v) for v in values))
+            and all(type(v) in (int, float) and -1e6 <= v <= 1e6 for v in values))
 
 
 def _cross(a, b):
@@ -153,8 +153,16 @@ def load(path):
         if (not isinstance(data["source"], str) or not data["source"].strip()
                 or type(data["reference_axis"]) is not int or not 0 <= data["reference_axis"] <= 2):
             return None
-        return Calibration(**{key: data[key] for key in Calibration.__dataclass_fields__ if key in data})
-    except (OSError, ValueError, TypeError, KeyError):
+        calibration = Calibration(**{key: data[key] for key in Calibration.__dataclass_fields__ if key in data})
+        if (not _finite3(calibration.offset_ut) or not _finite3(calibration.scale)
+                or min(calibration.scale) <= 0 or type(calibration.mirror) is not bool
+                or type(calibration.alignment_updates) is not int or calibration.alignment_updates < 0
+                or (calibration.alignment_deg is not None and (
+                    type(calibration.alignment_deg) not in (int, float)
+                    or not 0 <= calibration.alignment_deg < 360))):
+            return None
+        return calibration
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return None
 
 
@@ -162,7 +170,10 @@ def save(path, calibration):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-        json.dump(asdict(calibration), stream, indent=2)
-        stream.write("\n")
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(asdict(calibration), stream, indent=2)
+            stream.write("\n")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)

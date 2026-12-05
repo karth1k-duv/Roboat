@@ -85,6 +85,11 @@ class U92LinkTest(unittest.TestCase):
         with self.assertRaises(OSError):
             link.exchange_u92((0, 0))
 
+    def test_minn_kota_reply_cannot_report_thrust_on_neutral_channel(self):
+        link, _ = self.link(b"OK1 1 1 17 40 S1 U1\n")
+        with self.assertRaisesRegex(OSError, "Unexpected Arduino reply"):
+            link.exchange(DRIVE, (0, 40))
+
     def test_simulated_link_holds_neutral_until_enabled(self):
         link = SimulatedLink()
         self.assertEqual(link.exchange_u92((50, 50)), (0, 0))

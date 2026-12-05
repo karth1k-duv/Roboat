@@ -121,12 +121,12 @@ class SensorSettingsStore:
                     stream.write("\n")
                     stream.flush()
                     os.fsync(stream.fileno())
-                if apply is not None:
-                    # Keep watchers on the old version until the in-process apply succeeds.
-                    apply(saved["settings"])
                 try:
+                    if apply is not None:
+                        # Keep watchers on the old version until the in-process apply succeeds.
+                        apply(saved["settings"])
                     os.replace(temporary, self.path)
-                except OSError:
+                except (OSError, ValueError):
                     if apply is not None:
                         try:
                             apply(previous["settings"])

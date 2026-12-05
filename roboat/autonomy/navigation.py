@@ -31,8 +31,9 @@ def read_gps(snapshot):
         accuracy, data.get("ground_speed_mps"), data.get("course_over_ground_deg"),
         valid=record.get("valid") is True and data.get("fix") is True,
         accuracy_estimated=estimated,
-        gst_received_seconds=data.get("gst_received_seconds"),
+        gst_received_seconds=snapshot.get("gst_received_seconds") or data.get("gst_received_seconds"),
         accuracy_from_gst=finite(accuracy) and not estimated and data.get("accuracy_source") == "nmea_gst_horizontal_rms",
+        epoch=data.get("gnss_utc_seconds"),
     )
 
 

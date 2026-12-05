@@ -81,20 +81,20 @@ def same_origin_browser(headers, host, scheme, *, stop=False):
     origins = headers.get_all("Origin") or []
     sites = [site.strip().lower() for site in headers.get_all("Sec-Fetch-Site") or []]
     expected = f"{scheme}://{host}"
-    matching_origin = origins == [expected]
+    accepted = {expected}
+    # Browsers omit the default port from Origin even if Host includes it.
+    hostname, separator, port = host.partition(":")
+    default_port = str(DEFAULT_PORTS[scheme])
+    if not separator:
+        accepted.add(f"{expected}:{default_port}")
+    elif port == default_port:
+        accepted.add(f"{scheme}://{hostname}")
     if stop:
-        # Browsers omit the default port from Origin even if Host includes it.
-        hostname, separator, port = host.partition(":")
-        default_port = str(DEFAULT_PORTS[scheme])
-        if not separator:
-            matching_origin |= origins == [f"{expected}:{default_port}"]
-        elif port == default_port:
-            matching_origin |= origins == [f"{scheme}://{hostname}"]
-        return matching_origin or (
-            origins in ([], ["null"]) and not {"same-site", "cross-site"}.intersection(sites)
-        )
+        return all(origin in accepted or origin == "null" for origin in origins) and not {
+            "same-site", "cross-site",
+        }.intersection(sites)
     # Sec-Fetch-Site is only sent to trustworthy origins, so plain hotspot HTTP may omit it.
-    return matching_origin and sites in ([], ["same-origin"])
+    return len(origins) == 1 and origins[0] in accepted and sites in ([], ["same-origin"])
 
 
 def websocket_accept(key):

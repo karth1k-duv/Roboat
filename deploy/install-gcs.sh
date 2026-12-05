@@ -124,9 +124,18 @@ legacy_paths() {
     done
 }
 
+snapshot_paths() {
+    local snapshot=$1 part
+    for part in saved absent; do
+        (cd "$snapshot/$part" && find . \( -type f -o -type l \) -print | sed 's|^\./||') || return 1
+    done
+}
+
 snapshot_units() {
-    local restoring=${1:-} path file service
+    local restoring=${1:-} path file service paths
     mkdir -p "$backup/saved" "$backup/absent" "$backup/enabled" || return 1
+    paths=$({ managed_paths; legacy_paths "$units"; if [[ -n $restoring ]]; then snapshot_paths "$restoring"; fi; } |
+        sort -u) || return 1
     while IFS= read -r path; do
         file="$units/$path"
         if sudo test -e "$file" || sudo test -L "$file"; then
@@ -136,7 +145,7 @@ snapshot_units() {
             mkdir -p "$backup/absent/$(dirname "$path")" || return 1
             touch "$backup/absent/$path" || return 1
         fi
-    done < <({ managed_paths; legacy_paths "$units"; if [[ -n $restoring ]]; then legacy_paths "$restoring/saved"; fi; } | sort -u)
+    done <<<"$paths"
     for service in "${enabled_services[@]}"; do
         if systemctl is-enabled --quiet "$service" 2>/dev/null; then
             touch "$backup/enabled/$service" || return 1
@@ -145,13 +154,14 @@ snapshot_units() {
 }
 
 restore_units() {
-    local snapshot=$1 path file service
+    local snapshot=$1 path file service paths
+    paths=$(snapshot_paths "$snapshot") || return 1
     # Stop newly installed services while systemd still has their unit files.
     while IFS= read -r path; do
-        if [[ $path == *.service && -f "$snapshot/absent/$path" && -f "$units/$path" ]]; then
+        if [[ $path == *.service && -f "$snapshot/absent/$path" && ( -f "$units/$path" || -L "$units/$path" ) ]]; then
             service_action stop "$path" || return 1
         fi
-    done < <(managed_paths)
+    done <<<"$paths"
     for service in "${enabled_services[@]}"; do
         if [[ ! -f "$snapshot/enabled/$service" ]] && systemctl is-enabled --quiet "$service" 2>/dev/null; then
             service_action disable "$service" || return 1
@@ -165,7 +175,7 @@ restore_units() {
         elif [[ -f "$snapshot/absent/$path" ]]; then
             sudo rm -f -- "$units/$path" || return 1
         fi
-    done < <({ managed_paths; legacy_paths "$snapshot/saved"; legacy_paths "$snapshot/absent"; } | sort -u)
+    done <<<"$paths"
     for service in "${enabled_services[@]}"; do
         if [[ -f "$snapshot/enabled/$service" ]] && ! systemctl is-enabled --quiet "$service" 2>/dev/null; then
             service_action enable "$service" || return 1

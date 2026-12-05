@@ -62,6 +62,28 @@ class GpsTest(unittest.TestCase):
                          [gps.ubx_enable_gst_usb(), gps.ubx_cfg_rate(5)])
         self.assertEqual(port.read_until.call_count, 3)
 
+    def test_valset_ack_and_nak_do_not_change_rate_ack_state(self):
+        for response, status in (("8a 98 c1", "ack"), ("8a 97 bc", "nak"), (None, "timeout")):
+            with self.subTest(status=status):
+                serial = SimpleNamespace(SerialException=OSError, Serial=MagicMock())
+                port = serial.Serial.return_value.__enter__.return_value
+                port.write.side_effect = len
+                rate_ack = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
+                valset = b"" if response is None else bytes.fromhex(
+                    ("b5 62 05 01 02 00 06 " if status == "ack" else "b5 62 05 00 02 00 06 ") + response
+                )
+                port.read_until.return_value = valset + rate_ack + sentence(NO_FIX)
+                with patch.dict(sys.modules, {"serial": serial}), patch.object(
+                    gps.time, "monotonic", side_effect=[0, 0, 3 if status == "timeout" else 1],
+                ):
+                    samples = gps.iter_gps("gps", rate_hz=10)
+                    try:
+                        data = next(samples)[2]
+                    finally:
+                        samples.close()
+                self.assertEqual(data["gst_config_status"], status)
+                self.assertEqual(data["configured_rate_hz"], 10)
+
     def test_active_port_reapplies_file_setting_and_reports_receiver_fallback(self):
         with TemporaryDirectory() as directory:
             store = SensorSettingsStore(Path(directory) / "sensor-settings.json")
@@ -162,8 +184,9 @@ class GpsTest(unittest.TestCase):
             sentence("GNGST,154345.25,0.4,1.2,0.8,45,0.3,0.4,1.6"),
             sentence(FIX),
         ]
+        on_gst = Mock()
         with patch.dict(sys.modules, {"serial": serial}):
-            samples = gps.iter_gps("gps")
+            samples = gps.iter_gps("gps", on_gst=on_gst)
             _, valid, without_gst = next(samples)
             self.assertTrue(valid)
             self.assertEqual(without_gst["fix_quality"], 1)
@@ -172,6 +195,7 @@ class GpsTest(unittest.TestCase):
             self.assertNotIn("horizontal_accuracy_m", without_gst)
             _, _, with_gst = next(samples)
             self.assertEqual(with_gst["horizontal_accuracy_m"], 0.5)
+            on_gst.assert_called_once_with(with_gst["gst_received_seconds"])
             samples.close()
 
     def test_refuses_known_motor_controller_ports_before_opening(self):

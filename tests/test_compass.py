@@ -128,6 +128,59 @@ class CompassControlTest(unittest.TestCase):
         self.assertIsNone(control.compass_session)
         self.assertIn("canceled", control.compass_state()["reason"])
 
+    def test_calibration_waits_for_uno_to_acknowledge_disarm(self):
+        control, _lease = self.armed_control()
+        control.stop()
+        for firmware_armed in (True, False):
+            with self.subTest(firmware_armed=firmware_armed):
+                control.serial_feedback(None, firmware_armed, (0, 0))
+                with self.assertRaises(server.Rejected):
+                    control.compass_start()
+
+    def test_monitor_armed_feedback_and_servo_lease_block_calibration(self):
+        control = server.Control(100, simulated=True, pilot_password="test-Password")
+        link = server.SimulatedLink()
+        control.uno_feedback("monitor", link, True, (0, 0), (0, 0))
+        with self.assertRaises(server.Rejected):
+            control.compass_start()
+        control.uno_feedback("monitor", link, False, (0, 0), (0, 0))
+        control.exchange_actuator(link)
+        control.compass_start()
+        control.actuator_request("arm", {})
+        self.assertFalse(control.compass_state()["calibrating"])
+        with self.assertRaises(server.Rejected):
+            control.compass_start()
+
+    def test_calibration_expires_when_selected_zed_stops_publishing(self):
+        control = server.Control(100, simulated=True, pilot_password="test-Password")
+        clock = self.enterContext(patch("server.time.monotonic"))
+        clock.return_value = 0
+        control.compass_start()
+        _, mag, accel, yaw = spin()[0]
+        with patch("server.time.time", return_value=1000):
+            control.compass_tick(("zed1", 1000, mag, accel, yaw), None)
+            self.assertEqual(control.compass_state()["samples"], 1)
+            clock.return_value = server.COMPASS_CALIBRATION_SECONDS
+            control.compass_tick(None, None)
+        state = control.compass_state()
+        self.assertFalse(state["calibrating"])
+        self.assertIn("Calibration failed", state["reason"])
+
+    def test_compass_save_leaves_stop_lock_available(self):
+        control = server.Control(100, simulated=False, pilot_password="test-Password")
+        control.compass_path = Path("unused-calibration.json")
+        control.compass = compass.fit(spin(), 0, source="zed1")
+
+        def save(_path, snapshot):
+            self.assertFalse(control.lock._is_owned())
+            self.assertEqual(snapshot, control.compass)
+            control.stop()
+
+        with patch("server.compass.save", side_effect=save) as write:
+            control._save_compass(control.compass)
+        write.assert_called_once()
+        self.assertTrue(control.stop_pending)
+
     def test_worker_snapshots_calibration_under_lock_and_tolerates_clear_during_read(self):
         control = server.Control(100, simulated=False, pilot_password="test-Password")
         done = Event()
@@ -163,8 +216,8 @@ class CompassSafetyTest(unittest.TestCase):
         self.enterContext(patch("server.time.monotonic", side_effect=lambda: now))
         self.enterContext(patch("server.time.time", side_effect=lambda: now))
 
-        def sample(speed=1.5, camera="serial:original"):
-            fix = Fix(Point(40.0, -86.0), now, 1.0, speed, 120.0)
+        def sample(speed=1.5, camera="serial:original", epoch=None):
+            fix = Fix(Point(40.0, -86.0), now, 1.0, speed, 120.0, epoch=epoch)
             control.compass_tick((camera, now, mag, accel, 0.0), fix)
 
         for reset in (-0.6, 0, 0.1):
@@ -183,10 +236,18 @@ class CompassSafetyTest(unittest.TestCase):
 
         control._apply_drive(0.6, 0, 50)
         now += 2.1
-        sample(speed=compass.ALIGN_MIN_SPEED_MPS)
-        sample(camera="serial:replacement")
+        sample(camera="serial:replacement", epoch=7)
         self.assertEqual(control.compass.alignment_updates, 0)
-        sample()
+        sample(epoch=7)
+        now += 0.1
+        sample(epoch=7)
+        self.assertEqual(control.compass.alignment_updates, 0)
+        sample(speed=compass.ALIGN_MIN_SPEED_MPS, epoch=8)
+        self.assertEqual(control.compass.alignment_updates, 0)
+        sample(epoch=9)
+        self.assertEqual(control.compass.alignment_updates, 1)
+        now += 0.1
+        sample(epoch=9)
         self.assertEqual(control.compass.alignment_updates, 1)
 
     def test_blind_acquisition_is_capped(self):

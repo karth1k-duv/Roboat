@@ -239,12 +239,12 @@ class GatewayTest(unittest.TestCase):
                             headers["Origin"] = origin
                         if site is not None:
                             headers["Sec-Fetch-Site"] = site
-                        allowed = origin == self.origin or (
-                            origin in (None, "null") and site in (None, "same-origin", "none")
-                        )
-                        self.control.serial_feedback(None, False, (0, 0))
-                        if self.control.lease is None:
-                            self.control.arm()
+                        allowed = origin in (None, "null", self.origin) and site in (None, "same-origin", "none")
+                        with self.control.lock:
+                            self.control.stop_pending = False  # No serial worker in this HTTP fixture.
+                            self.control.serial_feedback(None, False, (0, 0))
+                            if self.control.lease is None:
+                                self.control.arm()
                         result, _ = self.call("POST", route, headers=headers)
                         self.assertEqual(result, 200 if allowed else 403)
                         self.assertEqual(self.control.lease is None, allowed)

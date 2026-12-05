@@ -119,6 +119,7 @@ class ControlTests(unittest.TestCase):
         self.sequence = 0
 
     def arm(self, *, gate=False):
+        self.control.stop_pending = False  # Model the worker's completed STOP exchange.
         self.control.serial_feedback(None, False, (0, 0))
         self.lease = self.control.arm(gate=gate)["lease"]
         self.control.serial_feedback(self.lease, True, (0, 0))
@@ -263,6 +264,20 @@ class ControlTests(unittest.TestCase):
                 self.control.compass_capture = self.now - age
                 self.tick(simulated=False, fix=fix)
                 self.assertEqual(self.control.goto_state()["heading_source"], source)
+
+    def test_repeated_gps_epoch_cannot_qualify_as_distinct_forward_fixes(self):
+        self.control = server.Control(100, False, pilot_password="fake-password")
+        self.arm()
+        fix = self.control.nav_fix = Fix(point(), self.now, 1.0, 0.8, 180, epoch=123)
+        token = self.start(confirm_real_time=True, speed_limit=1.0)
+        for sample in range(24):
+            self.now = 1000 + sample / 10
+            self.control.serial_feedback(self.lease, True, (0, 0))
+            self.drive()
+            self.control.goto_heartbeat(token)
+            self.tick(simulated=False, fix=replace(fix, capture=self.now))
+            self.assertEqual(self.control.goto_state()["status"], "acquiring")
+            self.assertIsNone(self.control.goto_state()["heading_deg"])
 
     def test_go_to_point_start_clears_a_remaining_calibration_session(self):
         self.arm()
@@ -458,6 +473,7 @@ class AutopilotHttpTests(unittest.TestCase):
         code, run = self.request("POST", "goto", asdict(point(north=10)), **{"X-Pilot-Lease": lease})
         self.assertEqual(code, 200, run)
         token = run["heartbeat_token"]
+        self.assertEqual(self.request("POST", "heartbeat", {"heartbeat_token": "é"})[0], 409)
         self.assertEqual(self.request("POST", "heartbeat", {"heartbeat_token": token})[0], 200)
         self.assertNotIn("heartbeat_token", self.request("GET", "state")[1])
         code, stopped = self.request("POST", "stop", origin=False, **{"Sec-Fetch-Site": "same-origin"})

@@ -63,17 +63,9 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
     - installer rollback when a restart fails
     - the ZED profile ceiling
     - the settings save order
-  - A third Codex review found more. These are **not fixed yet**:
-    - STOP can be refused when a browser sends neither Origin nor Sec-Fetch-Site (normal same-origin fetches do send Origin);
-    - reverse motion can still be read as heading, and Go to point can take an astern GPS course;
-    - legacy magnetometer files and arming while a calibration is collecting;
-    - the shared command generation couples the servo and propulsion;
-    - GST accuracy is matched to the fix by age, not by epoch;
-    - the installer rollback can leave new units installed;
-    - a failed settings commit leaves live settings changed;
-    - a malformed manifest on delete;
-    - calibration doesn't expire if its ZED disappears.
-  - The partial fixes are parked uncommitted in the worktree `.claude/worktrees/fix-review-4` (branch `claude/fix-review-4`). indy stopped that run, so it's unverified.
+  - The third-round fixes and control-path self-audit are complete in the `safety-final` working tree based on WIP `3ec7c34` and main `68c105f`. STOP accepts missing or opaque browser metadata with a valid Host and password and rejects explicit cross-site evidence. Forward GPS course requires continuous forward command and distinct fixes. Calibration binds to the camera, rejects legacy files, cancels on arm or Go to point, waits for disarm, and finishes at its deadline even if the ZED goes silent. Guidance rejects compass windows older than 0.5 s.
+  - Propulsion and servo use independent command generations. STOP sends propulsion STOP and the supported servo reset before waiting for their acknowledgements. Unexpected thrust feedback on a neutral Minn Kota or U92 channel disarms the link. Mode changes wait for the previous serial handle to close. Compass saves stay outside the serial command lock.
+  - GPS matches GST by epoch and tracks VALSET replies. Recent GST makes matched receiver accuracy mandatory for Real time. Failed settings apply or commit restores both ZED settings. Rollback restores the saved unit and drop-in files, removes newly installed units, reloads systemd and restarts the previous release. Malformed run manifests return JSON errors and stay in the archive. See the offline run in Test evidence. The changes remain in the working tree and await live verification.
 - **UI (frozen by indy, 2026-12-05):**
   - Pilot has one flush sidebar column that fits without scrolling.
   - Settings is a section menu.
@@ -86,7 +78,7 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 ## In progress
 
-Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the later OAK unit flags were applied directly from `main`.
+These entries record earlier checkpoints on `main`, including release `da3ad3f` and OAK flags applied directly from `main`.
 
 - **Deployed and checked on the boat (2026-12-04 evening):**
   - **Uno monitor mode:** in Simulation, Pilot keeps the Uno port open and sends only STOP and neutral U92 frames. `/api/status` `uno` reads connected, monitor, disarmed, 0/0.
@@ -122,7 +114,7 @@ Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the
 
 ## Next
 
-1. Finish and review the third-round fixes in `claude/fix-review-4`, the STOP-header case first, then deploy them with indy's OK.
+1. Integrate the verified `safety-final` working tree and deploy with indy's OK. Live STOP timing, outdoor GPS accuracy, compass alignment and the Jetson rollback still need verification.
 2. On the water: calibrate the magnetometer (Settings → Magnetometer) and drive straight above 0.8 m/s with a GPS fix to align it. Then test Go to point with a spotter on the kill switch.
 3. Check which physical ZED is "front", meaning port 2.1 (`ROBOAT_ZED1`). Swap the ports in `/etc/roboat/hardware.env` if the previews are reversed.
 4. Buoy detection on the map, waiting for indy's go-ahead. Then G5 (ZED SDK depth, needs USB 3 cables) and G6.
@@ -157,14 +149,14 @@ Everything below is merged to `main`. The Jetson runs release `da3ad3f`, and the
 
 ## Rollback
 
-- **Pilot release:** `bash ~/roboat-gcs/current/deploy/install-gcs.sh --rollback` switches back to `ea0491e`, through `~/roboat-gcs/previous`. The earlier hand-made drop-ins are archived in `~/roboat-gcs/backups/install-20261204063730/`.
+- **Pilot release:** `bash ~/roboat-gcs/current/deploy/install-gcs.sh --rollback` uses the release at `~/roboat-gcs/previous`. The updated installer also requires its saved unit snapshot at `~/roboat-gcs/previous-units`. The earlier hand-made drop-ins are archived in `~/roboat-gcs/backups/install-20261204063730/`.
 - **roboat.local:** the backup is in `/etc/roboat/easy-name-20261204T113751Z.fTiBuM/`. The rollback commands are in [docs/jetson-wifi.md](docs/jetson-wifi.md#ground-control-easy-name). Also restore `avahi-daemon.conf` from the same backup.
 - **MAXN:** `sudo nvpmodel -m 2` sets 30 W again. It needs a reboot.
 - **Debloat:** the package selections, manual list, purge log and the list of disabled units are in `~/roboat-gcs/backups/debloat-20261204T011617Z/`. Re-enable a unit with `sudo systemctl enable --now <unit>`. Reinstall packages with `apt install`; that needs internet.
 
 ## Test evidence
 
-- **Review fixes, run `review-4-windows-20261205` on `claude/fix-review-4`, based on `3b740f3`.** Both `python -m unittest discover -s tests` and `python -m unittest discover -s tests -v` passed 409 tests. The HTTP matrix covers Host, password, Origin, and fetch metadata for both propulsion STOP routes. Fake navigation and serial cover forward confirmation, the 40% heading acquisition cap, camera-bound calibration and its cancellation, compass freshness, independent command generations, STOP ordering, and the GST epoch and recency gates. The stubbed installer covers manual rollback and automatic rollback after either sensor service fails, including restoring local drop-ins and removing new units. The suite also covers sensor settings restore after a failed file replace and the JSON error for malformed recording manifests. `bash -n deploy/install-gcs.sh` and `git diff --check` passed. Rollback snapshots are created by this installer. Live STOP timing, outdoor GST, compass alignment, and Jetson rollback remain unverified. [HTTP tests](tests/test_gcs_gateway.py) · [Navigation tests](tests/test_goto.py) · [Serial tests](tests/test_link_mode.py) · [Rollback tests](tests/test_deploy_units.py)
+- **Third-round review and self-audit, run `safety-final-windows-20261205` on the working tree based on `3ec7c34`.** Both `python -m unittest discover -s tests` and `python -m unittest discover -s tests -v` passed 418 tests. `bash -n deploy/install-gcs.sh`, `git diff --check`, and `git diff 68c105f --check` passed. The HTTP matrix covers both propulsion STOP routes and strict same-origin writes. Fake navigation and serial cover distinct GPS epochs, the 40% heading acquisition cap, camera-bound calibration, disarm and deadline interlocks, compass freshness, independent command generations, STOP ordering, neutral propulsion replies, port ownership, and the GST epoch, configuration reply and recency gates. The stubbed installer covers manual and automatic rollback, including restoring local drop-ins and removing new units. The suite covers restoring settings after a failed file replace or partial two-camera apply and controlled JSON responses for malformed manifests. Live STOP timing, outdoor GST, compass alignment, and Jetson rollback remain open. [HTTP](tests/test_gcs_gateway.py) · [Navigation](tests/test_goto.py) · [Compass](tests/test_compass.py) · [Serial](tests/test_link_mode.py) · [Rollback](tests/test_deploy_units.py)
 
 - **Remaining review fixes, run `review-2-windows-20261205` on the `claude/fix-review-2` working tree based on `cb6fee7`.** Both Python discovery commands passed 393 tests. Fake serial checked neutral U92 after STOP or a target change during the B1 reply and an `X` frame after STOP during servo dispatch. Offline tests checked RAM-only USB GST configuration and HDOP fallback, Host and Origin checks including both Pilot STOP paths, release restoration after simulated OAK and ZED IMU restart failures, explicit and measured ZED capture-rate limits, and unchanged settings files after apply errors. Both changed installers passed `bash -n`, and `git diff --check` passed. Jetson deployment, live STOP timing, and outdoor GST reception still need verification. [Ground Control behavior](docs/ground-control.md) · [Serial tests](tests/test_link_mode.py) · [Rollback tests](tests/test_deploy_units.py)
 

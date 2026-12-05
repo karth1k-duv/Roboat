@@ -27,7 +27,7 @@ _UBX_SYNC = b"\xb5\x62"
 _SERIAL_MARKER = re.compile(rb"\$|\xb5\x62")
 _RATE_ACK = bytes.fromhex("b5 62 05 01 02 00 06 08 16 3f")
 _RATE_NAK = bytes.fromhex("b5 62 05 00 02 00 06 08 15 3a")
-_RATE_ACK_SECONDS = 2.0
+_CONFIG_ACK_SECONDS = 2.0
 # u-blox M9 SPG 4.04 Interface Description (UBX-21022436), CFG-MSGOUT keys.
 CFG_MSGOUT_NMEA_ID_GST_USB = 0x209100D6
 
@@ -39,6 +39,10 @@ def _ubx_frame(message_class, message_id, payload):
         ck_a = (ck_a + byte) & 0xff
         ck_b = (ck_b + ck_a) & 0xff
     return _UBX_SYNC + body + bytes((ck_a, ck_b))
+
+
+_GST_ACK = _ubx_frame(0x05, 0x01, b"\x06\x8a")
+_GST_NAK = _ubx_frame(0x05, 0x00, b"\x06\x8a")
 
 
 def ubx_cfg_rate(rate_hz):
@@ -55,7 +59,7 @@ def ubx_enable_gst_usb():
 
 
 def _serial_messages(pending, chunk):
-    """Extract NMEA sentences and CFG-RATE replies from the same byte stream."""
+    """Extract NMEA sentences and configuration acknowledgements from the serial stream."""
     pending.extend(chunk)
     while pending:
         marker = _SERIAL_MARKER.search(pending)
@@ -72,7 +76,7 @@ def _serial_messages(pending, chunk):
                 return
             frame = bytes(pending[:size])
             del pending[:size]
-            if frame in (_RATE_ACK, _RATE_NAK):
+            if frame in (_RATE_ACK, _RATE_NAK, _GST_ACK, _GST_NAK):
                 yield frame
             continue
 
@@ -319,7 +323,7 @@ class _RateControl:
             command = ubx_cfg_rate(self.pending)
             if port.write(command) != len(command):
                 raise OSError("Incomplete GPS rate command.")
-            self.deadline = now + _RATE_ACK_SECONDS
+            self.deadline = now + _CONFIG_ACK_SECONDS
             self.arrivals.clear()
 
     def reply(self, message):
@@ -342,7 +346,7 @@ class _RateControl:
         }
 
 
-def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings=None):
+def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings=None, on_gst=None):
     """Yield (capture_seconds, valid, data). Stop when shutdown is set."""
     done = Event() if shutdown is None else shutdown
     if done.is_set():
@@ -373,6 +377,8 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                         raise OSError("Incomplete GPS GST command.")
                 rate_control = _RateControl()
                 last_rmc = time.monotonic()
+                gst_deadline = last_rmc + _CONFIG_ACK_SECONDS
+                gst_config = "pending"
                 stale = False
                 pending = bytearray()
                 gga = 0, {}
@@ -387,14 +393,21 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                     if done.is_set():
                         break
                     now = time.monotonic()
+                    if gst_config == "pending" and now >= gst_deadline:
+                        gst_config = "timeout"
                     for sentence in _serial_messages(pending, chunk):
-                        if sentence.startswith(_UBX_SYNC):
+                        if sentence in (_GST_ACK, _GST_NAK):
+                            gst_config = "ack" if sentence == _GST_ACK else "nak"
+                            continue
+                        if sentence in (_RATE_ACK, _RATE_NAK):
                             rate_control.reply(sentence)
                             continue
                         fields = _nmea_fields(sentence)
                         message = fields[0][-3:] if fields else ""
                         if message == "GST":
                             gst_received = time.time()
+                            if on_gst is not None:
+                                on_gst(gst_received)
                             if values := _decode_quality(fields):
                                 gst.appendleft((now, values))
                         elif message == "GGA":
@@ -418,6 +431,7 @@ def iter_gps(device, baud=38400, shutdown=None, *, rate_hz=None, sensor_settings
                                 _enrich(sample, gga, gst, views, now, period, gst_received)
                                 if configure_rate:
                                     sample[2].update(rate_control.diagnostics(now))
+                                    sample[2]["gst_config_status"] = gst_config
                                 yield sample
                     if not stale and now - last_rmc >= STALE_SECONDS:
                         stale = True

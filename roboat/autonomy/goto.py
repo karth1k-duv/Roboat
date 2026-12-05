@@ -70,6 +70,7 @@ class Fix:
     accuracy_estimated: bool = False
     gst_received_seconds: float | None = None
     accuracy_from_gst: bool = False
+    epoch: float | None = None
 
 
 def fix_problem(fix, now, *, require_recent_gst=False):
@@ -101,16 +102,19 @@ class HeadingEstimate:
         self.heading = None
         self.last_time = None
         self.last_course = None
+        self.course_heading = None
         self.yaw_source = None
 
     def update(self, now, fix, yaw=None, magnetometer_deg=None, *, forward_confirmed=False):
         dt = 0 if self.last_time is None else now - self.last_time
         self.last_time = now
-        if (forward_confirmed and finite(fix.speed_mps) and fix.speed_mps > COURSE_MIN_SPEED_MPS
-                and finite(fix.course_deg) and 0 <= fix.course_deg <= 360
-                and (self.last_course is None or fix.capture >= self.last_course)):
+        epoch = fix.epoch if finite(fix.epoch) else fix.capture
+        course_valid = (forward_confirmed and finite(fix.speed_mps) and fix.speed_mps > COURSE_MIN_SPEED_MPS
+                        and finite(fix.course_deg) and 0 <= fix.course_deg <= 360)
+        if course_valid and (self.last_course is None or epoch > self.last_course):
             self.heading = fix.course_deg % 360
-            self.last_course = fix.capture
+            self.last_course = epoch
+            self.course_heading = self.heading
             self.yaw_source = None
             return self.heading, "GPS course"
         if (self.heading is not None and 0 <= dt <= 0.3 and yaw is not None
@@ -122,7 +126,11 @@ class HeadingEstimate:
             return self.heading, yaw.source
         if self.use_magnetometer and finite(magnetometer_deg):
             self.heading = magnetometer_deg % 360
+            self.yaw_source = None
             return self.heading, "magnetometer"
+        if course_valid and epoch == self.last_course and self.yaw_source is None:
+            self.heading = self.course_heading
+            return self.heading, "GPS course"
         self.heading = None
         return None, None
 

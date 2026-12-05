@@ -238,7 +238,8 @@ def start_sources(recorder, args, shutdown):
         from roboat.sensors.gps import iter_gps
 
         worker(acquire_adapter, "gps", "usb-gnss", iter_gps, args.gps_port,
-               baud=args.gps_baud, rate_hz=args.gps_rate_hz, sensor_settings=args.sensor_settings)
+               baud=args.gps_baud, rate_hz=args.gps_rate_hz, sensor_settings=args.sensor_settings,
+               on_gst=recorder.observe_gst)
     if args.oak_imu:
         from roboat.sensors.oak_imu import iter_oak_imu
 

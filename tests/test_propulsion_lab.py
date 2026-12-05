@@ -9,6 +9,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from roboat.autonomy.goto import fix_problem
+from roboat.autonomy.navigation import read_gps
 from roboat.core.run_manifest import load_manifest, verify
 from roboat.propulsion import lab
 from roboat.propulsion.acquisition import acquire_adapter, motor_sample, poll_motor, simulation_samples
@@ -27,6 +29,20 @@ class TrialRecordingTests(unittest.TestCase):
         self.addCleanup(self.archive.cleanup)
         self.root = Path(self.archive.name)
         self.recorder = TrialRecorder(self.root, "test-revision")
+
+    def test_gst_receipt_gates_navigation_between_position_fixes(self):
+        now = time.time()
+        self.recorder.ingest("gps", "usb-gnss", now, True, {
+            "fix": True, "latitude_deg": 40.0, "longitude_deg": -86.0,
+            "ground_speed_mps": 0.0, "hdop": 1.0,
+        })
+        before = self.recorder.navigation()
+        self.assertIsNone(fix_problem(read_gps(before), now, require_recent_gst=True))
+        self.recorder.observe_gst(now + 0.05)
+        after = self.recorder.navigation()
+        self.assertEqual(after["gps"]["sequence"], before["gps"]["sequence"])
+        self.assertEqual(after["gps"]["capture_seconds"], before["gps"]["capture_seconds"])
+        self.assertIn("receiver-reported GST", fix_problem(read_gps(after), now + 0.05, require_recent_gst=True))
 
     def test_trial_records_a_validated_archive_and_keeps_measurements_distinct(self):
         started = self.recorder.start(START)["active"]
@@ -184,9 +200,16 @@ class TrialHTTPTests(unittest.TestCase):
         self.recorder.stop()
         path = Path(self.archive.name) / run_id / "boat" / "manifest.json"
         manifest = json.loads(path.read_bytes())
-        for missing in ("schema_version", "files", "metadata"):
-            with self.subTest(missing=missing):
-                path.write_text(json.dumps({key: value for key, value in manifest.items() if key != missing}))
+        malformed = [
+            *[json.dumps({key: value for key, value in manifest.items() if key != missing})
+              for missing in ("schema_version", "files", "metadata")],
+            json.dumps({**manifest, "files": []}),
+            json.dumps({**manifest, "metadata": {"category": []}}),
+            "[" * 1300, "{malformed",
+        ]
+        for content in malformed:
+            with self.subTest(content=content[:80]):
+                path.write_text(content)
                 status, payload = self.request("POST", "/api/runs/delete", {"run_id": run_id}, Origin=origin)
                 self.assertEqual(status, 400)
                 self.assertEqual(json.loads(payload), {"error": "Malformed propulsion run manifest."})
@@ -323,12 +346,13 @@ class LabSourceTests(unittest.TestCase):
         args = SimpleNamespace(simulate=False, no_pilot=True, pilot_port=8080, gps_port="test-gps",
                                gps_baud=38400, gps_rate_hz=10, sensor_settings=path,
                                zed=False, zed_serial=None, oak_imu=None)
-        recorder = SimpleNamespace(idle_reasons={})
+        recorder = SimpleNamespace(idle_reasons={}, observe_gst=Mock())
         with patch.object(lab, "Thread") as thread:
             lab.start_sources(recorder, args, done)
         thread.assert_called_with(target=acquire_adapter,
                                   args=(recorder, done, "gps", "usb-gnss", iter_gps, "test-gps"),
-                                  kwargs={"baud": 38400, "rate_hz": 10, "sensor_settings": path}, daemon=True)
+                                  kwargs={"baud": 38400, "rate_hz": 10, "sensor_settings": path,
+                                          "on_gst": recorder.observe_gst}, daemon=True)
 
     def test_oak_imu_starts_the_adapter_and_sets_idle_reasons(self):
         done = Event()

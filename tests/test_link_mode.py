@@ -92,6 +92,9 @@ class LinkModeTest(unittest.TestCase):
             control.drive({"lease": drive, "seq": 1, "forward": 1, "turn": 0, "power": 20})
         with self.assertRaises(Rejected):
             control.arm(gate=True)
+        with self.assertRaises(Rejected):
+            control.arm()
+        control.stop_pending = False  # The link worker acknowledges the STOP before rearming.
         self.assertFalse(control.arm()["simulated"])
 
     def test_realtime_offline_can_return_to_simulation_without_arduino(self):
@@ -123,17 +126,23 @@ class LinkModeTest(unittest.TestCase):
         class Link:
             supports_actuator = True
             port = None
+            close_failed = False
 
-            def exchange(self, mode, outputs=(0, 0)):
+            def send_drive(self, mode, outputs=(0, 0)):
                 calls.append(("drive", mode, outputs))
-                return False, (0, 0)
+                return lambda: (False, (0, 0))
 
-            def exchange_actuator(self, command):
+            def send_actuator(self, command):
                 calls.append(("actuator", command))
-                return "A"
+                return lambda: "A"
 
             def close(self):
                 calls.append(("close",))
+                if not self.close_failed:
+                    self.close_failed = True
+                    if not control.status()["mode_transition"]:
+                        raise AssertionError("Mode changed before the old port closed")
+                    raise OSError("fake close failure")
 
         link = Link()
         opened = threading.Event()
@@ -144,7 +153,7 @@ class LinkModeTest(unittest.TestCase):
             opened.set()
             return link
 
-        with patch("server.ArduinoLink", side_effect=open_link):
+        with patch("server.ArduinoLink", side_effect=open_link), patch("server.UNO_MONITOR_RETRY_SECONDS", 0.01):
             worker = threading.Thread(target=run_link, args=(control, done, object(), "TEST"), daemon=True)
             worker.start()
             try:
@@ -152,7 +161,7 @@ class LinkModeTest(unittest.TestCase):
                 control.change_mode("simulation")
                 self.wait_for(lambda: control.status()["online"])
                 self.assertTrue(control.status()["simulated"])
-                self.assertEqual(calls, [("drive", STOP, (0, 0)), ("actuator", "X"), ("close",)])
+                self.assertEqual(calls, [("drive", STOP, (0, 0)), ("actuator", "X"), ("close",), ("close",)])
             finally:
                 done.set()
                 control.wake_link.set()
@@ -251,24 +260,54 @@ class LinkModeTest(unittest.TestCase):
     def test_servo_change_during_b1_reply_wait_preserves_u92(self):
         self.check_u92_during_b1_reply_wait("servo")
 
+    def test_non_neutral_u92_ack_after_neutral_disarms_pilot(self):
+        control = Control(100, simulated=False, pilot_password="test-key")
+        done = threading.Event()
+        serial = MagicMock()
+        port = serial.Serial.return_value
+        port.write.side_effect = len
+
+        def read(*_args, **_kwargs):
+            kind, seq, *payload = port.write.call_args.args[0].decode("ascii").split()
+            if kind == "B1":
+                mode, = payload[:1]
+                return f"OK1 {seq} {int(mode != str(STOP))} 0 0 U1\n".encode("ascii")
+            self.assertEqual(payload, ["0", "0"])
+            return f"OKU {seq} 17 0\n".encode("ascii")
+
+        port.read_until.side_effect = read
+        self.enterContext(patch("server.UNO_RESET_SECONDS", 0))
+        control.serial_feedback(None, False, (0, 0))
+        control.arm()
+        with patch("builtins.print", side_effect=lambda *_args, **_kwargs: done.set()) as log:
+            run_link(control, done, serial, "FAKE-UNO")
+        self.assertFalse(control.status()["armed"])
+        self.assertIn("non-neutral output", log.call_args.args[0])
+        self.assertTrue(any(frame.args[0].split()[2:] == [b"0", b"0", b"0"]
+                            for frame in port.write.call_args_list))
+
     def check_u92_during_b1_reply_wait(self, update):
         control = Control(100, simulated=False, pilot_password="test-key")
         done, entered, release, changed = (threading.Event() for _ in range(4))
         serial = MagicMock()
         port = serial.Serial.return_value
         frames = []
+        reads = iter(range(100))
 
         def write(frame):
             frames.append(frame.decode("ascii").split())
             return len(frame)
 
         def read(*_args, **_kwargs):
-            kind, seq, *payload = frames[-1]
+            index = next(reads)
+            kind, seq, *payload = frames[index]
             if kind == "B1":
                 mode, left, right = map(int, payload)
                 if mode == DRIVE and (left or right):
                     entered.set()
                     release.wait(2)
+                elif update == "stop" and entered.is_set() and mode == STOP:
+                    self.assertEqual(frames[index + 1][0::2], ["S1", "X"])
                 return f"OK1 {seq} {int(mode != STOP)} {left} {right} S1 U1\n".encode("ascii")
             if kind == "U1":
                 if entered.is_set():
@@ -321,7 +360,8 @@ class LinkModeTest(unittest.TestCase):
         if update == "stop":
             kind, _, *outputs = frames[follow_up]
             self.assertEqual((kind, outputs), ("B1", [str(STOP), "0", "0"]))
-            follow_up += 1
+            self.assertEqual(frames[follow_up + 1][0::2], ["S1", "X"])
+            follow_up += 2
         kind, _, *outputs = frames[follow_up]
         self.assertEqual(kind, "U1")
         self.assertEqual(tuple(map(int, outputs)), u92 if update == "servo" else (0, 0))
