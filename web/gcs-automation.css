@@ -67,3 +67,16 @@
   .automation-map canvas { height: clamp(260px, 48svh, 420px); }
   .automation-zoom button { width: 44px; }
 }
+
+/* Driving pages never scroll: Automation fills the panel, the map takes the spare height. */
+@media (min-width: 800px) {
+  #gcs-automation:not([hidden]) { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+  #gcs-automation:not([hidden]) > :not(.automation-layout) { flex: none; }
+  .automation-toolbar { margin-bottom: var(--gap); }
+  .automation-banner { margin-bottom: var(--gap); }
+  .automation-layout { flex: 1 1 auto; min-height: 0; align-items: stretch; }
+  .automation-map { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
+  .automation-map-frame { min-height: 0; }
+  .automation-map canvas { height: 100%; min-height: 160px; }
+  .automation-editor { min-height: 0; overflow: auto; } /* Only a very long waypoint list scrolls. */
+}

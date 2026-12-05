@@ -83,6 +83,11 @@ a:hover { color: var(--soft); }
 
 /* ---- App shell: locked to the viewport, only the tab panel scrolls ---- */
 html:has(> body.gcs-shell) { height: 100%; overflow: hidden; }
+/* Keep the full-screen 1440x900 look in smaller windows: on desktop the base size scales with the
+   window (16px at 1440x900 and up, never larger), so a windowed page shrinks instead of crowding. */
+@media (min-width: 800px) and (pointer: fine) {
+  :root { font-size: clamp(12px, min(1.1112vw, 1.7778vh), 16px); }
+}
 body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
 
 .gcs-shell main {
