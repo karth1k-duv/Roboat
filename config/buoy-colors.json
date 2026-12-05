@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "note": "Starting HSV ranges (OpenCV H 0-179, S and V 0-255), not yet tuned. Tune on recorded video with roboat.perception.replay before trusting them. Black, zebra-striped buoys and the case are not color-detectable and need the learned model. height_m stays null (no size ranging) until a class's buoy height is measured.",
+  "min_area_px": 40,
+  "min_fill": 0.45,
+  "aspect_range": [0.4, 3.0],
+  "max_area_fraction": 0.25,
+  "ignore_above_fraction": 0.0,
+  "morph_kernel_px": 3,
+  "max_per_class": 6,
+  "classes": [
+    {"name": "red", "kind": "buoy", "hsv": [[[0, 100, 70], [8, 255, 255]], [[170, 100, 70], [179, 255, 255]]], "height_m": null},
+    {"name": "orange", "kind": "buoy", "hsv": [[[9, 120, 90], [20, 255, 255]]], "height_m": null},
+    {"name": "yellow", "kind": "buoy", "hsv": [[[21, 100, 90], [34, 255, 255]]], "height_m": null},
+    {"name": "green", "kind": "buoy", "hsv": [[[40, 80, 50], [85, 255, 255]]], "height_m": null},
+    {"name": "blue", "kind": "buoy", "hsv": [[[95, 100, 50], [125, 255, 255]]], "height_m": null},
+    {"name": "purple", "kind": "buoy", "hsv": [[[126, 60, 40], [160, 255, 255]]], "height_m": null}
+  ]
+}
