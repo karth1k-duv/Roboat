@@ -199,15 +199,21 @@ class Guidance:
             return Command(self.forward, self.forward, "acquiring", "Moving straight to acquire GPS course.")
 
         self.had_heading = True
+        return self.steer(bearing, heading_deg, fix.speed_mps, dt, distance=distance)
+
+    def steer(self, bearing, heading_deg, speed_mps, dt, *, distance=None, forward_limit=None):
+        """Shared heading controller for geographic targets, local targets and heading hold."""
         error = math.remainder(bearing - heading_deg, 360) / 180
         derivative = (math.remainder((error - self.last_error) * 180, 360) / 180 / dt
                       if dt and self.last_error is not None else 0)
         self.last_error = error
         self.integral = max(-0.3, min(0.3, self.integral + error * dt))
         turn = self.speed_limit * max(-1, min(1, 2.2 * error + 0.12 * self.integral + 0.15 * derivative))
-        desired = self.speed_limit * min(1, max(0.3, (distance - self.arrival_radius_m) / 5))
+        desired = self.speed_limit if forward_limit is None else forward_limit
+        if distance is not None:
+            desired *= min(1, max(0.3, (distance - self.arrival_radius_m) / 5))
         desired *= max(0, math.cos(math.pi * error))
-        if abs(error) > 1 / 3 and fix.speed_mps < 1:
+        if abs(error) > 1 / 3 and speed_mps < 1:
             desired = 0
         self.forward = min(desired, self.forward + 0.4 * dt)
         left, right = self.forward + turn, self.forward - turn

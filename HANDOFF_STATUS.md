@@ -80,6 +80,8 @@ Shared context for Codex and Claude. It covers what is on `main` and on the inte
 
 These entries record earlier checkpoints on `main`, including release `da3ad3f` and OAK flags applied directly from `main`.
 
+- **Phases 3 and 4 GPS-free autonomy (2026-12-05, `phase3-4-autonomy` working tree at `44d000e`).** Gate, Slalom and Return execute in the dock frame using ZED yaw, Pilot thrust feedback and remembered boat-map buoys. The mission runs the configured legs and search and logs five Phase 5 skips. Pilot uses separate authenticated mission routes with the existing lease and STOP path. The offline fixture and full virtual Pilot path are working. Water calibration and acceptance are pending. [API and configurations](docs/autonomy.md)
+
 - **Phase 2 buoy detection (2026-12-05, in progress, branch `buoy-detection`, not merged or deployed):**
   - Exists: `roboat/perception/` (camera models and ZED `SN*.conf` loading, geometry, stereo matching, color detector with `config/buoy-colors.json`, boat map fusion, metrics), the `roboat.perception.live` process, `record` and `replay` tools, the roboat-live ZED frame export (`--zed-frame-dir`, `/run/roboat-frames`), and the `roboat-perception` unit wired into `deploy/install-gcs.sh`. Guide: [docs/perception.md](docs/perception.md).
   - Checked: the full unit suite on the laptop, including the cv2/numpy pixel tests (this laptop has cv2 and numpy; they skip where those are missing). The HSV ranges are untuned starting values.
@@ -129,7 +131,7 @@ These entries record earlier checkpoints on `main`, including release `da3ad3f` 
 2. On the water: calibrate the magnetometer (Settings → Magnetometer) and drive straight above 0.8 m/s with a GPS fix to align it. Then test Go to point with a spotter on the kill switch.
 3. Check which physical ZED is "front", meaning port 2.1 (`ROBOAT_ZED1`). Swap the ports in `/etc/roboat/hardware.env` if the previews are reversed.
 4. Buoy detection on the map, waiting for indy's go-ahead. Then G5 (ZED SDK depth, needs USB 3 cables) and G6.
-5. Follow the [AIMM 2027 game plan](docs/aimm-2027-competition-plan.md): Phase 2 is buoy detection (record and label ZED buoy video, detector, replay tool, `boat_map` output). Request the AIMM LiDAR, Boson VPC kits, ZED cords and a second OAK, then verify USB 3, PoE and a GPS-free Gate → Slalom → Return. [Hardware and wiring notes](docs/future-sensors.md)
+5. Record and label ZED buoy video and verify Phase 2 range, timing and color in the field. Confirm hull dimensions and the ZED yaw sign, measure applied thrust versus speed, and configure the measured course and return corridor. Verify the physical neutral/STOP path and complete 9 of 10 clean GPS-free Gate → Slalom water runs, then check Return. Follow the [AIMM 2027 game plan](docs/aimm-2027-competition-plan.md) and the [autonomy field checks](docs/autonomy.md#water-and-hardware-checks-pending). Request the AIMM LiDAR, Boson VPC kits, ZED cords and a second OAK and verify USB 3 and PoE. [Hardware and wiring notes](docs/future-sensors.md)
 
 ## Decisions
 
@@ -168,6 +170,9 @@ These entries record earlier checkpoints on `main`, including release `da3ad3f` 
 - **Debloat:** the package selections, manual list, purge log and the list of disabled units are in `~/roboat-gcs/backups/debloat-20261204T011617Z/`. Re-enable a unit with `sudo systemctl enable --now <unit>`. Reinstall packages with `apt install`; that needs internet.
 
 ## Test evidence
+
+- **GPS-free phases 3 and 4, run `phase3-4-full-0` and seeded suites on the working tree at `44d000e`.** `python -m roboat.simulation.autonomy --scenario <gate|slalom|full> --count 100` completed 100 of 100 per scenario with full-hull passage and zero contacts. Minimum hull clearance was 1.174 m for Gate, 0.760 m for Slalom and 0.724 m for the full course. Full-course seed 0 ended neutral at 229.6 s and returned to the start vicinity. Its JSONL scored through `roboat.competition.scoring`, with three completed tasks, five skips, three command sources and zero points from unconfirmed event candidates. Offline Pilot tests exercised the virtual course, HTTP origin and password checks, STOP and manual override, motor and operator lease loss, separate mission-heartbeat expiry, stale perception and gyro loss, and GNSS refusal. [Mission tests](tests/test_gps_free_mission.py) · [Simulation procedure](docs/autonomy.md#software-simulation)
+  - `python -m unittest discover -s tests` and `python -m unittest discover -s tests -v` each ran 640 tests on Windows with Python 3.15.2, with 611 passed and 29 optional or environment-dependent skips. The Git Bash rollback fixture hit its 15 s limit on this runner. The offline fixture now allows 45 s and checks the same rollback outcomes. `git diff --check`, `bash -n deploy/install-jetson.sh` and a Python 3.12 syntax parse of the changed Python files passed.
 
 - **Phase 2 track merge on `buoy-detection` (accuracy `5727348` + latency `36168b3`), Windows laptop, 2026-12-05.** `python -m unittest discover -s tests` passed 613 tests, including the cv2/numpy pixel and rectification tests. `bash -n deploy/install-gcs.sh` and `git diff --check main` passed. `python -m roboat.perception.bench` (CPU backend) found and stereo-ranged 3 of 3 synthetic buoys at VGA and HD720 (`stereo_uncalibrated`, no calibration file); HD720 raw path 19.9 ms median. Not run on the Jetson, on real `SN*.conf` files, or on real frames. [Guide](docs/perception.md) · [Bench tests](tests/test_perception_bench.py) · [Rectification tests](tests/test_perception_rectify.py)
 

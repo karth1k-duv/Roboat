@@ -88,9 +88,12 @@ def fuse(observations, *, merge_m=0.75):
     return sorted(objects, key=lambda item: (item["range_m"], item["bearing_deg"]))[:MAX_OBJECTS]
 
 
-def snapshot_record(objects, *, run_id, source, sequence, capture_seconds, revision, valid=True):
+def snapshot_record(objects, *, run_id, source, sequence, capture_seconds, revision, valid=True, inputs=None):
+    data = {"objects": list(objects)}
+    if inputs:
+        data["inputs"] = inputs
     return Record(run_id, source, sequence, capture_seconds, revision, "boat_map", valid,
-                  {"objects": list(objects)})
+                  data)
 
 
 def write_snapshot(path, record):

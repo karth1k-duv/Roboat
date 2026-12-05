@@ -26,8 +26,30 @@ def score_records(records, rules, run_id):
     seen = {}
     credited_tasks = set()
     points = {}
+    mission = None
     for record in records:
-        if record.run_id != run_id or record.kind != "judge_event" or not record.valid:
+        if record.run_id != run_id or not record.valid:
+            continue
+        if record.kind == "mission_event" and record.data.get("event") == "mission_start":
+            mission = {"gps_free": record.data.get("gps_free") is True,
+                       "simulated": record.data.get("simulated") is True, "outcome": None,
+                       "tasks": [], "contacts": 0, "operator_interventions": 0, "command_sources": set()}
+        if mission is not None:
+            event = record.data.get("event")
+            if record.kind == "mission_task" and event in ("task_start", "task_end"):
+                mission["tasks"].append({"capture_seconds": record.capture_seconds, **record.data})
+            elif record.kind == "mission_event":
+                if event == "mission_end":
+                    mission["outcome"] = record.data.get("outcome")
+                elif event == "contact":
+                    mission["contacts"] += 1
+                elif event == "operator_intervention":
+                    mission["operator_interventions"] += 1
+            elif record.kind == "mission_command":
+                for ref in record.data.get("inputs", []):
+                    if isinstance(ref, dict) and isinstance(ref.get("source"), str):
+                        mission["command_sources"].add(ref["source"])
+        if record.kind != "judge_event":
             continue
         if record.data.get("confirmed") is not True:
             continue
@@ -51,8 +73,11 @@ def score_records(records, rules, run_id):
             continue
         credited_tasks.add(identity)
         points[event] = points.get(event, 0) + rule["points"]
-    return {"ruleset": rules["ruleset"], "run_id": run_id,
-            "points": points, "subtotal": sum(points.values())}
+    result = {"ruleset": rules["ruleset"], "run_id": run_id, "points": points, "subtotal": sum(points.values())}
+    if mission is not None:
+        mission["command_sources"] = sorted(mission["command_sources"])
+        result["mission_evidence"] = mission
+    return result
 
 
 def main():

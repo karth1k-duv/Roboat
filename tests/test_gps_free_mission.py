@@ -1,0 +1,470 @@
+import io
+import json
+from dataclasses import replace
+from http.client import HTTPConnection
+from pathlib import Path
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import server
+from roboat.autonomy.navigation import read_zed_yaw_batch
+from roboat.autonomy.pilot_mission import flush_evidence, run_local_mission
+from roboat.competition.scoring import score_records
+from roboat.core.records import Record, read_records, write_record
+from roboat.localization.course_memory import CourseMemory
+from roboat.localization.local_state import LocalPose, LocalState
+from roboat.missions.behaviors import Gate, Search, Slalom
+from roboat.missions.mission_config import CONFIG, load_course
+from roboat.missions.runner import Mission
+from roboat.simulation.autonomy import SimPerception, practice_markers, suite, trial, yaw_record
+from roboat.simulation.course import Marker
+from gate import GatePose
+
+
+def chart(sequence, now, *positions, valid=True):
+    objects = [{"kind": "buoy", "color": color, "starboard_m": x, "ahead_m": y, "range_source": "stereo"}
+               for color, x, y in positions]
+    return Record("camera-run", "camera", sequence, now, "test", "boat_map", valid, {"objects": objects})
+
+
+class EstimatorTests(unittest.TestCase):
+    def setUp(self):
+        self.course = load_course()
+        self.state = LocalState(self.course.speed, 0)
+
+    def gyro(self, sequence, now, yaw=0):
+        return self.state.gyro(yaw_record("imu", "test", sequence, now, yaw))
+
+    def test_full_rate_trapezoidal_turn_and_midpoint_dead_reckoning(self):
+        self.state.thrust = 0.5
+        self.assertTrue(self.gyro(0, 0, 0))
+        for i in range(1, 401):
+            t = i / 400
+            self.assertTrue(self.gyro(i, t, 180 * t))
+        self.assertFalse(self.gyro(400, 1, 90))
+        self.assertAlmostEqual(self.state.pose.heading_deg, 90)
+        self.assertAlmostEqual(self.state.pose_at(0.5).heading_deg, 22.5)
+        self.assertGreater(self.state.pose.x, 0.39)
+        self.assertGreater(self.state.pose.y, 0.69)
+        self.assertEqual(self.state.speed_mps, 0.9)
+        self.assertFalse(self.state.valid(1.251))
+
+    def test_bad_gyro_gap_or_restart_requires_a_new_origin(self):
+        self.gyro(0, 0)
+        self.assertFalse(self.gyro(2, 0.05))
+        self.assertFalse(self.state.valid(0.05))
+        self.assertFalse(self.gyro(3, 0.1))
+        state = LocalState(self.course.speed, 0)
+        state.gyro(yaw_record("old", "test", 1, 0, 0))
+        self.assertFalse(state.gyro(yaw_record("new", "test", 1, 0.1, 0)))
+        self.assertFalse(state.valid(0.1))
+
+    def test_magnetic_correction_uses_start_heading_and_rejects_outlier(self):
+        self.gyro(0, 0, 100)
+        self.assertTrue(self.state.magnetometer(357, 0))
+        self.gyro(1, 0.1, 100)
+        self.assertTrue(self.state.magnetometer(1, 0.1))
+        self.assertAlmostEqual(self.state.pose.heading_deg, 9.85)
+        self.assertFalse(self.state.magnetometer(180, 0.2))
+
+    def test_memory_associates_once_and_corrects_translation(self):
+        memory = CourseMemory()
+        for i in range(3):
+            now = i / 10
+            self.gyro(i, now)
+            observation = chart(i, now, ("red", 1, 6), ("green", 1, 6))
+            self.assertTrue(memory.observe(observation, self.state, now))
+            self.assertFalse(memory.observe(observation, self.state, now))
+        red, green = memory.buoys.values()
+        self.assertNotEqual(red.id, green.id)
+        self.assertEqual(red.sightings, 3)
+        self.assertTrue(red.confirmed)
+        self.state.correct(0.5, 0.3)
+        self.gyro(3, 0.3)
+        memory.observe(chart(3, 0.3, ("red", 1, 6)), self.state, 0.3)
+        self.assertAlmostEqual(self.state.pose.x, 0.4)
+        self.assertAlmostEqual(self.state.pose.y, 0.24)
+        self.assertGreater(red.confidence, green.confidence)
+        self.assertFalse(memory.observe(chart(4, 0.4, valid=False), self.state, 0.4))
+        self.assertFalse(memory.current(0.4))
+        self.assertEqual(memory.seen("red", 3), [])
+        self.assertIn(red.id, memory.buoys)
+        self.assertEqual(memory.dock, (0, 0))
+
+    def test_rollover_reader_preserves_full_rate_sign_timing_and_provenance(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "zed1-yaw.json"
+        snapshot = {"schema_version": 1, "source": "zed1", "stream_id": "boot", "revision": "abc",
+                    "samples": [[n, 100 + n / 400, n * 2500000, 10] for n in range(1, 41)]}
+        path.write_text(json.dumps(snapshot), encoding="utf-8")
+        samples, mag = read_zed_yaw_batch(path.parent, 100.12, after=("boot", 20))
+        self.assertEqual([item.sequence for item in samples], list(range(21, 41)))
+        self.assertEqual(samples[0].data, {"yaw_rate_dps": -10, "device_seconds": 0.0525})
+        self.assertEqual(samples[0].revision, "abc")
+        self.assertIsNone(mag)
+        self.assertEqual(read_zed_yaw_batch(path.parent, 100.6), ((), None))
+        self.assertEqual(read_zed_yaw_batch(path.parent, 100.01), ((), None))
+
+
+class MissionTests(unittest.TestCase):
+    def setUp(self):
+        self.course = load_course()
+
+    def test_fixtures_refuse_gnss_and_require_versioned_configuration(self):
+        mission = Mission(self.course, "test", "test", 0, simulated=True)
+        for kind in ("gps", "gnss", "gps_fix", "external_pose"):
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "GPS-free mission refuses"):
+                mission.ingest(Record("gps-run", "receiver", 1, 0, "test", kind, True, {}), 0)
+        self.assertFalse(mission.inputs)
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "course.json"
+        path.write_text(json.dumps({**self.course.raw, "gps_free": False}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "gps_free"):
+            load_course(path)
+        path.write_text(json.dumps({**self.course.raw, "version": True}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "version"):
+            load_course(path)
+
+    def test_gate_and_slalom_do_not_credit_center_only_passage(self):
+        gate = Gate(self.course.tasks[0], self.course)
+        gate.geometry = ((0, 0), (1, 0), (0, 1), 4)
+        self.assertFalse(gate.step(LocalPose(0, -2.7)).complete)
+        self.assertFalse(gate.step(LocalPose(0, 0.5)).complete)
+        self.assertTrue(gate.step(LocalPose(0, 2.9)).complete)
+        self.assertIn("aperture", gate.step(LocalPose(1.5, 0.3)).error)
+        slalom = Slalom(self.course.tasks[1], self.course)
+        slalom.target = (0, 0)
+        self.assertIn("Slalom side", slalom.step(LocalPose(-1.5, 0)).error)
+        slalom.approached = True
+        self.assertFalse(slalom.step(LocalPose(1.5, 0.1)).complete)
+        self.assertEqual(slalom.index, 0)
+        slalom.step(LocalPose(1.5, 2.2))
+        self.assertEqual(slalom.index, 1)
+
+    def test_search_spiral_expands_and_timeout_fallback_is_logged(self):
+        search = Search((0, 0), 0, 2)
+        point = (0, 0)
+        expected = [(0, 2), (2, 2), (2, -2), (-2, -2), (-2, 4)]
+        for target in expected:
+            point = search.step(LocalPose(*point)).target
+            self.assertAlmostEqual(point[0], target[0])
+            self.assertAlmostEqual(point[1], target[1])
+        task = {**self.course.tasks[0], "timeout_s": 1, "fallback": "skip"}
+        mission = Mission(replace(self.course, raw={**self.course.raw, "tasks": [task]}), "test", "test", 0,
+                          simulated=True)
+        for i in range(12):
+            now = i / 10
+            mission.ingest(yaw_record("test", "test", i, now, 0), now)
+            mission.ingest(chart(i, now), now)
+            mission.step(now)
+        events = [r.data for r in mission.records if r.kind == "mission_task"]
+        self.assertIn("search", [r["event"] for r in events])
+        self.assertEqual(events[-1]["outcome"], "failed_skipped")
+        self.assertEqual(mission.status, "partial")
+
+    def test_timed_heading_leg_and_stale_perception_hold(self):
+        task = {**self.course.tasks[0], "transition": {"heading_deg": 90, "duration_s": 1}}
+        mission = Mission(replace(self.course, raw={**self.course.raw, "tasks": [task]}), "test", "test", 0,
+                          simulated=True)
+        for i in range(8):
+            now = i / 10
+            mission.ingest(yaw_record("test", "test", i, now, 0), now)
+            if i == 0:
+                mission.ingest(chart(i, now), now)
+            command = mission.step(now)
+            if 0 < i <= 5:
+                self.assertGreater(command.left, command.right)
+            if i > 5:
+                self.assertEqual((command.status, command.left, command.right), ("holding", 0, 0))
+        self.assertLess(mission.leg_motion_s, 1)
+
+    def test_simulated_perception_respects_fov_range_and_dropouts(self):
+        camera = SimPerception(0, (Marker(0, 4, "red"), Marker(5, 0, "green"), Marker(0, 16, "blue")),
+                               revision="test", fov_deg=60, range_m=10, noise_m=0, dropout=0,
+                               false_positive=0, frame_dropout=0)
+        data = camera.capture(GatePose(0, 0, 0), 1, "test")
+        self.assertEqual(data.kind, "boat_map")
+        self.assertEqual([item["color"] for item in data.data["objects"]], ["red"])
+        camera.dropout = 1
+        self.assertEqual(camera.capture(GatePose(0, 0, 0), 2, "test").data["objects"], [])
+        camera.frame_dropout = 1
+        self.assertIsNone(camera.capture(GatePose(0, 0, 0), 3, "test"))
+
+    def test_full_course_serialized_provenance_and_practice_scoring(self):
+        stream = io.StringIO()
+        result = trial(self.course, 0, revision="test", emit=lambda record: write_record(stream, record))
+        self.assertTrue(result["passed"], result)
+        self.assertTrue(result["returned_to_dock"])
+        stream.seek(0)
+        records = list(read_records(stream))
+        self.assertEqual([r.sequence for r in records], list(range(1, len(records) + 1)))
+        self.assertEqual([r.data["task"] for r in records if r.data.get("event") == "task_start"],
+                         [task["task"] for task in self.course.tasks])
+        self.assertEqual([r.data["outcome"] for r in records if r.data.get("event") == "task_end"],
+                         ["complete", "complete", *["skipped"] * 5, "complete"])
+        phases = {r.data.get("event") for r in records if r.kind == "mission_task" and r.data["task"] == "slalom"}
+        self.assertTrue({"transition", "search", "execute"} <= phases)
+        commands = [r for r in records if r.kind == "mission_command" and r.valid]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertTrue(command.data["gps_free"])
+            self.assertTrue(all(ref["valid"] and ref["capture_seconds"] <= command.capture_seconds
+                                and ref["first_sequence"] <= ref["sequence"] and ref["revision"] == "test"
+                                for ref in command.data["inputs"]))
+        rules = json.loads((CONFIG / "competition-2025-practice.json").read_text(encoding="utf-8"))
+        score = score_records(records, rules, result["run_id"])
+        self.assertEqual(score["subtotal"], 0)
+        self.assertEqual(score["mission_evidence"]["outcome"], "complete")
+        self.assertEqual(score["mission_evidence"]["contacts"], 0)
+        self.assertEqual(score["mission_evidence"]["command_sources"], ["course-camera", "virtual-mixer", "virtual-zed"])
+
+    def test_100_seed_regression_per_behavior(self):
+        for scenario in ("gate", "slalom"):
+            with self.subTest(scenario=scenario):
+                result = suite(self.course, scenario, 100, 0, "test")
+                self.assertEqual(result["outcomes"], {"passed": 100}, result["failures"])
+                self.assertEqual(result["contacts"], 0)
+                self.assertGreater(result["minimum_clearance_m"], 0)
+
+class PilotMissionTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.enterContext(patch.object(server.time, "monotonic", lambda: self.now))
+        self.enterContext(patch.object(server.time, "time", lambda: self.now))
+        self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True)
+        self.sequence = 0
+
+    def arm_simulation(self):
+        self.control.serial_feedback(None, False, (0, 0))
+        self.lease = self.control.arm()["lease"]
+        self.control.serial_feedback(self.lease, True, (0, 0))
+        self.drive()
+
+    def drive(self, **overrides):
+        self.sequence += 1
+        return self.control.drive({"seq": self.sequence, "lease": self.lease, "forward": 0,
+                                   "turn": 0, "power": 100, **overrides})
+
+    def tick(self, *, perception=True, browser=True, heartbeat=True, yaw=True, **limits):
+        if browser:
+            self.drive(**limits)
+        self.control.serial_feedback(self.lease, True, self.control.target)
+        if heartbeat:
+            self.control.mission_heartbeat(self.token)
+        record = chart(self.tick_number, self.now, ("green", -2, 8), ("red", 2, 8))
+        samples = [yaw_record("imu", "test", self.tick_number, self.now, 0)] if yaw else []
+        self.control.mission_tick(self.run, samples, record if perception else None, None, now=self.now)
+        self.tick_number += 1
+        self.now += 0.1
+
+    def running(self, *, journal=False):
+        self.arm_simulation()
+        self.control.nav_fix = None
+        reply = self.control.mission_start({"gps_free": True}, self.lease)
+        self.token, self.run, self.tick_number = reply["heartbeat_token"], self.control.local_mission, 0
+        if journal:
+            flush_evidence(self.control)
+        for _ in range(4):
+            self.tick()
+        self.assertNotEqual(self.control.target, (0, 0))
+        self.assertIsNone(self.control.nav_fix)
+
+    def assert_neutral(self):
+        self.assertEqual(self.control.target, (0, 0))
+        self.assertEqual(self.control.u92_target, (0, 0))
+
+    def test_stop_mid_mission_invalidates_output_and_late_ticks(self):
+        self.running()
+        generation = self.control.propulsion_generation
+        self.control.stop()
+        self.assertGreater(self.control.propulsion_generation, generation)
+        self.assertIsNone(self.control.lease)
+        self.assertTrue(self.control.stop_pending)
+        self.assertFalse(self.control.mission_state()["active"])
+        self.control.mission_tick(self.run, [], None, None, now=self.now)
+        self.control.mission_heartbeat(self.token)
+        self.assert_neutral()
+        self.assertTrue(any(r.data.get("event") == "operator_intervention" for r in self.run.mission.records))
+
+    def test_manual_override_disarms_even_with_an_active_heartbeat(self):
+        self.running()
+        self.drive(turn=-0.4)
+        self.assert_neutral()
+        self.assertIsNone(self.control.lease)
+        self.assertIn("Manual input", self.control.mission_state()["reason"])
+
+    def test_350_ms_operator_link_pause_and_60_second_idle_disarm(self):
+        self.running()
+        last_drive = self.control.last_drive
+        self.now = last_drive + 0.35
+        self.control.last_ack = self.now
+        self.control.status()
+        self.assert_neutral()
+        self.assertEqual(self.control.lease, self.lease)
+        self.assertTrue(self.control.link_paused)
+        self.assertIn("Pilot link", self.control.mission_state()["reason"])
+        self.drive()
+        self.assert_neutral()
+        self.assertFalse(self.control.mission_state()["active"])
+        self.now = self.control.last_drive + 60
+        self.control.last_ack = self.now
+        self.control.status()
+        self.assertIsNone(self.control.lease)
+
+    def test_lease_or_motor_link_loss_holds_both_outputs(self):
+        for failure in ("lease", "motor_link"):
+            with self.subTest(failure=failure):
+                self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True)
+                self.running()
+                if failure == "lease":
+                    self.control.lease = None
+                    self.control.status()
+                    reason = "disarmed"
+                else:
+                    self.control.serial_lost()
+                    reason = "Motor link disconnected"
+                self.assert_neutral()
+                self.assertFalse(self.control.mission_state()["active"])
+                self.assertIn(reason, self.control.mission_state()["reason"])
+
+    def test_mission_heartbeat_is_independent_of_neutral_operator_packets(self):
+        self.running()
+        for _ in range(12):
+            self.tick(heartbeat=False)
+        self.assert_neutral()
+        self.assertEqual(self.control.lease, self.lease)
+        self.assertIn("heartbeat", self.control.mission_state()["reason"])
+
+    def test_stale_perception_holds_even_with_healthy_lease_and_imu(self):
+        self.running()
+        for _ in range(7):
+            self.tick(perception=False)
+        self.assertTrue(self.control.mission_state()["active"])
+        self.assert_neutral()
+        self.assertEqual(self.run.mission.records[-1].data["status"], "holding")
+
+    def test_invalid_estimator_cannot_apply_thrust(self):
+        self.running()
+        for _ in range(4):
+            self.tick(yaw=False)
+        self.assert_neutral()
+        self.tick()
+        self.assertEqual(self.control.mission_state()["status"], "aborted")
+        self.assert_neutral()
+
+    def test_shared_mixer_motor_selection_and_budget(self):
+        self.running()
+        for _ in range(7):
+            self.tick(motors="u92", budget_amps=3, u92_trim=15, total_pwm=10)
+        self.assertEqual(self.control.target, (0, 0))
+        left, right = self.control.u92_target
+        self.assertGreater(left, right)
+        self.assertGreater(right, 0)
+        self.assertLessEqual(left + right, 25)
+
+    def test_evidence_is_persisted_without_holding_propulsion_lock(self):
+        self.control.mission_evidence_dir = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.running(journal=True)
+        self.control.stop()
+        flush_evidence(self.control)
+        filename = self.control.mission_state()["evidence"]
+        with (self.control.mission_evidence_dir / filename).open(encoding="utf-8") as stream:
+            records = list(read_records(stream))
+        self.assertEqual(records[0].data["event"], "mission_start")
+        self.assertEqual(records[-1].data["outputs"], {"minn_kota": [0, 0], "u92": [0, 0]})
+        self.assertTrue(any(r.data.get("event") == "operator_intervention" for r in records))
+
+    def test_evidence_failure_prevents_motion(self):
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "file"
+        path.touch()
+        self.control.mission_evidence_dir = path
+        self.arm_simulation()
+        run = self.control.mission_start({}, self.lease)
+        self.control.mission_heartbeat(run["heartbeat_token"])
+        flush_evidence(self.control)
+        self.assertEqual(self.control.mission_state()["status"], "aborted")
+        self.assert_neutral()
+
+    def test_pilot_worker_completes_the_course_using_virtual_feedback(self):
+        self.arm_simulation()
+        start = self.control.free_drive.pose
+        token = self.control.mission_start({}, self.lease)["heartbeat_token"]
+        self.control.mission_heartbeat(token)
+        elapsed = 0
+
+        def advance(_delay):
+            nonlocal elapsed
+            for _ in range(2):
+                elapsed += 0.05
+                self.now += 0.05
+                self.drive()
+                self.control.mission_heartbeat(token)
+                lease, target = self.control.serial_target()
+                self.control.serial_feedback(lease, True, target)
+
+        done = SimpleNamespace(is_set=lambda: not self.control._mission_active or elapsed > 450, wait=advance)
+        run_local_mission(self.control, done, None, None)
+        state = self.control.mission_state()
+        self.assertEqual(state["status"], "complete", state)
+        pose = self.control.free_drive.pose
+        self.assertLess(((pose.x - start.x)**2 + (pose.y - start.y)**2)**0.5, 1.25)
+        self.assert_neutral()
+
+    def test_gps_practice_worker_does_not_read_navigation_during_mission(self):
+        self.running()
+        self.control.simulated = False  # Exercise the real-mode reader branch without starting any link.
+        done = threading.Event()
+        with patch.object(done, "wait", side_effect=lambda _delay: done.set()):
+            server.run_autopilot(self.control, done, None, None)
+        self.assertIsNone(self.control.nav_fix)
+
+
+class MissionHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True)
+        self.listener = self.enterContext(server.PilotServer(("127.0.0.1", 0), self.control, {}))
+        worker = threading.Thread(target=self.listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(self.listener.shutdown)
+        self.origin = f"http://127.0.0.1:{self.listener.server_port}"
+
+    def request(self, action, body=None, *, method="POST", **overrides):
+        headers = {"Content-Type": "application/json", "X-Pilot-Password": "fake-password",
+                   "Origin": self.origin, **overrides}
+        connection = HTTPConnection("127.0.0.1", self.listener.server_port, timeout=2)
+        try:
+            connection.request(method, "/api/gcs/mission/" + action,
+                               json.dumps(body) if body is not None else None, headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def test_password_origin_host_lease_and_heartbeat_token(self):
+        for action in ("start", "heartbeat", "stop"):
+            with self.subTest(action=action):
+                body = None if action == "stop" else {}
+                self.assertEqual(self.request(action, body, **{"X-Pilot-Password": ""})[0], 401)
+                self.assertEqual(self.request(action, body, Origin="https://other.test")[0], 403)
+                self.assertEqual(self.request(action, body, Host="other.test")[0], 403)
+        self.assertEqual(self.request("state", method="GET", Host="other.test")[0], 403)
+        self.assertEqual(self.request("start", {})[0], 409)
+        self.assertEqual(self.request("start", {"lat": 1, "lon": 2})[0], 400)
+        self.assertEqual(self.request("start", {"gps_free": False})[0], 400)
+        with patch.multiple(server, BROWSER_TIMEOUT=5, SERIAL_STALE=5, GOTO_COMMAND_TIMEOUT=5):
+            self.control.serial_feedback(None, False, (0, 0))
+            lease = self.control.arm()["lease"]
+            self.control.serial_feedback(lease, True, (0, 0))
+            self.control.drive({"seq": 1, "lease": lease, "forward": 0, "turn": 0, "power": 100})
+            status, start = self.request("start", {"gps_free": True}, **{"X-Pilot-Lease": lease})
+            self.assertEqual(status, 200, start)
+            self.assertEqual(start["mode"], "simulation")
+            self.assertEqual(self.request("heartbeat", {"heartbeat_token": "stale-token"})[0], 409)
+            self.assertEqual(self.request("heartbeat", {"heartbeat_token": start["heartbeat_token"]})[0], 200)
+            self.assertNotIn("heartbeat_token", self.request("state", method="GET")[1])
+            status, end = self.request("stop")
+            self.assertEqual(status, 200, end)
+            self.assertFalse(end["armed"])
+            self.assertFalse(end["active"])

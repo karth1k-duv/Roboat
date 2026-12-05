@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "course_id": "phase3-4-practice",
+  "verification": "simulation_fixture",
+  "gps_free": true,
+  "magnetometer": false,
+  "thrust_limit": 0.62,
+  "cruise_thrust": 0.36,
+  "search_thrust": 0.22,
+  "search_spacing_m": 2.4,
+  "buoy_radius_m": 0.18,
+  "tasks": [
+    {"task": "gate", "timeout_s": 45, "fallback": "abort", "colors": ["green", "red"],
+     "width_m": [3.2, 4.8], "exit_m": 3.0, "clearance_m": 0.25},
+    {"task": "slalom", "timeout_s": 150, "fallback": "abort", "color": "blue",
+     "heading_deg": 0, "sides": ["starboard", "port", "starboard", "port"], "clearance_m": 0.35,
+     "min_spacing_m": 5, "transition": {"heading_deg": 0, "distance_m": 1.2}},
+    {"task": "challenge_3", "timeout_s": 1, "fallback": "skip"},
+    {"task": "identify", "timeout_s": 1, "fallback": "skip"},
+    {"task": "deploy", "timeout_s": 1, "fallback": "skip"},
+    {"task": "launch", "timeout_s": 1, "fallback": "skip"},
+    {"task": "recover", "timeout_s": 1, "fallback": "skip"},
+    {"task": "return", "timeout_s": 160, "fallback": "abort",
+     "dock_radius_m": 0.65, "waypoints_m": [[6, 50], [6, 0]]}
+  ]
+}
