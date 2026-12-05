@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from roboat.autonomy.goto import (
-    ACQUIRE_TIME_S, NO_PROGRESS_S, Fix, Guidance, HeadingEstimate, Point, Yaw, distance_bearing,
+    ACQUIRE_DISTANCE_M, ACQUIRE_TIME_S, NO_PROGRESS_S, Fix, Guidance, HeadingEstimate, Point, Yaw, distance_bearing,
 )
 from roboat.autonomy.navigation import read_gps, read_yaw
 from roboat.simulation.virtual_vessel import to_geo
@@ -48,7 +48,7 @@ class GuidanceTests(unittest.TestCase):
 
     def test_acquisition_bounds_and_no_progress(self):
         origin = Fix(point(), 10, 0.2, 0)
-        for elapsed, displacement in ((ACQUIRE_TIME_S, 0), (1, 4.01)):
+        for elapsed, displacement in ((ACQUIRE_TIME_S, 0), (1, ACQUIRE_DISTANCE_M + 0.01)):
             with self.subTest(elapsed=elapsed, displacement=displacement):
                 guidance = Guidance(point(north=30), speed_limit=0.1)
                 acquiring = guidance.step(10, origin, None)

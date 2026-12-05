@@ -7,8 +7,9 @@ import math
 EARTH_RADIUS_M = 6371008.8
 MAX_FIX_AGE_S = 1.0
 MAX_ACCURACY_M = 5.0
-ACQUIRE_TIME_S = 8.0
-ACQUIRE_DISTANCE_M = 4.0
+ACQUIRE_TIME_S = 15.0
+ACQUIRE_DISTANCE_M = 10.0
+COURSE_MIN_SPEED_MPS = 0.3
 NO_PROGRESS_S = 25.0
 ARRIVAL_HOLD_S = 0.5
 
@@ -94,7 +95,7 @@ class HeadingEstimate:
     def update(self, now, fix, yaw=None, magnetometer_deg=None):
         dt = 0 if self.last_time is None else now - self.last_time
         self.last_time = now
-        if (fix.speed_mps > 0.5 and finite(fix.course_deg) and 0 <= fix.course_deg <= 360
+        if (fix.speed_mps > COURSE_MIN_SPEED_MPS and finite(fix.course_deg) and 0 <= fix.course_deg <= 360
                 and (self.last_course is None or fix.capture >= self.last_course)):
             self.heading = fix.course_deg % 360
             self.last_course = fix.capture
@@ -167,13 +168,14 @@ class Guidance:
         if self.acquiring is not None and not self.had_heading:
             started, origin = self.acquiring
             if now - started >= ACQUIRE_TIME_S or distance_bearing(origin, fix.position)[0] >= ACQUIRE_DISTANCE_M:
-                return self.stop("Could not acquire a heading within 8 s or 4 m.")
+                return self.stop(f"Could not acquire a heading within {ACQUIRE_TIME_S:g} s or {ACQUIRE_DISTANCE_M:g} m.")
         if not finite(heading_deg):
             if self.had_heading:
                 return self.stop("Heading estimate lost.")
             if self.acquiring is None:
                 self.acquiring = now, fix.position
-            thrust = min(0.2, self.speed_limit)
+            # Drive straight at the operator's speed limit so the boat moves fast enough for GPS course.
+            thrust = self.speed_limit
             return Command(thrust, thrust, "acquiring", "Moving straight to acquire GPS course.")
 
         self.had_heading = True
