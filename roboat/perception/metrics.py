@@ -3,6 +3,9 @@
 Boxes are (x, y, w, h) in pixels. Matching ignores labels so that a buoy found
 with the wrong color counts as a color error, not as a miss plus a false alarm.
 Acceptance checks use the 95th percentile for range error and latency.
+Range compares like with like: the predicted range_m (straight-line distance
+from the camera's optical center along the pixel ray) against the labeled
+range_m (the same distance, measured), never the optical depth z.
 """
 
 import math
@@ -98,9 +101,9 @@ def summarize(frames):
             if guess["label"] == actual["label"]:
                 color_correct += 1
                 tally(actual["label"])["tp"] += 1
-            depth, true_range = guess.get("depth_m"), actual.get("range_m")
-            if depth is not None and true_range:
-                range_errors.append(abs(depth - true_range) / true_range)
+            predicted_range, true_range = guess.get("range_m"), actual.get("range_m")
+            if predicted_range is not None and true_range:
+                range_errors.append(abs(predicted_range - true_range) / true_range)
         if frame.get("latency_s") is not None:
             latencies.append(frame["latency_s"])
 

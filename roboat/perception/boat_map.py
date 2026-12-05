@@ -3,6 +3,12 @@
 The output stays within what roboat.core.map_snapshot.read_map_snapshot
 accepts: a boat_map record with at most 48 objects of a known kind, a
 nonempty label of at most 32 characters, and coordinates within 500 m.
+
+Every object's starboard_m, ahead_m, bearing_deg and range_m are relative to
+the boat origin (top-deck center) in the horizontal plane: range_m is the
+horizontal distance from that origin to the fused position, hypot(starboard_m,
+ahead_m), consistent with bearing_deg. It is not the camera's slant range
+(Observation.range_m), which is measured from the lens.
 """
 
 import math

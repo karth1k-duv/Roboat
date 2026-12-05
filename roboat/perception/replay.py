@@ -161,13 +161,13 @@ def score(results, *, labels_dir=None, names=(), ranges=None):
     detections = ranged = 0
     for key, (width, height), observations, latency in results:
         detections += len(observations)
-        ranged += sum(item.depth_m is not None for item in observations)
+        ranged += sum(item.range_m is not None for item in observations)
         truth = None if labels_dir is None else load_truth(labels_dir, key, names, width, height, ranges)
         if truth is None:
             frames.append({"latency_s": latency})
             continue
         labeled.add(key)
-        frames.append({"predicted": [{"label": item.label, "bbox": tuple(item.bbox), "depth_m": item.depth_m}
+        frames.append({"predicted": [{"label": item.label, "bbox": tuple(item.bbox), "range_m": item.range_m}
                                      for item in observations],
                        "truth": truth, "latency_s": latency})
     unlabeled_ranges = sorted({key for key, _ in ranges} - labeled)
@@ -196,7 +196,7 @@ def annotate(image, observations):
         x, y, w, h = item.bbox
         color = BOX_COLORS.get(item.label, (255, 255, 255))
         cv2.rectangle(canvas, (x, y), (x + w, y + h), color, 2)
-        text = item.label if item.depth_m is None else f"{item.label} {item.depth_m:.1f}m {item.range_source}"
+        text = item.label if item.range_m is None else f"{item.label} {item.range_m:.1f}m {item.range_source}"
         cv2.putText(canvas, text, (x, max(12, y - 4)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
     return canvas
 
@@ -220,7 +220,9 @@ class Analyzer:
         if item.layout == "side_by_side":
             left, _ = pipeline.split_stereo(image)
             model = self.models.model(item.camera, left.shape[1], left.shape[0])
-            observations = pipeline.process_stereo(image, item.camera, model, mount, self.config)
+            rectifier = self.models.stereo(item.camera, left.shape[1], left.shape[0])
+            observations = pipeline.process_stereo(image, item.camera, model, mount, self.config,
+                                                   rectifier=rectifier)
         else:
             left = image
             model = self.models.model(item.camera, image.shape[1], image.shape[0])
@@ -249,7 +251,8 @@ def parse_args(argv=None):
     parser.add_argument("--camera", default="zed_front", help="mount id for folder images")
     parser.add_argument("--labels", type=Path, help="YOLO label folder (<key>.txt, left eye)")
     parser.add_argument("--names", type=Path, help="class names, one per line (default: color config order)")
-    parser.add_argument("--ranges", type=Path, help="CSV image,box_index,range_m")
+    parser.add_argument("--ranges", type=Path,
+                        help="CSV image,box_index,range_m: straight-line meters from the left lens to the buoy center")
     parser.add_argument("--annotate", type=Path, help="write images with boxes here")
     parser.add_argument("--export-left", type=Path, help="write left-eye images here for labeling")
     parser.add_argument("--output", type=Path, help="also save the summary JSON here")

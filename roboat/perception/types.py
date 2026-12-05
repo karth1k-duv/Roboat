@@ -18,7 +18,14 @@ class Detection:
 
 @dataclass(frozen=True)
 class Observation:
-    """One detection placed in the map frame (starboard_m, ahead_m)."""
+    """One detection placed in the map frame (starboard_m, ahead_m).
+
+    depth_m is the optical-frame depth z (along the camera axis). range_m is
+    the straight-line distance from the camera's optical center (the left lens
+    for a ZED) to the point, along the pixel ray: depth_m times the ray length.
+    It equals depth_m only on the optical axis (at 40 degrees off axis it is
+    about 31 % longer). Both are None when unranged.
+    """
 
     camera: str
     label: str
@@ -30,3 +37,4 @@ class Observation:
     ahead_m: float | None
     score: float
     bbox: tuple[int, int, int, int]
+    range_m: float | None = None

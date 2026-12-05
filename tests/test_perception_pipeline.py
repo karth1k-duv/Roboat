@@ -39,8 +39,10 @@ class RangeStereoTest(unittest.TestCase):
     def test_matched_pair_is_ranged_by_disparity(self):
         left, right = [blob("red", 700, 360)], [blob("red", 670, 361)]
         (item,) = pipeline.range_stereo(left, right, "zed_front", self.model, self.mount, CONFIG)
-        self.assertEqual(item.range_source, "stereo")
+        self.assertEqual(item.range_source, "stereo_uncalibrated")  # nominal model: pinhole fallback
         self.assertAlmostEqual(item.depth_m, 527 * 0.12 / 30)
+        x, y, _ = self.model.ray(700, 360.5)  # rows are averaged across the eyes
+        self.assertAlmostEqual(item.range_m, item.depth_m * (x * x + y * y + 1) ** 0.5)
         self.assertEqual(item.camera, "zed_front")
         self.assertGreater(item.ahead_m, item.depth_m)  # the camera sits ahead of the deck center
         self.assertGreater(item.starboard_m, 0)          # right of the image center is starboard
@@ -148,9 +150,26 @@ class ProcessPixelTest(unittest.TestCase):
         by_label = {item.label: item for item in observations}
         self.assertEqual(set(by_label), {"red", "green"})
         expected = model.fx * model.baseline_m / disparity
-        self.assertEqual(by_label["red"].range_source, "stereo")
+        self.assertEqual(by_label["red"].range_source, "stereo_uncalibrated")
         self.assertLess(abs(by_label["red"].depth_m - expected) / expected, 0.05)
         self.assertIsNone(by_label["green"].depth_m)
+
+    def test_executor_and_rectifier_size_check(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from roboat.perception.stereo import StereoRectifier
+
+        eye_w, eye_h = 640, 360
+        sbs = np.full((eye_h, 2 * eye_w, 3), 128, np.uint8)
+        cv2.circle(sbs, (360, 200), 12, (0, 0, 230), -1)
+        cv2.circle(sbs, (eye_w + 320, 200), 12, (0, 0, 230), -1)
+        model = nominal_zed2i(eye_w, eye_h)
+        with ThreadPoolExecutor(1) as executor:
+            (item,) = pipeline.process_stereo(sbs, "zed_front", model, MOUNTS["zed_front"], CONFIG,
+                                              rectifier=StereoRectifier(model), executor=executor)
+        self.assertEqual(item.range_source, "stereo_uncalibrated")
+        with self.assertRaisesRegex(ValueError, "rectifier is 1280x720 but the eye is 640x360"):
+            pipeline.process_stereo(sbs, "zed_front", model, MOUNTS["zed_front"], CONFIG,
+                                    rectifier=StereoRectifier(nominal_zed2i(1280, 720)))
 
     def test_split_returns_halves(self):
         left, right = pipeline.split_stereo(np.zeros((4, 10, 3), np.uint8))

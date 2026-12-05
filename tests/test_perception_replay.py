@@ -22,9 +22,11 @@ except ImportError:
 NAMES = ["red", "orange", "yellow", "green", "blue", "purple"]
 
 
-def observation(label, bbox, depth_m=None):
+def observation(label, bbox, range_m=None, depth_m=None):
+    """An observation on the optical axis unless depth_m says otherwise."""
+    depth_m = range_m if depth_m is None else depth_m
     return Observation("zed_front", label, "buoy", 0.0, depth_m, None if depth_m is None else "stereo",
-                       None, None, 0.9, bbox)
+                       None, None, 0.9, bbox, range_m)
 
 
 class InputTest(unittest.TestCase):
@@ -139,7 +141,7 @@ class ScoreTest(unittest.TestCase):
 
     def results(self):
         return [
-            ("f1", (640, 360), [observation("red", (288, 144, 64, 72), 4.4),
+            ("f1", (640, 360), [observation("red", (288, 144, 64, 72), 4.4, depth_m=3.0),
                                 observation("blue", (144, 162, 32, 36))], 0.03),
             ("f2", (640, 360), [observation("yellow", (10, 10, 20, 20))], 0.05),
             ("f3", (640, 360), [observation("red", (10, 10, 20, 20), 3.0)], 0.2),  # no label file

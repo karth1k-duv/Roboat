@@ -1,15 +1,19 @@
 """Turn one camera frame into buoy observations relative to the boat.
 
-Stereo (ZED side-by-side): detect in both eyes, match, and range matched
-buoys by disparity. Unmatched left-eye buoys fall back to size ranging when
-the class height is known, else stay unranged (bearing only). Mono: size
-ranging, then water-plane ranging when the deck height is given, else
-unranged. The ranging steps are pure Python; only detection needs OpenCV.
+Stereo (ZED side-by-side): detect in both eyes, rectify the centroids, match,
+and range matched buoys by rectified disparity ("stereo" with a factory
+calibration and OpenCV, "stereo_uncalibrated" with the pinhole fallback).
+Unmatched left-eye buoys fall back to size ranging when the class height is
+known, else stay unranged (bearing only). Mono: size ranging, then
+water-plane ranging when the deck height is given, else unranged. Detection
+and the calibrated rectifier need OpenCV; the rest is pure Python.
 """
 
 from roboat.perception import detector, stereo
-from roboat.perception.camera_model import load_zed_conf, nominal_from_hfov, nominal_zed2i
-from roboat.perception.geometry import observe, size_depth, stereo_depth, water_depth
+from roboat.perception.camera_model import (
+    load_zed_conf, load_zed_stereo_conf, nominal_from_hfov, nominal_zed2i,
+)
+from roboat.perception.geometry import observe, size_depth, water_depth
 
 
 def _heights(config):
@@ -21,24 +25,30 @@ def _check_model(model, width, height):
         raise ValueError(f"Camera model is {model.width}x{model.height} but the image is {width}x{height}.")
 
 
-def _size_observation(item, camera, model, mount, heights):
+def _size_observation(item, camera, model, mount, heights, ray=None):
     depth = size_depth(item.bbox[3], heights.get(item.label), model)
     if depth is None:
-        return observe(item, camera, model, mount)
-    return observe(item, camera, model, mount, depth_m=depth, range_source="size")
+        return observe(item, camera, model, mount, ray=ray)
+    return observe(item, camera, model, mount, depth_m=depth, range_source="size", ray=ray)
 
 
-def range_stereo(left, right, camera, model, mount, config):
-    """Observations for left-eye detections, ranged by stereo where they match."""
+def range_stereo(left, right, camera, model, mount, config, *, rectifier=None):
+    """Observations for left-eye detections, ranged by stereo where they match.
+
+    rectifier defaults to the pinhole fallback for model (both eyes alike).
+    """
+    rectifier = stereo.StereoRectifier(model) if rectifier is None else rectifier
     heights = _heights(config)
-    matched = {i: disparity for i, _, disparity in stereo.match(left, right, model)}
+    matched = {i: point for i, _, point in stereo.match(left, right, rectifier)}
     observations = []
     for index, item in enumerate(left):
-        depth = stereo_depth(matched[index], model) if index in matched else None
-        if depth is None:
-            observations.append(_size_observation(item, camera, model, mount, heights))
+        if index in matched:
+            x, y, z = matched[index]
+            observations.append(observe(item, camera, model, mount, depth_m=z, ray=(x / z, y / z, 1.0),
+                                        range_source=rectifier.range_source))
         else:
-            observations.append(observe(item, camera, model, mount, depth_m=depth, range_source="stereo"))
+            ray = rectifier.ray(item.u, item.v) if rectifier.calibrated else None
+            observations.append(_size_observation(item, camera, model, mount, heights, ray))
     return observations
 
 
@@ -65,12 +75,25 @@ def split_stereo(sbs):
     return sbs[:, :half], sbs[:, half:]
 
 
-def process_stereo(sbs_bgr, camera, model, mount, config):
-    """Observations from a ZED side-by-side frame; model is the one-eye model."""
+def process_stereo(sbs_bgr, camera, model, mount, config, *, rectifier=None, executor=None):
+    """Observations from a ZED side-by-side frame; model is the one-eye (left) model.
+
+    rectifier: a stereo.StereoRectifier for this eye size (ModelSource.stereo);
+    without one, the pinhole fallback for model. executor: optional, detects
+    the right eye on it while this thread detects the left.
+    """
     left, right = split_stereo(sbs_bgr)
     _check_model(model, left.shape[1], left.shape[0])
-    return range_stereo(detector.detect(left, config), detector.detect(right, config),
-                        camera, model, mount, config)
+    if rectifier is not None and (rectifier.width, rectifier.height) != (left.shape[1], left.shape[0]):
+        raise ValueError(f"Stereo rectifier is {rectifier.width}x{rectifier.height} "
+                         f"but the eye is {left.shape[1]}x{left.shape[0]}.")
+    if executor is None:
+        left_detections, right_detections = detector.detect(left, config), detector.detect(right, config)
+    else:
+        pending = executor.submit(detector.detect, right, config)
+        left_detections = detector.detect(left, config)
+        right_detections = pending.result()
+    return range_stereo(left_detections, right_detections, camera, model, mount, config, rectifier=rectifier)
 
 
 def process_mono(bgr, camera, model, mount, config, *, water_z_m=None):
@@ -86,6 +109,7 @@ class ModelSource:
         self.zed_lens = zed_lens
         self.oak_hfov_deg = oak_hfov_deg
         self._cache = {}
+        self._stereo = {}
 
     def model(self, camera, width, height):
         key = (camera, width, height)
@@ -98,3 +122,22 @@ class ModelSource:
                 model = nominal_from_hfov(width, height, self.oak_hfov_deg)
             self._cache[key] = model
         return self._cache[key]
+
+    def stereo(self, camera, eye_width, eye_height):
+        """Cached StereoRectifier for a ZED at this eye size.
+
+        Calibrated (full rectification) with a calibration file and OpenCV;
+        otherwise the per-eye pinhole fallback, whose ranges are marked
+        "stereo_uncalibrated".
+        """
+        key = (camera, eye_width, eye_height)
+        if key not in self._stereo:
+            if not camera.startswith("zed"):
+                raise ValueError(f"{camera} is not a stereo camera.")
+            path = self.zed_calibrations.get(camera)
+            if path is None:
+                rectifier = stereo.StereoRectifier(self.model(camera, eye_width, eye_height))
+            else:
+                rectifier = stereo.build_rectifier(load_zed_stereo_conf(path, eye_width, eye_height))
+            self._stereo[key] = rectifier
+        return self._stereo[key]

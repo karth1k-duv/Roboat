@@ -25,7 +25,7 @@ from roboat.core.mounts import load_config as load_mounts
 from roboat.core.records import Record, write_record
 from roboat.perception import detector, frames, pipeline
 from roboat.perception.boat_map import fuse, snapshot_record, write_snapshot
-from roboat.perception.camera_model import load_zed_conf
+from roboat.perception.camera_model import load_zed_stereo_conf
 
 
 LOGGER = logging.getLogger("roboat.perception.live")
@@ -66,7 +66,8 @@ def build_sources(frames_dir=None, oak_preview=None):
 def _observation_json(observation):
     data = asdict(observation)
     data["bbox"] = list(observation.bbox)
-    for key, digits in (("bearing_deg", 2), ("depth_m", 3), ("starboard_m", 3), ("ahead_m", 3), ("score", 4)):
+    for key, digits in (("bearing_deg", 2), ("depth_m", 3), ("range_m", 3), ("starboard_m", 3), ("ahead_m", 3),
+                        ("score", 4)):
         if data[key] is not None:
             data[key] = round(data[key], digits)
     return data
@@ -231,7 +232,8 @@ class FrameProcessor:
         mount = self.mounts[frame.camera]
         if frame.layout == "side_by_side":
             model = self.models.model(frame.camera, width // 2, height)
-            return self.stereo(image, frame.camera, model, mount, self.config)
+            rectifier = self.models.stereo(frame.camera, width // 2, height)
+            return self.stereo(image, frame.camera, model, mount, self.config, rectifier=rectifier)
         model = self.models.model(frame.camera, width, height)
         return self.mono(image, frame.camera, model, mount, self.config, water_z_m=self.water_z_m)
 
@@ -322,7 +324,7 @@ def main(argv=None):
     mounts = load_mount_config(args.mounts).mounts
     sources = build_sources(args.frames, args.oak_preview)
     for _, path in args.zed_calibration:
-        load_zed_conf(path, 1280, 720)  # fail at startup, not on every frame
+        load_zed_stereo_conf(path, 1280, 720)  # fail at startup, not on every frame
     models = pipeline.ModelSource(zed_calibrations=dict(args.zed_calibration), zed_lens=args.zed_lens,
                                   oak_hfov_deg=args.oak_hfov_deg)
     water_z = None if args.deck_above_water_m is None else -args.deck_above_water_m

@@ -233,15 +233,17 @@ class RunTest(unittest.TestCase):
 class FrameProcessorTest(unittest.TestCase):
     def test_routes_stereo_and_mono_with_eye_sized_models(self):
         calls = []
-        models = SimpleNamespace(model=lambda camera, w, h: (camera, w, h))
+        models = SimpleNamespace(model=lambda camera, w, h: (camera, w, h),
+                                 stereo=lambda camera, w, h: ("rectifier", camera, w, h))
         processor = live.FrameProcessor(
             "config", {"zed_front": "front mount", "oak": "oak mount"}, models, water_z_m=-0.4,
             decode=lambda jpeg: SimpleNamespace(shape=(360, 1280, 3)),
-            stereo=lambda *args: calls.append(("stereo", args)) or [],
+            stereo=lambda *args, rectifier: calls.append(("stereo", args, rectifier)) or [],
             mono=lambda *args, water_z_m: calls.append(("mono", args, water_z_m)) or [])
         processor(live.Frame("zed_front", 1, T0, "side_by_side", b""))
         processor(live.Frame("oak", 1, T0, "mono", b""))
         self.assertEqual(calls[0][1][1:4], ("zed_front", ("zed_front", 640, 360), "front mount"))
+        self.assertEqual(calls[0][2], ("rectifier", "zed_front", 640, 360))
         self.assertEqual(calls[1][1][1:4], ("oak", ("oak", 1280, 360), "oak mount"))
         self.assertEqual(calls[1][2], -0.4)
 
@@ -260,7 +262,7 @@ class FrameProcessorTest(unittest.TestCase):
                                         load_mounts(root / "config" / "sensor-mounts.json").mounts,
                                         pipeline.ModelSource())
         (item,) = processor(live.Frame("zed_front", 1, T0, "side_by_side", jpeg.tobytes()))
-        self.assertEqual((item.label, item.range_source), ("red", "stereo"))
+        self.assertEqual((item.label, item.range_source), ("red", "stereo_uncalibrated"))  # nominal model
         with self.assertRaisesRegex(ValueError, "did not decode"):
             processor(live.Frame("zed_front", 2, T0, "side_by_side", fake_jpeg()))
 

@@ -72,21 +72,26 @@ def water_depth(u, v, model, mount, water_z_m):
     return depth if WATER_MIN_DEPTH_M <= depth <= WATER_MAX_DEPTH_M else None
 
 
-def observe(detection, camera, model, mount, *, depth_m=None, range_source=None):
+def observe(detection, camera, model, mount, *, depth_m=None, range_source=None, ray=None):
     """Place a detection relative to the boat.
 
-    With a depth, the bearing is that of the mapped point seen from the boat
-    origin. Without one, it is the bearing of the ray direction in the boat
+    ray is the optical-frame direction (z == 1) of the detection; by default
+    the pinhole ray of its centroid. With a depth, the optical point is
+    ray * depth_m, range_m is its straight-line distance from the optical
+    center, and the bearing is that of the mapped point seen from the boat
+    origin. Without one, the bearing is that of the ray direction in the boat
     frame: where the object appears from the origin at long range.
     """
-    ray = model.ray(detection.u, detection.v)
+    ray = model.ray(detection.u, detection.v) if ray is None else tuple(ray)
     if depth_m is None:
-        starboard = ahead = range_source = None
+        starboard = ahead = range_source = range_m = None
         bearing = bearing_deg(*map_coordinates(_boat_direction(mount, ray)))
     else:
         if not _positive(depth_m):
             raise ValueError("Depth must be a positive finite number.")
-        starboard, ahead = map_coordinates(boat_point(mount, tuple(depth_m * axis for axis in ray)))
+        point = tuple(depth_m * axis for axis in ray)
+        range_m = math.sqrt(sum(axis * axis for axis in point))
+        starboard, ahead = map_coordinates(boat_point(mount, point))
         bearing = bearing_deg(starboard, ahead)
     return Observation(camera, detection.label, detection.kind, bearing, depth_m, range_source,
-                       starboard, ahead, detection.score, detection.bbox)
+                       starboard, ahead, detection.score, detection.bbox, range_m)

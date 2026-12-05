@@ -38,8 +38,8 @@ class MatchBoxesTest(unittest.TestCase):
 class SummarizeTest(unittest.TestCase):
     def test_hand_built_frames(self):
         frames = [
-            {"predicted": [{"label": "red", "bbox": (0, 0, 10, 10), "depth_m": 5.5},
-                           {"label": "green", "bbox": (50, 50, 10, 10), "depth_m": 9.0}],
+            {"predicted": [{"label": "red", "bbox": (0, 0, 10, 10), "range_m": 5.5, "depth_m": 5.0},
+                           {"label": "green", "bbox": (50, 50, 10, 10), "range_m": 9.0}],
              "truth": [{"label": "red", "bbox": (0, 0, 10, 10), "range_m": 5.0},
                        {"label": "red", "bbox": (50, 50, 10, 10), "range_m": 10.0}],
              "latency_s": 0.05},

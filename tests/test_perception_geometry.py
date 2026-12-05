@@ -174,6 +174,27 @@ class ObserveTest(unittest.TestCase):
         rear = observe(detection(640.0, 360.0), "zed_rear", MODEL, ZED_REAR)
         self.assertAlmostEqual(rear.bearing_deg, 180.0)
 
+    def test_range_is_straight_line_from_the_optical_center(self):
+        on_axis = observe(detection(640.0, 360.0), "zed_front", MODEL, ZED_FRONT, depth_m=6.0)
+        self.assertAlmostEqual(on_axis.range_m, 6.0)
+        # 40 degrees right of the axis: depth z is the range times cos(40 deg).
+        u = 640.0 + 500.0 * math.tan(math.radians(40))
+        off_axis = observe(detection(u, 360.0), "zed_front", MODEL, ZED_FRONT,
+                           depth_m=10.0 * math.cos(math.radians(40)), range_source="stereo")
+        self.assertAlmostEqual(off_axis.range_m, 10.0)
+        self.assertAlmostEqual(off_axis.depth_m, 7.66044443, places=6)
+        # Off axis in both directions: range = depth * |(x/z, y/z, 1)|.
+        corner = observe(detection(1140.0, 110.0), "zed_front", MODEL, ZED_FRONT, depth_m=4.0)
+        self.assertAlmostEqual(corner.range_m, 4.0 * math.sqrt(1.0 + 0.25 + 1.0))
+        self.assertIsNone(observe(detection(640.0, 360.0), "zed_front", MODEL, ZED_FRONT).range_m)
+
+    def test_ray_override(self):
+        observation = observe(detection(640.0, 360.0), "zed_front", MODEL, ZED_FRONT, depth_m=5.0,
+                              ray=(0.75, 0.0, 1.0))
+        self.assertAlmostEqual(observation.range_m, 6.25)
+        self.assertAlmostEqual(observation.starboard_m, 3.75)
+        self.assertAlmostEqual(observation.ahead_m, 5.8636)
+
     def test_rejects_bad_depth(self):
         with self.assertRaises(ValueError):
             observe(detection(640.0, 360.0), "zed_front", MODEL, ZED_FRONT, depth_m=0.0)

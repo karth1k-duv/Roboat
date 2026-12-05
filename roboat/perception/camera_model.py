@@ -1,9 +1,10 @@
 """Pinhole camera models from ZED factory calibration or nominal lens data.
 
-Intrinsics follow OpenCV: x right, y down, z forward. Lens distortion is
-ignored: the ZED frames we read are not rectified, and at buoy ranges the
-distortion error is small next to detection noise. Scaling a calibration to a
-resolution it was not made for is an approximation.
+Intrinsics follow OpenCV: x right, y down, z forward. CameraModel is a plain
+pinhole. The full ZED stereo calibration (both eyes, lens distortion, and the
+rotation and translation between the eyes) is a StereoCalibration; the
+stereo ranging in roboat.perception.stereo rectifies with it. Scaling a
+calibration to a resolution it was not made for is an approximation.
 """
 
 import configparser
@@ -78,8 +79,34 @@ def _number(section, key, label):
     return value
 
 
-def load_zed_conf(path, width, height):
-    """Left-eye model from a Stereolabs SN<serial>.conf, at one eye's width and height."""
+def _optional(section, keys, label):
+    """The first of keys present in section as a finite number, else 0.0 (as Stereolabs' reader defaults)."""
+    for key in keys:
+        if key in section:
+            return _number(section, key, f"{label} {key}")
+    return 0.0
+
+
+@dataclass(frozen=True)
+class StereoCalibration:
+    """Both ZED eyes at one eye resolution, in OpenCV stereo conventions.
+
+    A point X_left in the left optical frame is X_right = R X_left + T in the
+    right one, with R = Rodrigues(rotation_vector) and T = translation_m
+    (cv2.stereoCalibrate / cv2.stereoRectify conventions). Distortion is
+    OpenCV's (k1, k2, p1, p2, k3) for each eye; it does not change with scale.
+    """
+
+    left: CameraModel
+    right: CameraModel
+    left_distortion: tuple[float, float, float, float, float]
+    right_distortion: tuple[float, float, float, float, float]
+    rotation_vector: tuple[float, float, float]
+    translation_m: tuple[float, float, float]
+    source: str
+
+
+def _read_conf(path):
     path = Path(path)
     parser = configparser.ConfigParser(interpolation=None)
     try:
@@ -87,18 +114,67 @@ def load_zed_conf(path, width, height):
             parser.read_file(handle)
     except (configparser.Error, UnicodeDecodeError) as error:
         raise ValueError(f"{path.name} is not a valid calibration file.") from error
+    if "STEREO" not in parser:
+        raise ValueError(f"{path.name} has no STEREO section.")
+    return path, parser
+
+
+def _eye(parser, path, side, name, width, height, baseline_m):
+    """(model scaled to width x height, distortion) for one eye's <side>_CAM_<name> section."""
+    label = f"{side}_CAM_{name}"
+    if label not in parser:
+        raise ValueError(f"{path.name} has no {label} section.")
+    section = parser[label]
+    fx, fy, cx, cy = (_number(section, key, f"{label} {key}") for key in ("fx", "fy", "cx", "cy"))
+    distortion = tuple(_optional(section, (key,), label) for key in ("k1", "k2", "p1", "p2", "k3"))
+    section_width, section_height = ZED_SECTIONS[name]
+    model = CameraModel(section_width, section_height, fx, fy, cx, cy, baseline_m, f"zed_conf:{path.name}")
+    if (width, height) != (section_width, section_height):
+        model = model.scaled(width, height)
+    return model, distortion
+
+
+def _left_section(parser, path, width):
     name = next((name for name in _section_order(width) if f"LEFT_CAM_{name}" in parser), None)
     if name is None:
         raise ValueError(f"{path.name} has no LEFT_CAM section.")
-    if "STEREO" not in parser:
-        raise ValueError(f"{path.name} has no STEREO section.")
-    section = parser[f"LEFT_CAM_{name}"]
-    fx, fy, cx, cy = (_number(section, key, f"LEFT_CAM_{name} {key}") for key in ("fx", "fy", "cx", "cy"))
+    return name
+
+
+def load_zed_conf(path, width, height):
+    """Left-eye pinhole model from a Stereolabs SN<serial>.conf, at one eye's width and height."""
+    path, parser = _read_conf(path)
+    name = _left_section(parser, path, width)
     baseline_mm = _number(parser["STEREO"], "Baseline", "STEREO Baseline")
-    section_width, section_height = ZED_SECTIONS[name]
-    model = CameraModel(section_width, section_height, fx, fy, cx, cy, baseline_mm / 1000,
-                        f"zed_conf:{path.name}")
-    return model if (width, height) == (section_width, section_height) else model.scaled(width, height)
+    return _eye(parser, path, "LEFT", name, width, height, baseline_mm / 1000)[0]
+
+
+def load_zed_stereo_conf(path, width, height):
+    """Both eyes and the stereo extrinsics from a Stereolabs SN<serial>.conf, at one eye's size.
+
+    Key meanings follow Stereolabs' own code, which writes this file from an
+    OpenCV stereoCalibrate result (zed-opencv-calibration,
+    stereo_calibration/src/opencv_calibration.cpp, StereoCalib::saveCalibZED:
+    "Baseline = -T[0]", "TY = T[1]", "TZ = T[2]", RX_/CV_/RZ_<res> = Rodrigues
+    vector components 0/1/2 of R; T in millimeters), and reads it back into
+    cv::stereoRectify (zed-open-capture, examples/include/calibration.hpp,
+    initCalibration: R = cv::Rodrigues(RX, CV, RZ), distortion k1 k2 p1 p2 k3
+    from <side>_CAM_<res>, missing values default to 0). So in OpenCV terms
+    T = (-Baseline, TY, TZ) mm and R = Rodrigues(RX, CV, RZ). TY and TZ are
+    read from TY_<res>/TZ_<res> when present, else TY/TZ.
+    """
+    path, parser = _read_conf(path)
+    name = _left_section(parser, path, width)
+    stereo = parser["STEREO"]
+    baseline_mm = _number(stereo, "Baseline", "STEREO Baseline")
+    _check_positive(baseline_mm, "STEREO Baseline")
+    ty_mm = _optional(stereo, (f"TY_{name}", "TY"), "STEREO")
+    tz_mm = _optional(stereo, (f"TZ_{name}", "TZ"), "STEREO")
+    rotation = tuple(_optional(stereo, (f"{key}_{name}",), "STEREO") for key in ("RX", "CV", "RZ"))
+    left, left_distortion = _eye(parser, path, "LEFT", name, width, height, baseline_mm / 1000)
+    right, right_distortion = _eye(parser, path, "RIGHT", name, width, height, baseline_mm / 1000)
+    return StereoCalibration(left, right, left_distortion, right_distortion, rotation,
+                             (-baseline_mm / 1000, ty_mm / 1000, tz_mm / 1000), f"zed_conf:{path.name}")
 
 
 def nominal_zed2i(width, height, lens="2.1mm"):
