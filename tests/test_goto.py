@@ -173,7 +173,7 @@ class ControlTests(unittest.TestCase):
                 self.start()
         self.control.nav_fix = valid
         for edits, error in ((asdict(point(north=201)), "200 m"), ({"lon": 181}, "latitude"),
-                             ({"speed_limit": 0.7}, "60%"), ({"arrival_radius_m": False}, "Arrival radius")):
+                             ({"speed_limit": 1.1}, "100%"), ({"arrival_radius_m": False}, "Arrival radius")):
             with self.subTest(edits=edits), self.assertRaisesRegex(server.Rejected, error):
                 self.start(**edits)
 

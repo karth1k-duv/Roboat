@@ -396,8 +396,8 @@ class Control:
         speed, radius = body.get("speed_limit", 0.3), body.get("arrival_radius_m", 2.0)
         if not target.valid:
             raise Rejected(400, "Set a valid latitude and longitude.")
-        if not finite(speed) or not 0.1 <= speed <= 0.6:
-            raise Rejected(400, "Speed limit must be between 10% and 60%.")
+        if not finite(speed) or not 0.1 <= speed <= 1.0:
+            raise Rejected(400, "Speed limit must be between 10% and 100%.")
         if not finite(radius) or not 0.5 <= radius <= 20:
             raise Rejected(400, "Arrival radius must be between 0.5 m and 20 m.")
         try:
