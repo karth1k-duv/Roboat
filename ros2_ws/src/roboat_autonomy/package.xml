@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>roboat_autonomy</name>
+  <version>0.1.0</version>
+  <description>Thin ROS wrapper that runs Roboat's GPS-free mission state machine on a fixed-rate timer.</description>
+  <maintainer email="repository@example.invalid">Roboat maintainers</maintainer>
+  <license>UNLICENSED</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>roboat_msgs</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

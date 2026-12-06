@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>roboat_localization</name>
+  <version>0.1.0</version>
+  <description>Thin ROS wrapper that publishes Roboat's GPS-free local EKF estimate.</description>
+  <maintainer email="repository@example.invalid">Roboat maintainers</maintainer>
+  <license>UNLICENSED</license>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>roboat_msgs</exec_depend>
+  <export><build_type>ament_python</build_type></export>
+</package>

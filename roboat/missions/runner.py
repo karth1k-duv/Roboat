@@ -1,13 +1,29 @@
-"""Ordered, GPS-free course execution. Only Pilot or an offline caller applies commands."""
+"""Ordered, GPS-free course execution. Only Pilot or an offline caller applies commands.
 
+The mission is a finite state machine advanced by a fixed-rate caller through
+step(now). The tick never sleeps or blocks on I/O (tuning is a rate-limited
+file stat). Every state is bounded: tasks by timeout_s, search by
+search_timeout_s, holds by input_hold_timeout_s and the whole run by
+mission_timeout_s. Guidance requests a body velocity, and the allocation model
+turns it into the left/right fractions Pilot mixes.
+"""
+
+from dataclasses import replace
+import logging
 import math
 
-from roboat.autonomy.goto import ACQUIRE_MAX_THRUST, Command, Guidance, finite
+from roboat.autonomy.goto import Command, Guidance, finite
 from roboat.core.records import Record, record_reference
 from roboat.localization.course_memory import CourseMemory
-from roboat.localization.local_state import LocalState, vector
+from roboat.localization.local_state import EstimatorLimits, LocalState, vector
 from roboat.missions.behaviors import Demand, Gate, Return, Search, Slalom, distance, shift
-from roboat.missions.mission_config import TASK_NUMBERS
+from roboat.missions.mission_config import TASK_NUMBERS, validate_raw
+from roboat.missions.tuning import MissionTuning, apply_course_overrides
+
+
+LOG = logging.getLogger(__name__)
+LOG_INTERVAL_S = 5.0
+ENVIRONMENT = "environment"
 
 
 def thrust_record(run_id, revision, sequence, now, pair, *, source):
@@ -16,18 +32,31 @@ def thrust_record(run_id, revision, sequence, now, pair, *, source):
 
 
 class Mission:
-    def __init__(self, course, run_id, revision, started, *, simulated, emit=None):
-        self.course, self.run_id, self.revision = course, run_id, revision
+    def __init__(self, course, run_id, revision, started, *, simulated, emit=None, tuning=ENVIRONMENT):
+        """tuning: ENVIRONMENT reads Ground Control's tuning file, None uses repository defaults."""
+        self.run_id, self.revision = run_id, revision
         self.started, self.simulated, self.emit = started, simulated, emit
-        self.gps_free = course.raw["gps_free"]
-        if self.gps_free is not True:
+        if course.raw.get("gps_free") is not True:
             raise ValueError("Local missions require GPS-free mode.")
-        self.state = LocalState(course.speed, started)
-        self.memory = CourseMemory()
-        self.guide = Guidance(None, course.raw["thrust_limit"], 0.25)
+        self.gps_free = True
+        self.tuning = (MissionTuning.from_environment() if tuning == ENVIRONMENT
+                       else MissionTuning(None) if tuning is None else tuning)
+        self.sequence = 0
+        self.records = []
+        self._log_times = {}
+        self.course, tuning_error = self._tuned_course(course)
+        raw = self.course.raw
+        self.gains = self.tuning.gains()
+        self.allocation = self.gains.allocation(course.thrust)
+        self.state = LocalState(course.speed, started, ekf_config=self.tuning.ekf_config(),
+                                thrust_model=course.thrust, limits=self._limits())
+        self.memory = CourseMemory(raw["association_gate_m"])
+        self.guide = self._guidance()
         self.last_tick = started
         self.task_started = started
         self.last_tick_valid = False
+        self.hold_since = None
+        self.search_started = None
         self.index = 0
         self.task = None
         self.behavior = None
@@ -37,13 +66,77 @@ class Mission:
         self.status = "running"
         self.reason = None
         self.last_command = None
+        self.last_estimator = None
         self.task_failed = False
-        self.sequence = 0
-        self.records = []
         self.inputs = {}
+        thrust = self.state.ekf.thrust
         self._record(started, "mission_event", event="mission_start", gps_free=True,
-                     simulated=simulated, course_id=course.raw["course_id"], course_version=course.raw["version"],
-                     speed_version=course.speed.version, speed_calibration=course.speed.calibration, hull=course.hull_id)
+                     simulated=simulated, course_id=raw["course_id"], course_version=raw["version"],
+                     speed_version=course.speed.version, speed_calibration=course.speed.calibration,
+                     thrust_calibration=thrust.calibration, hull=course.hull_id,
+                     tuning_versions=self.tuning.versions(), tuning_error=tuning_error)
+
+    # Configuration.
+
+    def _tuned_course(self, course):
+        raw = {**course.raw, "tasks": [dict(task) for task in course.raw["tasks"]]}
+        self.untuned = validate_raw(raw, course.length, course.beam)
+        error = None
+        overrides = self.tuning.overrides("autonomy")
+        if overrides:
+            defaults = self.tuning.watchers["autonomy"].section.base
+            try:
+                raw = validate_raw(apply_course_overrides(raw, overrides, defaults), course.length, course.beam)
+            except (ValueError, TypeError, KeyError, IndexError) as failure:
+                error = f"Autonomy tuning was not applied: {failure}"
+                LOG.warning(error)
+        return replace(course, raw=validate_raw(raw, course.length, course.beam)), error
+
+    def _limits(self):
+        raw = self.course.raw
+        return EstimatorLimits(raw["estimator_hold_position_sigma_m"], raw["estimator_hold_heading_sigma_rad"])
+
+    def _guidance(self):
+        return Guidance(None, self.course.raw["thrust_limit"], 0.25, gains=self.gains, allocation=self.allocation)
+
+    def _poll_tuning(self, now):
+        changed = self.tuning.poll()
+        applied = {}
+        if "autonomy" in changed:
+            live = self.tuning.live_keys("autonomy")
+            overrides = self.tuning.overrides("autonomy")
+            # Without an override, a live field returns to the loaded course file's value.
+            values = {key[1:]: overrides.get(key, self.untuned[key[1:]]) for key in live
+                      if key.count("/") == 1 and key[1:] in self.untuned}
+            try:
+                candidate = validate_raw({**self.course.raw, **values}, self.course.length, self.course.beam)
+            except ValueError as error:
+                self._log("tuning", now, "Live autonomy tuning rejected: %s", error, level=logging.WARNING)
+            else:
+                self.course.raw.update({key: candidate[key] for key in values})
+                self.state.limits = self._limits()
+                self.guide.speed_limit = self.course.raw["thrust_limit"]
+                applied["autonomy"] = values
+        if "guidance" in changed:
+            try:
+                gains = self.tuning.gains()
+            except ValueError as error:
+                self._log("tuning", now, "Live guidance tuning rejected: %s", error, level=logging.WARNING)
+            else:
+                self.gains = self.guide.gains = gains
+                applied["guidance"] = True
+        if applied:
+            self._record(now, "mission_event", event="tuning_applied", sections=sorted(applied),
+                         tuning_versions=self.tuning.versions())
+
+    def _log(self, key, now, message, *args, level=logging.INFO):
+        """Console logging at most once per LOG_INTERVAL_S per key. Full-rate data goes to records."""
+        last = self._log_times.get(key)
+        if last is None or not 0 <= now - last < LOG_INTERVAL_S:
+            self._log_times[key] = now
+            LOG.log(level, message, *args)
+
+    # Records and lifecycle.
 
     @property
     def active(self):
@@ -73,7 +166,8 @@ class Mission:
                 self._judge(now, "remote_intervention")
             if self.task is not None:
                 self._record(now, "mission_task", event="task_end", task=self.task_name, outcome=status, reason=reason)
-            self._record(now, "mission_event", event="mission_end", outcome=status, reason=reason)
+            self._record(now, "mission_event", event="mission_end", outcome=status, reason=reason,
+                         estimator=dict(self.state.stats))
             self.status, self.reason, self.phase = status, reason, status
         return Command(status=self.status, reason=self.reason)
 
@@ -104,9 +198,10 @@ class Mission:
         if record.kind == "zed_yaw":
             accepted = self.state.gyro(record)
         elif record.kind == "boat_map":
-            accepted = self.state.valid(now) and self.memory.observe(record, self.state, now)
+            # Fresh input, not low uncertainty: re-observations are how an uncertain estimate recovers.
+            accepted = self.state.fresh(now) and self.memory.observe(record, self.state, now)
         elif record.kind == "local_magnetometer":
-            accepted = (self.course.raw["magnetometer"] and self.state.valid(now)
+            accepted = (self.course.raw["magnetometer"] and self.state.fresh(now)
                         and record.valid and 0 <= now - record.capture_seconds <= 0.25
                         and self.state.magnetometer(record.data.get("heading_deg"), record.capture_seconds))
         else:
@@ -114,7 +209,7 @@ class Mission:
             thrust = record.data.get("forward_fraction")
             accepted = record.valid and finite(thrust) and abs(thrust) <= 1
             if accepted:
-                self.state.thrust = thrust
+                self.state.set_thrust(thrust, record.capture_seconds)
         if accepted:
             self._used(record)
 
@@ -151,7 +246,7 @@ class Mission:
         self.index += 1
         self.task = self.behavior = None
         self.task_started = now
-        self.guide = Guidance(None, self.course.raw["thrust_limit"], 0.25)
+        self.guide = self._guidance()
         if self.index == len(self.course.tasks):
             if self.task_failed:
                 self.stop(now, "Course sequence finished with a task failure.", status="partial")
@@ -190,6 +285,7 @@ class Mission:
                 if self.search is None:
                     heading = self.task.get("transition", {}).get("heading_deg", self.task.get("heading_deg", 0))
                     self.search = Search(pose.xy, heading, self.course.raw["search_spacing_m"])
+                    self.search_started = now
                 self._phase(now, "search")
                 return self.search.step(pose)
             self.search = None
@@ -201,26 +297,47 @@ class Mission:
             self._phase(now, "acquire")
         return demand
 
+    def _hold(self, now, status):
+        self.guide.forward = 0.0
+        self.guide.reset_rates()
+        self.last_tick_valid = False
+        last = self.state.last.capture_seconds if self.state.last else self.started
+        if now - last > 2 or self.state.lost:
+            return self.stop(now, "Local estimator is invalid.", status="aborted")
+        if self.hold_since is None:
+            self.hold_since = now
+        if self.task is None and now - self.task_started >= self.course.tasks[self.index]["timeout_s"]:
+            self._begin(now)
+            return self._fallback(now, "Task inputs never became ready.")
+        if now - self.hold_since >= self.course.raw["input_hold_timeout_s"]:
+            if self.task is None:
+                self._begin(now)
+            return self._fallback(now, "Inputs stayed stale or uncertain for too long.")
+        reason = status.reason if status.hold else "Waiting for fresh local pose and perception."
+        self._log("hold", now, "Mission %s holding: %s", self.run_id, reason)
+        return Command(status="holding", reason=reason)
+
     def step(self, now):
         if not self.active:
             return Command(status=self.status, reason=self.reason)
         dt = max(0.0, min(now - self.last_tick, 0.25))
         self.last_tick = now
+        self._poll_tuning(now)
+        raw = self.course.raw
+        if now - self.started >= raw["mission_timeout_s"]:
+            return self.stop(now, "Mission time limit reached.", status="aborted")
         if (self.task is None and self.course.tasks[self.index]["task"] not in ("gate", "slalom", "return")):
             self._begin(now)
             return Command(status=self.status)
         if self.task is not None and now - self.task_started >= self.task["timeout_s"]:
             return self._fallback(now, "Task timed out.")
-        if not self.state.valid(now) or not self.memory.current(now):
-            self.guide.forward = 0.0
-            self.guide.last_error = None
-            self.last_tick_valid = False
-            if now - (self.state.last.capture_seconds if self.state.last else self.started) > 2 or self.state.lost:
-                return self.stop(now, "Local estimator is invalid.", status="aborted")
-            if self.task is None and now - self.task_started >= self.course.tasks[self.index]["timeout_s"]:
-                self._begin(now)
-                return self._fallback(now, "Task inputs never became ready.")
-            return Command(status="holding", reason="Waiting for fresh local pose and perception.")
+        if (self.phase == "search" and self.search is not None
+                and now - self.search_started >= raw["search_timeout_s"]):
+            return self._fallback(now, "Search timed out.")
+        status = self.last_estimator = self.state.status(now)
+        if status.hold or not self.memory.current(now):
+            return self._hold(now, status)
+        self.hold_since = None
         if self.task is None:
             self._begin(now)
         demand = self._demand(now, dt)
@@ -238,27 +355,41 @@ class Mission:
         if demand.target is not None:
             dx, dy = demand.target[0] - pose.x, demand.target[1] - pose.y
             remaining, heading = math.hypot(dx, dy), math.degrees(math.atan2(dx, dy))
-        cap = self.course.raw["search_thrust"] if self.phase == "search" else self.course.raw["cruise_thrust"]
+        cap = raw["search_thrust"] if self.phase == "search" else raw["cruise_thrust"]
         if demand.slow:
-            cap = min(ACQUIRE_MAX_THRUST, cap)
+            cap = min(self.gains.acquire_max_thrust, cap)
+        if status.slow:
+            cap = min(raw["estimator_slow_thrust"], cap)
         slowdown = 2 * remaining if remaining is not None and (self.phase != "execute" or demand.slow) else None
-        return self.guide.steer(heading, pose.heading_deg, self.state.speed_mps, dt,
-                                distance=slowdown,
-                                forward_limit=cap)
+        command = self.guide.steer(heading, pose.heading_deg, self.state.speed_mps, dt,
+                                   distance=slowdown, forward_limit=cap)
+        if status.slow:
+            self._log("slow", now, "Mission %s slowing: %s", self.run_id, status.reason)
+            command = replace(command, reason=status.reason)
+        return command
 
     def record_command(self, now, command, outputs):
         self.last_command = command
+        status = self.last_estimator
         self._record(now, "mission_command", valid=self.last_tick_valid and self.active,
                      task=self.task_name, phase=self.phase, gps_free=self.gps_free,
                      requested=[command.left, command.right], status=command.status, reason=command.reason,
+                     velocity=None if command.surge_mps is None else [command.surge_mps, command.yaw_rate_radps],
                      outputs=outputs, inputs=list(self.inputs.values()), pose=list(self.state.pose.xy),
-                     heading_deg=self.state.pose.heading_deg)
+                     heading_deg=self.state.pose.heading_deg,
+                     estimator=None if status is None else {
+                         "valid": status.valid, "slow": status.slow, "hold": status.hold,
+                         "position_sigma_m": status.position_sigma_m, "heading_sigma_rad": status.heading_sigma_rad})
 
     def status_snapshot(self):
+        status = self.last_estimator
         return {"run_id": self.run_id, "active": self.active, "status": self.status, "reason": self.reason,
                 "task": self.task_name, "phase": self.phase, "gps_free": self.gps_free,
                 "command_status": self.last_command.status if self.last_command else "pending",
                 "command_reason": self.last_command.reason if self.last_command else None,
                 "simulated": self.simulated, "dock_m": self.memory.dock,
                 "pose": {"x_m": self.state.pose.x, "y_m": self.state.pose.y,
-                         "heading_deg": self.state.pose.heading_deg}}
+                         "heading_deg": self.state.pose.heading_deg},
+                "estimator": None if status is None else {
+                    "valid": status.valid, "slow": status.slow, "hold": status.hold,
+                    "position_sigma_m": status.position_sigma_m, "heading_sigma_rad": status.heading_sigma_rad}}

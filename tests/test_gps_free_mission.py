@@ -1,5 +1,7 @@
 import io
 import json
+import math
+import os
 from dataclasses import replace
 from http.client import HTTPConnection
 from pathlib import Path
@@ -15,7 +17,7 @@ from roboat.autonomy.pilot_mission import flush_evidence, run_local_mission
 from roboat.competition.scoring import score_records
 from roboat.core.records import Record, read_records, write_record
 from roboat.localization.course_memory import CourseMemory
-from roboat.localization.local_state import LocalPose, LocalState
+from roboat.localization.local_state import EstimatorLimits, LocalPose, LocalState
 from roboat.missions.behaviors import Gate, Search, Slalom
 from roboat.missions.mission_config import CONFIG, load_course
 from roboat.missions.runner import Mission
@@ -38,7 +40,7 @@ class EstimatorTests(unittest.TestCase):
     def gyro(self, sequence, now, yaw=0):
         return self.state.gyro(yaw_record("imu", "test", sequence, now, yaw))
 
-    def test_full_rate_trapezoidal_turn_and_midpoint_dead_reckoning(self):
+    def test_full_rate_trapezoidal_turn_and_lagged_thrust_model(self):
         self.state.thrust = 0.5
         self.assertTrue(self.gyro(0, 0, 0))
         for i in range(1, 401):
@@ -47,9 +49,18 @@ class EstimatorTests(unittest.TestCase):
         self.assertFalse(self.gyro(400, 1, 90))
         self.assertAlmostEqual(self.state.pose.heading_deg, 90)
         self.assertAlmostEqual(self.state.pose_at(0.5).heading_deg, 22.5)
-        self.assertGreater(self.state.pose.x, 0.39)
-        self.assertGreater(self.state.pose.y, 0.69)
-        self.assertEqual(self.state.speed_mps, 0.9)
+        # Reference: first-order surge lag toward the thrust table, heading 90 t^2 degrees clockwise.
+        thrust = self.state.ekf.thrust
+        x = y = 0.0
+        for i in range(1, 40001):
+            t = (i - 0.5) / 40000
+            speed = thrust.target_surge_mps(0.5) * -math.expm1(-t / thrust.speed_time_constant_s)
+            heading = math.radians(90 * t * t)
+            x += speed * math.sin(heading) / 40000
+            y += speed * math.cos(heading) / 40000
+        self.assertAlmostEqual(self.state.pose.x, x, delta=0.01)
+        self.assertAlmostEqual(self.state.pose.y, y, delta=0.01)
+        self.assertAlmostEqual(self.state.speed_mps, 0.9, places=3)
         self.assertFalse(self.state.valid(1.251))
 
     def test_bad_gyro_gap_or_restart_requires_a_new_origin(self):
@@ -66,11 +77,61 @@ class EstimatorTests(unittest.TestCase):
         self.gyro(0, 0, 100)
         self.assertTrue(self.state.magnetometer(357, 0))
         self.gyro(1, 0.1, 100)
-        self.assertTrue(self.state.magnetometer(1, 0.1))
-        self.assertAlmostEqual(self.state.pose.heading_deg, 9.85)
+        self.assertAlmostEqual(self.state.pose.heading_deg, 10)
+        self.assertTrue(self.state.magnetometer(1, 0.1))  # 4 degrees from launch.
+        self.assertTrue(4 < self.state.pose.heading_deg < 10)
+        self.gyro(2, 0.2, 0)
+        before = self.state.pose
         self.assertFalse(self.state.magnetometer(180, 0.2))
+        self.assertEqual(self.state.pose, before)
+        # A reading ahead of the gyro waits for the gyro and is fused at its own capture time.
+        self.assertTrue(self.state.magnetometer(1, 0.25))
+        self.assertEqual(self.state.stats["heading_updates"], 2)  # Launch reading and the 0.1 s reading.
+        self.gyro(3, 0.3, 0)
+        self.assertEqual(self.state.stats["heading_updates"], 3)
 
-    def test_memory_associates_once_and_corrects_translation(self):
+    def test_late_measurements_rewind_to_their_capture_time(self):
+        def run(order):
+            state = LocalState(self.course.speed, 0)
+            state.set_thrust(0.4, 0)
+            for i in range(0, 41):
+                state.gyro(yaw_record("imu", "test", i, i / 40, 20))
+                if order == "aligned" and i == 30:
+                    state.set_thrust(0.2, 0.75)
+                    state.observe_buoy(0.75, 1.0, 5.0, (1.5, 5.6), landmark_sigma_m=0.1)
+            if order == "late":
+                state.observe_buoy(0.75, 1.0, 5.0, (1.5, 5.6), landmark_sigma_m=0.1)
+                state.set_thrust(0.2, 0.75)
+            return state
+
+        aligned, late = run("aligned"), run("late")
+        for a, b in zip(aligned.ekf.state, late.ekf.state):
+            self.assertAlmostEqual(a, b, places=12)
+        self.assertGreater(late.stats["rewinds"], 0)
+        self.assertEqual(late.stats["buoy_updates"], 1)
+        self.assertFalse(late.observe_buoy(-1.0, 1.0, 5.0, (1.5, 5.6)))  # Older than the rewind window.
+
+    def test_status_slows_on_ekf_invalid_and_holds_above_the_uncertainty_limit(self):
+        state = LocalState(self.course.speed, 0, limits=EstimatorLimits(3.0, 0.8))
+        state.gyro(yaw_record("imu", "test", 0, 0, 0))
+        self.assertEqual((state.status(0).hold, state.status(0).slow), (False, False))
+        state.set_thrust(0.6, 0)
+        flags = []
+        for i in range(1, 601):  # Dead reckoning only: uncertainty grows without buoys.
+            state.gyro(yaw_record("imu", "test", i, i / 10, 0))
+            status = state.status(i / 10)
+            flags.append((status.slow, status.hold))
+            if status.hold:
+                break
+        first_slow = flags.index((True, False))
+        self.assertGreater(first_slow, 0)
+        self.assertEqual(flags[-1], (False, True))
+        self.assertLess(first_slow, len(flags) - 1)
+        self.assertFalse(state.valid(len(flags) / 10))
+        self.assertGreater(status.position_sigma_m, 3.0)
+        self.assertIn("uncertainty", status.reason)
+
+    def test_memory_feeds_confirmed_buoys_to_the_ekf_once_per_frame(self):
         memory = CourseMemory()
         for i in range(3):
             now = i / 10
@@ -82,17 +143,53 @@ class EstimatorTests(unittest.TestCase):
         self.assertNotEqual(red.id, green.id)
         self.assertEqual(red.sightings, 3)
         self.assertTrue(red.confirmed)
-        self.state.correct(0.5, 0.3)
-        self.gyro(3, 0.3)
-        memory.observe(chart(3, 0.3, ("red", 1, 6)), self.state, 0.3)
-        self.assertAlmostEqual(self.state.pose.x, 0.4)
-        self.assertAlmostEqual(self.state.pose.y, 0.24)
+        self.assertEqual(self.state.stats["buoy_updates"], 0)
+
+        # The thrust model says the boat moves, but the buoy stays put: re-observations hold the pose.
+        twin = LocalState(self.course.speed, 0)
+        for i in range(3):
+            twin.gyro(yaw_record("imu", "test", i, i / 10, 0))
+        for state in (self.state, twin):
+            state.set_thrust(0.5, 0.2)
+        for i in range(3, 15):
+            now = i / 10
+            self.gyro(i, now)
+            twin.gyro(yaw_record("imu", "test", i, now, 0))
+            memory.observe(chart(i, now, ("red", 1, 6)), self.state, now)
+        self.assertGreater(self.state.stats["buoy_updates"], 8)
+        self.assertGreater(twin.pose.y, 0.8)
+        self.assertLess(abs(self.state.pose.y), twin.pose.y - 0.25)
+        frozen = red.xy
+        memory.observe(chart(15, 1.5, ("red", 1, 3)), self.state, 1.5)
+        self.assertEqual(red.xy, frozen)  # Established tracks no longer follow the pose.
         self.assertGreater(red.confidence, green.confidence)
-        self.assertFalse(memory.observe(chart(4, 0.4, valid=False), self.state, 0.4))
-        self.assertFalse(memory.current(0.4))
+        self.assertFalse(memory.observe(chart(16, 1.6, valid=False), self.state, 1.6))
+        self.assertFalse(memory.current(1.6))
         self.assertEqual(memory.seen("red", 3), [])
         self.assertIn(red.id, memory.buoys)
         self.assertEqual(memory.dock, (0, 0))
+
+    def test_republished_camera_frame_is_fused_once(self):
+        memory = CourseMemory()
+
+        def fused(sequence, now, frame):
+            buoy = {"kind": "buoy", "color": "red", "starboard_m": 1, "ahead_m": 6, "range_source": "stereo",
+                    "cameras": ["zed_front"]}
+            inputs = [{"source": "zed_front", "sequence": frame, "capture_seconds": now, "revision": "test",
+                       "valid": True}]
+            return Record("camera-run", "camera", sequence, now, "test", "boat_map", True,
+                          {"objects": [buoy], "inputs": inputs})
+
+        for i in range(4):
+            self.gyro(i, i / 10)
+            memory.observe(fused(i, i / 10, i), self.state, i / 10)
+        self.assertEqual(self.state.stats["buoy_updates"], 1)
+        # A later map that republishes camera frame 3 adds no new evidence.
+        record = fused(4, 0.45, 3)
+        record.data["inputs"][0]["capture_seconds"] = 0.45
+        self.gyro(4, 0.5)
+        memory.observe(record, self.state, 0.5)
+        self.assertEqual(self.state.stats["duplicates"], 1)
 
     def test_rollover_reader_preserves_full_rate_sign_timing_and_provenance(self):
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "zed1-yaw.json"
@@ -220,12 +317,19 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(score["mission_evidence"]["command_sources"], ["course-camera", "virtual-mixer", "virtual-zed"])
 
     def test_100_seed_regression_per_behavior(self):
-        for scenario in ("gate", "slalom"):
+        workers = max(1, min(8, (os.cpu_count() or 1) - 1))
+        for scenario in ("gate", "slalom", "full"):
             with self.subTest(scenario=scenario):
-                result = suite(self.course, scenario, 100, 0, "test")
+                result = suite(self.course, scenario, 100, 0, "test", workers=workers)
                 self.assertEqual(result["outcomes"], {"passed": 100}, result["failures"])
                 self.assertEqual(result["contacts"], 0)
                 self.assertGreater(result["minimum_clearance_m"], 0)
+
+    def test_same_seed_gives_the_same_run(self):
+        first, second = (trial(self.course, 17, "slalom", emit=lambda _: None) for _ in range(2))
+        self.assertEqual(first, second)
+        self.assertEqual(suite(self.course, "gate", 3, 5, "test"), suite(self.course, "gate", 3, 5, "test", workers=2))
+
 
 class PilotMissionTests(unittest.TestCase):
     def setUp(self):

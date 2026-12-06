@@ -14,14 +14,17 @@ files=(
     roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py roboat/core/sensor_settings.py
     roboat/core/tuning.py roboat/perception/detector.py roboat/perception/types.py
     roboat/autonomy/goto.py roboat/autonomy/navigation.py roboat/autonomy/compass.py
-    roboat/autonomy/pilot_mission.py roboat/localization/local_state.py roboat/localization/course_memory.py
-    roboat/missions/mission_config.py roboat/missions/behaviors.py roboat/missions/runner.py
+    roboat/autonomy/pilot_mission.py roboat/autonomy/allocation.py roboat/localization/local_state.py
+    roboat/localization/course_memory.py roboat/localization/ekf.py roboat/localization/matrix.py roboat/localization/pose.py
+    roboat/missions/mission_config.py roboat/missions/behaviors.py roboat/missions/runner.py roboat/missions/tuning.py
     roboat/sensors/oak_preview.py roboat/sensors/oak_imu.py roboat/sensors/zed_hid_imu.py
     roboat/simulation/virtual_vessel.py roboat/telemetry/gcs_sources.py
     roboat/simulation/course.py roboat/simulation/autonomy.py
     config/sensor-mounts.json
     config/autonomy-course.json config/autonomy-speed.json config/roboat-hull-reported.json
     config/buoy-colors.json config/tuning/perception.schema.json config/tuning/ekf.schema.json
+    config/ekf.json config/thrust-speed.json config/guidance.json
+    config/tuning/autonomy.schema.json config/tuning/guidance.schema.json
     web/index.html web/app.js web/bindings.js web/dashboard.js web/style.css
     web/gcs-shell.js web/gcs-client.js web/gcs-testing.js web/gcs-sensors.js web/gcs-mounts.js web/gcs-compass.js web/gcs-automation.js
     web/gcs-sensor-settings.js web/gcs-tuning.js

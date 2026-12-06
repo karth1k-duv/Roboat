@@ -12,8 +12,18 @@ from roboat.localization.ekf import EkfConfig, LocalEKF, ThrustSpeedConfig, buoy
 from roboat.localization.pose import wrap_angle
 
 
-CONFIG = EkfConfig.load()
-THRUST = ThrustSpeedConfig.load()
+# The filter checks use fixed noise settings so tuning config/ekf.json cannot weaken them.
+CONFIG = EkfConfig(
+    initial_position_sigma_m=0.20, initial_heading_sigma_rad=0.08, initial_surge_sigma_mps=0.20,
+    initial_bias_sigma_radps=0.04, position_walk_m_per_sqrt_s=0.035, gyro_noise_rad_per_sqrt_s=0.016,
+    surge_walk_mps_per_sqrt_s=0.12, bias_walk_radps_per_sqrt_s=0.003, buoy_range_sigma_m=0.25,
+    buoy_bearing_sigma_rad=0.06, heading_sigma_rad=0.10, speed_sigma_mps=0.15, buoy_gate_chi2=13.815510558,
+    heading_gate_chi2=10.827566171, speed_gate_chi2=10.827566171, min_buoy_range_m=0.15, max_predict_step_s=0.25,
+    max_prediction_age_s=0.25, max_position_correction_age_s=12.0, max_position_sigma_m=2.0,
+    max_heading_sigma_rad=0.5,
+)
+# A fixed lagged table with a deadband keeps these filter checks independent of the editable file.
+THRUST = ThrustSpeedConfig(1.2, ((-1., -1.), (-0.2, 0.), (0., 0.), (0.2, 0.), (0.5, 0.85), (1., 2.1)))
 
 
 def boat_coordinates(state, landmark):
@@ -56,6 +66,34 @@ class EkfTests(unittest.TestCase):
             for landmark in ((-3., 0.), (4.8, 2.4), (0.3, -6.)):
                 self.check_jacobian(lambda value: buoy_model(value, landmark, 0.15), state, {1})
 
+    def test_repository_files_load_and_inverse_thrust_round_trips(self):
+        bundled = ThrustSpeedConfig.load()
+        self.assertEqual(bundled.calibration, "placeholder_simulation_only")
+        self.assertIsInstance(EkfConfig.load(), EkfConfig)
+        for thrust in (-1, -0.7, -0.01, 0, 0.05, 0.36, 0.62, 1):
+            self.assertAlmostEqual(bundled.thrust_for_surge(bundled.target_surge_mps(thrust)), thrust)
+        # A deadband inverts to its edge, so a small requested speed still moves the boat.
+        self.assertAlmostEqual(THRUST.thrust_for_surge(0.01), 0.2 + 0.3 * 0.01 / 0.85)
+        self.assertAlmostEqual(THRUST.thrust_for_surge(-0.5), -0.6)
+        self.assertEqual((THRUST.thrust_for_surge(9), THRUST.thrust_for_surge(-9), THRUST.thrust_for_surge(0)),
+                         (1.0, -1.0, 0.0))
+        with self.assertRaises(ValueError):
+            replace(THRUST, calibration="guess")
+
+    def test_snapshot_restore_replays_identically(self):
+        ekf = LocalEKF(CONFIG, THRUST)
+        ekf.initialize(0.)
+        ekf.predict(0.1, 0.2, 0.5)
+        saved = ekf.snapshot()
+        ekf.predict(0.2, 0.2, 0.5)
+        self.assertTrue(ekf.update_buoy(0.2, starboard_m=-1., ahead_m=5., landmark_m=(5., 1.)))
+        first = ekf.estimate(0.2)
+        ekf.restore(saved)
+        self.assertEqual(ekf.capture_seconds, 0.1)
+        ekf.predict(0.2, 0.2, 0.5)
+        ekf.update_buoy(0.2, starboard_m=-1., ahead_m=5., landmark_m=(5., 1.))
+        self.assertEqual(ekf.estimate(0.2), first)
+
     def test_config_validation_and_thrust_lag(self):
         self.assertAlmostEqual(THRUST.target_surge_mps(0.35), 0.425)
         self.assertEqual(THRUST.target_surge_mps(-1), -1.0)
@@ -78,7 +116,7 @@ class EkfTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         config.load(path)
 
-        ekf = LocalEKF()
+        ekf = LocalEKF(CONFIG, THRUST)
         ekf.initialize(0.)
         ekf.predict(0.125, 0., -1.)
         estimate = ekf.estimate(0.125)
@@ -89,7 +127,7 @@ class EkfTests(unittest.TestCase):
 
     def test_turning_track_converges_and_estimates_bias_from_buoys(self):
         rng = random.Random(6203)
-        ekf = LocalEKF()
+        ekf = LocalEKF(CONFIG, THRUST)
         ekf.initialize(0.)
         truth = (0., 0., 0., 0., 0.052)
         landmarks = [(6., 3.), (2., -7.), (-5., 3.)]
@@ -117,7 +155,7 @@ class EkfTests(unittest.TestCase):
         self.assertLess(abs(estimate.state[4] - truth[4]), 0.012)
 
     def test_outliers_and_degenerate_buoys_leave_state_unchanged(self):
-        ekf = LocalEKF()
+        ekf = LocalEKF(CONFIG, THRUST)
         ekf.initialize(10.)
         before = ekf.estimate(10.)
         self.assertFalse(ekf.update_buoy(10., starboard_m=80., ahead_m=9., landmark_m=(9., 0.)))
@@ -128,7 +166,7 @@ class EkfTests(unittest.TestCase):
         self.assertEqual(ekf.estimate(10.), before)
 
     def test_wrapping_and_boat_map_record(self):
-        ekf = LocalEKF()
+        ekf = LocalEKF(CONFIG, THRUST)
         ekf.initialize(0.)
         ekf.predict(0.125, (math.pi - 0.02) / 0.125, 0.)
         self.assertTrue(ekf.update_heading(0.125, -math.pi + 0.02))
@@ -151,7 +189,7 @@ class EkfTests(unittest.TestCase):
         self.assertEqual(len(output["data"]["covariance"]), 5)
 
     def test_freshness_optional_measurements_and_reset(self):
-        ekf = LocalEKF(replace(CONFIG, max_position_correction_age_s=0.5))
+        ekf = LocalEKF(replace(CONFIG, max_position_correction_age_s=0.5), THRUST)
         self.assertIsNone(ekf.estimate(0.))
         ekf.initialize(0.)
         self.assertIsNone(ekf.estimate(0.).correction_age_s)
@@ -179,7 +217,8 @@ class EkfTests(unittest.TestCase):
         self.assertEqual(ekf.estimate(1.).state, (0.,) * 5)
 
     def test_covariance_guard_does_not_publish_overflow(self):
-        ekf = LocalEKF(replace(CONFIG, initial_position_sigma_m=1.3e154, position_walk_m_per_sqrt_s=1.3e154))
+        ekf = LocalEKF(replace(CONFIG, initial_position_sigma_m=1.3e154, position_walk_m_per_sqrt_s=1.3e154),
+                       THRUST)
         ekf.initialize(0.)
         before = ekf.estimate(0.)
         with self.assertRaises(ArithmeticError):
@@ -187,7 +226,7 @@ class EkfTests(unittest.TestCase):
         self.assertEqual(ekf.estimate(0.), before)
 
     def test_long_run_has_symmetric_positive_definite_covariance(self):
-        ekf = LocalEKF()
+        ekf = LocalEKF(CONFIG, THRUST)
         ekf.initialize(0.)
         for tick in range(1, 12001):
             stamp = tick / 400

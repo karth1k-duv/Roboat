@@ -11,6 +11,7 @@ from roboat.localization.pose import CONVENTION, finite, wrap_angle
 
 _CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 State = tuple[float, float, float, float, float]
+CALIBRATIONS = ("placeholder_simulation_only", "practice_measured")
 Point = tuple[float, float]
 
 
@@ -83,9 +84,12 @@ class EkfConfig:
 class ThrustSpeedConfig:
     speed_time_constant_s: float
     points: tuple[Point, ...]
+    calibration: str = "placeholder_simulation_only"
 
     def __post_init__(self) -> None:
         _positive(self.speed_time_constant_s, "speed_time_constant_s")
+        if self.calibration not in CALIBRATIONS:
+            raise ValueError(f"Thrust calibration must be one of {', '.join(CALIBRATIONS)}.")
         if not isinstance(self.points, tuple) or any(
             not isinstance(point, tuple) or len(point) != 2 for point in self.points
         ):
@@ -100,14 +104,17 @@ class ThrustSpeedConfig:
     @classmethod
     def load(cls, path: str | Path = _CONFIG_DIR / "thrust-speed.json") -> "ThrustSpeedConfig":
         data = _config_object(path)
-        if data.keys() != {"speed_time_constant_s", "points"} or not isinstance(data["points"], list):
+        if (not {"speed_time_constant_s", "points"} <= data.keys()
+                or data.keys() - {"speed_time_constant_s", "points", "calibration"}
+                or not isinstance(data["points"], list)):
             raise ValueError("Thrust config requires speed_time_constant_s and a points array.")
         points = []
         for row in data["points"]:
             if not isinstance(row, dict) or row.keys() != {"thrust_fraction", "surge_mps"}:
                 raise ValueError("Each thrust point requires thrust_fraction and surge_mps.")
             points.append((row["thrust_fraction"], row["surge_mps"]))
-        return cls(data["speed_time_constant_s"], tuple(points))
+        return cls(data["speed_time_constant_s"], tuple(points),
+                   data.get("calibration", "placeholder_simulation_only"))
 
     def target_surge_mps(self, thrust_fraction: float) -> float:
         thrust = finite(thrust_fraction, "thrust_fraction")
@@ -118,6 +125,19 @@ class ThrustSpeedConfig:
                 weight = (thrust - low) / (high - low)
                 return (1 - weight) * slow + weight * fast
         raise AssertionError("Validated thrust table must cover the command range.")
+
+    def thrust_for_surge(self, surge_mps: float) -> float:
+        """Invert the steady-state table, compensating a deadband with its edge thrust."""
+        surge = finite(surge_mps, "surge_mps")
+        if surge == 0:
+            return 0.0
+        points = self.points if surge > 0 else tuple((-t, -v) for t, v in reversed(self.points))
+        magnitude = abs(surge)
+        for (low, slow), (high, fast) in zip(points, points[1:]):
+            if low >= 0 and slow < magnitude <= fast:
+                weight = (magnitude - slow) / (fast - slow)
+                return (1 if surge > 0 else -1) * ((1 - weight) * low + weight * high)
+        return 1.0 if surge > 0 else -1.0
 
 
 def predict_model(
@@ -232,22 +252,61 @@ class LocalEKF:
         target = self.thrust.target_surge_mps(thrust_fraction)
         predicted, jacobian = predict_model(self._state, finite(gyro_yaw_rate_radps, "gyro_yaw_rate_radps"),
                                            target, dt_s, self.thrust.speed_time_constant_s)
-        covariance = matrix.multiply(matrix.multiply(jacobian, self._covariance), matrix.transpose(jacobian))
+        # F P F^T using the Jacobian's fixed sparsity: rows 0-1 are dense, rows 2-4 are nearly identity.
+        (_, _, a02, a03, a04), (_, _, a12, a13, a14) = jacobian[0], jacobian[1]
+        decay = jacobian[3][3]
+        p0, p1, p2, p3, p4 = self._covariance
+        rows = (
+            [p0[k] + a02 * p2[k] + a03 * p3[k] + a04 * p4[k] for k in range(5)],
+            [p1[k] + a12 * p2[k] + a13 * p3[k] + a14 * p4[k] for k in range(5)],
+            [p2[k] - dt_s * p4[k] for k in range(5)],
+            [decay * value for value in p3],
+            p4,
+        )
+        covariance = [[m0 + a02 * m2 + a03 * m3 + a04 * m4, m1 + a12 * m2 + a13 * m3 + a14 * m4,
+                       m2 - dt_s * m4, decay * m3, m4] for m0, m1, m2, m3, m4 in rows]
         for index, variance_rate in enumerate(self._process_variance):
             covariance[index][index] += variance_rate * dt_s
         self._set_posterior(predicted, covariance)
         self._capture_seconds = capture_seconds
 
+    def snapshot(self) -> tuple:
+        """Return an immutable copy of the filter for capture-time rewinds."""
+        return (self._capture_seconds, self._start_seconds, self._correction_seconds,
+                self._position_correction_seconds, self._state, tuple(tuple(row) for row in self._covariance))
+
+    def restore(self, snapshot: tuple) -> None:
+        (self._capture_seconds, self._start_seconds, self._correction_seconds,
+         self._position_correction_seconds, self._state, covariance) = snapshot
+        self._covariance = [list(row) for row in covariance]
+
+    @property
+    def capture_seconds(self) -> float | None:
+        return self._capture_seconds
+
+    @property
+    def state(self) -> State:
+        return self._state
+
     def _at_epoch(self, capture_seconds: float) -> bool:
         return _time(capture_seconds) == self._capture_seconds
 
-    def update_buoy(self, capture_seconds: float, *, starboard_m: float, ahead_m: float, landmark_m: Point) -> bool:
-        """Correct from an associated buoy with a known, fixed local position."""
+    def update_buoy(self, capture_seconds: float, *, starboard_m: float, ahead_m: float, landmark_m: Point,
+                    landmark_sigma_m: float = 0.0) -> bool:
+        """Correct from an associated buoy at a known local position.
+
+        landmark_sigma_m is the isotropic 1-sigma of that position. It is added to the
+        measurement noise through the landmark Jacobian, so a mapped buoy whose position
+        shares the boat's earlier errors does not make the filter overconfident.
+        """
         if not self._at_epoch(capture_seconds):
             return False
         starboard = finite(starboard_m, "starboard_m")
         ahead = finite(ahead_m, "ahead_m")
         landmark = (finite(landmark_m[0], "landmark x_m"), finite(landmark_m[1], "landmark y_m"))
+        landmark_variance = finite(landmark_sigma_m, "landmark_sigma_m") ** 2
+        if landmark_sigma_m < 0 or not isfinite(landmark_variance):
+            raise ValueError("landmark_sigma_m must be a nonnegative finite number.")
         distance = hypot(starboard, ahead)
         config = self.config
         expected = buoy_model(self._state, landmark, config.min_buoy_range_m)
@@ -255,8 +314,11 @@ class LocalEKF:
             return False
         (expected_range, expected_bearing), jacobian = expected
         innovation = [distance - expected_range, wrap_angle(atan2(-starboard, ahead) - expected_bearing)]
+        # The landmark Jacobian is the negative position Jacobian; its sign cancels in J S J^T.
+        position = [row[:2] for row in jacobian]
+        extra = [[landmark_variance * (a[0] * b[0] + a[1] * b[1]) for b in position] for a in position]
         accepted = self._correct(innovation, jacobian, [config.buoy_range_sigma_m, config.buoy_bearing_sigma_rad],
-                                 config.buoy_gate_chi2)
+                                 config.buoy_gate_chi2, extra)
         if accepted:
             self._position_correction_seconds = capture_seconds
         return accepted
@@ -292,13 +354,16 @@ class LocalEKF:
         return self._correct([residual], [[0., 0., 0., 1., 0.]], [self.config.speed_sigma_mps],
                              self.config.speed_gate_chi2)
 
-    def _correct(self, innovation: list[float], jacobian: matrix.Matrix, sigmas: list[float], gate: float) -> bool:
+    def _correct(self, innovation: list[float], jacobian: matrix.Matrix, sigmas: list[float], gate: float,
+                 extra_noise: matrix.Matrix | None = None) -> bool:
         covariance = self._covariance
         pht = matrix.multiply(covariance, matrix.transpose(jacobian))
         innovation_covariance = matrix.multiply(jacobian, pht)
-        variances = [sigma * sigma for sigma in sigmas]
-        for index, variance in enumerate(variances):
-            innovation_covariance[index][index] += variance
+        noise = matrix.diagonal([sigma * sigma for sigma in sigmas])
+        if extra_noise is not None:
+            noise = [[a + b for a, b in zip(left, right)] for left, right in zip(noise, extra_noise)]
+        innovation_covariance = [[a + b for a, b in zip(left, right)]
+                                 for left, right in zip(innovation_covariance, noise)]
         factor = matrix.cholesky(matrix.symmetric(innovation_covariance))
         solved = matrix.solve_cholesky(factor, innovation)
         distance2 = sum(a * b for a, b in zip(innovation, solved))
@@ -315,8 +380,7 @@ class LocalEKF:
         residual_map = [[float(row == col) - value for col, value in enumerate(line)]
                         for row, line in enumerate(kh)]
         propagated = matrix.multiply(matrix.multiply(residual_map, covariance), matrix.transpose(residual_map))
-        gain_r = [[value * variance for value, variance in zip(row, variances)] for row in gain]
-        added = matrix.multiply(gain_r, matrix.transpose(gain))
+        added = matrix.multiply(matrix.multiply(gain, noise), matrix.transpose(gain))
         updated = [[a + b for a, b in zip(left, right)] for left, right in zip(propagated, added)]
         self._set_posterior(corrected, updated)
         self._correction_seconds = self._capture_seconds
@@ -325,7 +389,10 @@ class LocalEKF:
     def _set_posterior(self, state: State, covariance: matrix.Matrix) -> None:
         if not all(isfinite(value) for value in state):
             raise ArithmeticError("EKF state must be finite.")
-        covariance = matrix.symmetric(covariance)
+        for row in range(5):
+            line = covariance[row]
+            for col in range(row):
+                line[col] = covariance[col][row] = 0.5 * line[col] + 0.5 * covariance[col][row]
         matrix.cholesky(covariance)
         self._state, self._covariance = state, covariance
 

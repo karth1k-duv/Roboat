@@ -1,16 +1,27 @@
-"""Validated, versioned practice course, hull and dead-reckoning configuration."""
+"""Validated, versioned practice course, hull, thrust model and mission tunables."""
 
 from dataclasses import dataclass
 import json
 from pathlib import Path
 
 from roboat.autonomy.goto import finite
+from roboat.localization.ekf import ThrustSpeedConfig
 from roboat.localization.local_state import SpeedTable
 
 
 CONFIG = Path(__file__).resolve().parents[2] / "config"
 TASK_NUMBERS = {"gate": 1, "slalom": 2, "challenge_3": 3, "identify": 4, "deploy": 5,
                 "launch": 6, "recover": 7, "return": 9}
+# Optional top-level tunables: default and inclusive range. Older field files omit them.
+OPTIONAL = {
+    "association_gate_m": (1.15, 0.2, 5),
+    "mission_timeout_s": (600, 10, 3600),
+    "input_hold_timeout_s": (10, 0.5, 120),
+    "search_timeout_s": (120, 1, 300),
+    "estimator_hold_position_sigma_m": (3.0, 0.1, 50),
+    "estimator_hold_heading_sigma_rad": (0.8, 0.01, 3.15),
+    "estimator_slow_thrust": (0.22, 0.05, 1),
+}
 
 
 def require(test, label):
@@ -23,7 +34,7 @@ def number(value, low, high):
 
 
 def document(path):
-    with path.open("rb") as stream:
+    with Path(path).open("rb") as stream:
         data = stream.read(32769)
     require(len(data) <= 32768, "file size")
     raw = json.loads(data)
@@ -38,17 +49,18 @@ class Course:
     beam: float
     hull_id: str
     speed: SpeedTable
+    thrust: ThrustSpeedConfig | None = None
 
     @property
     def tasks(self):
         return self.raw["tasks"]
 
 
-def load_course(course_path=CONFIG / "autonomy-course.json", speed_path=CONFIG / "autonomy-speed.json",
-                hull_path=CONFIG / "roboat-hull-reported.json"):
-    raw, speed, hull = map(document, (course_path, speed_path, hull_path))
-    for data in (raw, speed):
-        require(type(data.get("version")) is int and data["version"] >= 1, "version")
+def validate_raw(raw, length, beam):
+    """Check a course document against the hull and fill optional defaults. Returns a new dict."""
+    require(isinstance(raw, dict), "expected an object")
+    raw = dict(raw)
+    require(type(raw.get("version")) is int and raw["version"] >= 1, "version")
     require(raw.get("gps_free") is True, "gps_free must be true")
     require(type(raw.get("magnetometer")) is bool, "magnetometer")
     for key in ("course_id", "verification"):
@@ -58,17 +70,10 @@ def load_course(course_path=CONFIG / "autonomy-course.json", speed_path=CONFIG /
     require(number(raw.get("search_thrust"), 0.05, min(0.4, raw["thrust_limit"])), "search thrust")
     require(number(raw.get("search_spacing_m"), 0.5, 20), "search spacing")
     require(number(raw.get("buoy_radius_m"), 0.01, 2), "buoy radius")
-    length, beam = hull.get("length_m"), hull.get("beam_m")
-    require(number(length, 0.1, 10) and number(beam, 0.1, length), "hull dimensions")
-    require(isinstance(hull.get("profile_id"), str) and hull["profile_id"], "hull profile")
-
-    points = speed.get("points")
-    require(speed.get("calibration") in ("placeholder_simulation_only", "practice_measured"), "speed calibration")
-    require(isinstance(points, list) and 2 <= len(points) <= 32, "speed points")
-    require(all(isinstance(p, list) and len(p) == 2 and number(p[0], 0, 1) and number(p[1], 0, 10)
-                for p in points), "speed points")
-    require(points[0] == [0, 0] and points[-1][0] == 1 and points[-1][1] > 0
-            and all(a < b and u <= v for (a, u), (b, v) in zip(points, points[1:])), "speed interpolation")
+    for key, (default, low, high) in OPTIONAL.items():
+        raw.setdefault(key, default)
+        require(number(raw[key], low, high), key.replace("_", " "))
+    require(raw["estimator_slow_thrust"] <= raw["thrust_limit"], "estimator slow thrust above thrust limit")
 
     tasks = raw.get("tasks")
     require(isinstance(tasks, list) and 1 <= len(tasks) <= len(TASK_NUMBERS), "tasks")
@@ -104,5 +109,37 @@ def load_course(course_path=CONFIG / "autonomy-course.json", speed_path=CONFIG /
             require(isinstance(waypoints, list) and len(waypoints) <= 20 and all(
                 isinstance(p, list) and len(p) == 2 and all(number(v, -200, 200) for v in p) for p in waypoints
             ) and number(task.get("dock_radius_m"), 0.2, 3), "return")
-    return Course(raw, length, beam, hull["profile_id"],
-                  SpeedTable(speed["version"], speed["calibration"], tuple(map(tuple, points))))
+    return raw
+
+
+def load_hull(path=CONFIG / "roboat-hull-reported.json"):
+    hull = document(path)
+    length, beam = hull.get("length_m"), hull.get("beam_m")
+    require(number(length, 0.1, 10) and number(beam, 0.1, length), "hull dimensions")
+    require(isinstance(hull.get("profile_id"), str) and hull["profile_id"], "hull profile")
+    return length, beam, hull["profile_id"]
+
+
+def load_course(course_path=CONFIG / "autonomy-course.json", speed_path=CONFIG / "autonomy-speed.json",
+                hull_path=CONFIG / "roboat-hull-reported.json", thrust_path=CONFIG / "thrust-speed.json"):
+    raw, speed = map(document, (course_path, speed_path))
+    length, beam, hull_id = load_hull(hull_path)
+    require(type(speed.get("version")) is int and speed["version"] >= 1, "version")
+    raw = validate_raw(raw, length, beam)
+
+    points = speed.get("points")
+    require(speed.get("calibration") in ("placeholder_simulation_only", "practice_measured"), "speed calibration")
+    require(isinstance(points, list) and 2 <= len(points) <= 32, "speed points")
+    require(all(isinstance(p, list) and len(p) == 2 and number(p[0], 0, 1) and number(p[1], 0, 10)
+                for p in points), "speed points")
+    require(points[0] == [0, 0] and points[-1][0] == 1 and points[-1][1] > 0
+            and all(a < b and u <= v for (a, u), (b, v) in zip(points, points[1:])), "speed interpolation")
+    try:
+        thrust = ThrustSpeedConfig.load(thrust_path)
+    except (OSError, ValueError, TypeError) as error:
+        raise ValueError(f"Invalid mission configuration: thrust model ({error}).") from error
+    # The estimator predicts with the thrust model, so Real time needs both tables measured.
+    calibration = (speed["calibration"] if thrust.calibration == "practice_measured"
+                   else "placeholder_simulation_only")
+    return Course(raw, length, beam, hull_id,
+                  SpeedTable(speed["version"], calibration, tuple(map(tuple, points))), thrust)

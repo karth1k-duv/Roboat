@@ -117,6 +117,33 @@ def _validate_value(field, value):
         raise ValueError(f"{label} needs 1 to {field['max_length']} characters.")
 
 
+def _check_autonomy(document):
+    from roboat.missions.mission_config import CONFIG as MISSION_CONFIG, load_hull, validate_raw
+
+    length, beam, _ = load_hull(MISSION_CONFIG / "roboat-hull-reported.json")
+    validate_raw(document, length, beam)
+
+
+def _check_guidance(document):
+    from roboat.autonomy.goto import GuidanceGains
+
+    GuidanceGains.from_mapping(document)
+
+
+def _check_ekf(document):
+    from dataclasses import fields
+
+    from roboat.localization.ekf import EkfConfig
+
+    names = {field.name for field in fields(EkfConfig)}
+    # Only the repository's EKF document maps onto the filter; other ekf sections are generic.
+    if names <= document.keys():
+        EkfConfig(**{name: document[name] for name in names})
+
+
+CONSUMER_CHECKS = {"autonomy": _check_autonomy, "guidance": _check_guidance, "ekf": _check_ekf}
+
+
 def _field(raw, base):
     required = {"key", "label", "unit", "type", "help", "live"}
     options = {
@@ -219,6 +246,12 @@ class Section:
             if not isinstance(document.pop("runtime", None), dict):
                 raise ValueError("Perception needs a runtime configuration.")
             parse_config(document)
+        elif self.id in CONSUMER_CHECKS:
+            # The consumer's own validation, so a save cannot break the next mission.
+            try:
+                CONSUMER_CHECKS[self.id](document)
+            except (TypeError, KeyError) as error:
+                raise ValueError(f"{self.label} values do not form a valid configuration.") from error
 
     def describe(self):
         return {"id": self.id, "label": self.label, "schema_version": self.version,

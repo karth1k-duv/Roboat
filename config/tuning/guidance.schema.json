@@ -1,0 +1,26 @@
+{
+  "id": "guidance",
+  "label": "Guidance",
+  "version": 1,
+  "defaults_file": "guidance.json",
+  "fields": [
+    {"key":"/heading_kp","label":"Heading gain","unit":"turn/half-turn","type":"number","min":0,"max":20,"step":"any","help":"Proportional turn per normalized heading error.","group":"Heading controller","live":true},
+    {"key":"/heading_ki","label":"Heading integral gain","unit":"1/s","type":"number","min":0,"max":5,"step":"any","help":"Integral turn per accumulated normalized heading error.","group":"Heading controller","live":true},
+    {"key":"/heading_kd","label":"Heading derivative gain","unit":"s","type":"number","min":0,"max":5,"step":"any","help":"Derivative turn on the low-passed heading error.","group":"Heading controller","live":true},
+    {"key":"/integral_limit","label":"Integral limit","unit":"half-turn·s","type":"number","min":0,"max":1,"step":"any","help":"Clamp for the accumulated heading error.","group":"Heading controller","live":true},
+    {"key":"/derivative_filter_s","label":"Derivative filter","unit":"s","type":"number","min":0,"max":2,"step":"any","help":"Low-pass time constant applied before the derivative term.","group":"Heading controller","live":true},
+    {"key":"/forward_ramp_per_s","label":"Forward ramp","unit":"fraction/s","type":"number","min":0.01,"max":5,"step":"any","help":"Fastest increase in forward thrust.","group":"Speed shaping","live":true},
+    {"key":"/turn_in_place_error_deg","label":"Turn-in-place error","unit":"°","type":"number","min":5,"max":180,"step":"any","help":"Above this heading error at low speed, stop forward thrust and turn.","group":"Speed shaping","live":true},
+    {"key":"/turn_in_place_speed_mps","label":"Turn-in-place speed","unit":"m/s","type":"number","min":0,"max":5,"step":"any","help":"Speed below which a large heading error stops forward thrust.","group":"Speed shaping","live":true},
+    {"key":"/slowdown_distance_m","label":"Slowdown distance","unit":"m","type":"number","min":0.1,"max":50,"step":"any","help":"Distance over which thrust tapers approaching a target.","group":"Speed shaping","live":true},
+    {"key":"/min_slowdown_fraction","label":"Minimum slowdown","unit":"fraction","type":"number","min":0,"max":1,"step":"any","help":"Lowest fraction of the thrust cap while tapering.","group":"Speed shaping","live":true},
+    {"key":"/acquire_max_thrust","label":"Blind and approach thrust","unit":"fraction","type":"number","min":0.05,"max":1,"step":"any","help":"Thrust cap for slow approach legs and the GPS heading-acquire leg.","group":"Go to point","live":true},
+    {"key":"/acquire_time_s","label":"Heading acquire time","unit":"s","type":"number","min":1,"max":120,"step":"any","help":"Go to point stops if no heading is found within this time.","group":"Go to point","live":true},
+    {"key":"/acquire_distance_m","label":"Heading acquire distance","unit":"m","type":"number","min":1,"max":100,"step":"any","help":"Go to point stops if no heading is found within this distance.","group":"Go to point","live":true},
+    {"key":"/no_progress_s","label":"No-progress timeout","unit":"s","type":"number","min":1,"max":300,"step":"any","help":"Go to point stops after this long without closing 0.5 m.","group":"Go to point","live":true},
+    {"key":"/arrival_hold_s","label":"Arrival hold","unit":"s","type":"number","min":0,"max":10,"step":"any","help":"Neutral hold inside the arrival radius before reporting arrival.","group":"Go to point","live":true},
+    {"key":"/yaw_rate_per_turn_radps","label":"Yaw rate at full turn","unit":"rad/s","type":"number","min":0.05,"max":10,"step":"any","help":"Allocation model: yaw rate at full differential thrust.","group":"Allocation","live":false},
+    {"key":"/forward_deadband","label":"Forward deadband","unit":"fraction","type":"number","min":0,"max":0.49,"step":"any","help":"Allocation output below this forward fraction becomes zero.","group":"Allocation","live":false},
+    {"key":"/turn_deadband","label":"Turn deadband","unit":"fraction","type":"number","min":0,"max":0.49,"step":"any","help":"Allocation output below this turn fraction becomes zero.","group":"Allocation","live":false}
+  ]
+}

@@ -29,15 +29,20 @@ def cholesky(matrix: Matrix) -> Matrix:
     """Factor a symmetric positive-definite matrix or raise ArithmeticError."""
     size = len(matrix)
     factor = [[0.0] * size for _ in range(size)]
+    # Plain loops: this runs after every 400 Hz prediction.
     for row in range(size):
+        lower, source = factor[row], matrix[row]
         for col in range(row + 1):
-            residual = matrix[row][col] - sum(factor[row][k] * factor[col][k] for k in range(col))
+            other = factor[col]
+            residual = source[col]
+            for k in range(col):
+                residual -= lower[k] * other[k]
             if not isfinite(residual) or (row == col and residual <= 0.0):
                 raise ArithmeticError("Covariance must be finite and positive definite.")
             if row == col:
-                factor[row][col] = sqrt(residual)
+                lower[col] = sqrt(residual)
             else:
-                factor[row][col] = residual / factor[col][col]
+                lower[col] = residual / other[col]
     return factor
 
 

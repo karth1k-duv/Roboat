@@ -1,13 +1,15 @@
 {
   "version": 1,
-  "note": "Placeholder values: replace with practice data.",
-  "speed_time_constant_s": 1.2,
+  "note": "Placeholder that reproduces the offline test hull (1.8 m/s at full thrust, near-instant response). Replace with practice data and mark practice_measured.",
+  "calibration": "placeholder_simulation_only",
+  "speed_time_constant_s": 0.1,
   "points": [
-    {"thrust_fraction": -1.0, "surge_mps": -1.0},
-    {"thrust_fraction": -0.2, "surge_mps": 0.0},
+    {"thrust_fraction": -1.0, "surge_mps": -1.8},
+    {"thrust_fraction": -0.5, "surge_mps": -0.9},
     {"thrust_fraction": 0.0, "surge_mps": 0.0},
-    {"thrust_fraction": 0.2, "surge_mps": 0.0},
-    {"thrust_fraction": 0.5, "surge_mps": 0.85},
-    {"thrust_fraction": 1.0, "surge_mps": 2.1}
+    {"thrust_fraction": 0.1, "surge_mps": 0.18},
+    {"thrust_fraction": 0.25, "surge_mps": 0.45},
+    {"thrust_fraction": 0.5, "surge_mps": 0.9},
+    {"thrust_fraction": 1.0, "surge_mps": 1.8}
   ]
 }

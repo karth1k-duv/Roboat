@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "note": "Heading controller, Go-to-point and body-velocity allocation defaults. The offline test hull turns 1.6 rad/s at full differential.",
+  "heading_kp": 2.2,
+  "heading_ki": 0.12,
+  "heading_kd": 0.15,
+  "integral_limit": 0.3,
+  "derivative_filter_s": 0.1,
+  "forward_ramp_per_s": 0.4,
+  "turn_in_place_error_deg": 60.0,
+  "turn_in_place_speed_mps": 1.0,
+  "slowdown_distance_m": 5.0,
+  "min_slowdown_fraction": 0.3,
+  "acquire_max_thrust": 0.4,
+  "acquire_time_s": 15.0,
+  "acquire_distance_m": 10.0,
+  "no_progress_s": 25.0,
+  "arrival_hold_s": 0.5,
+  "yaw_rate_per_turn_radps": 1.6,
+  "forward_deadband": 0.0,
+  "turn_deadband": 0.0
+}

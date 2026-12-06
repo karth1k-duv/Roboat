@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 import json
 import math
@@ -9,7 +10,7 @@ from pathlib import Path
 from random import Random
 
 from gate import GatePose, advance_pose, yaw_error
-from roboat.core.drive_math import mix
+from roboat.autonomy.allocation import allocate
 from roboat.core.records import Record, write_record
 from roboat.localization.local_state import world_offset
 from roboat.missions.mission_config import load_course
@@ -68,7 +69,7 @@ def yaw_record(run_id, revision, sequence, now, rate):
     return Record(run_id, "virtual-zed", sequence, now, revision, "zed_yaw", True, {"yaw_rate_dps": rate})
 
 
-def trial(course, seed, scenario="full", *, emit=None, revision="working-tree"):
+def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", tuning=None):
     if scenario != "full":
         raw = {**course.raw, "tasks": [{k: v for k, v in task.items() if k != "transition"}
                                         for task in course.tasks if task["task"] == scenario]}
@@ -84,7 +85,7 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree"):
     blues = [marker for marker in markers if marker.label == "blue"]
     slalom = next((task for task in course.tasks if task["task"] == "slalom"), None)
     camera = SimPerception(seed, markers, revision=revision)
-    mission = Mission(course, run_id, revision, 0, simulated=True, emit=emit)
+    mission = Mission(course, run_id, revision, 0, simulated=True, emit=emit, tuning=tuning)
     applied = (0, 0)
     minimum = math.inf
     contacts = set()
@@ -144,7 +145,8 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree"):
                     verified.add(f"slalom-{index}")
         if tick % 2 == 0:
             command = mission.step(now)
-            applied = mix((command.left + command.right) / 2, (command.left - command.right) / 2, 100)
+            applied = allocate((command.left + command.right) / 2, (command.left - command.right) / 2, 100,
+                               motors="minn_kota").minn_kota
             mission.record_command(now, command, {"virtual_pwm": applied})
             mission.ingest(thrust_record(run_id, revision, tick, now, applied, source="virtual-mixer"), now)
         if not mission.active:
@@ -166,13 +168,24 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree"):
     return result
 
 
-def suite(course, scenario, count, seed, revision):
+def _quiet_trial(arguments):
+    course, seed, scenario, revision = arguments
+    return trial(course, seed, scenario, emit=lambda _: None, revision=revision)
+
+
+def suite(course, scenario, count, seed, revision, *, workers=1):
+    """Run seeds seed..seed+count-1. Seeds are independent, so workers > 1 gives the same results."""
     outcomes = Counter()
     failures = []
     worst = math.inf
     contacts = 0
-    for i in range(seed, seed + count):
-        result = trial(course, i, scenario, emit=lambda _: None, revision=revision)
+    jobs = [(course, i, scenario, revision) for i in range(seed, seed + count)]
+    if workers > 1:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            results = list(pool.map(_quiet_trial, jobs, chunksize=max(1, count // (4 * workers))))
+    else:
+        results = map(_quiet_trial, jobs)
+    for result in results:
         outcomes["passed" if result["passed"] else "failed"] += 1
         contacts += result["contacts"]
         worst = min(worst, result["minimum_clearance_m"])
@@ -189,12 +202,13 @@ def main():
     parser.add_argument("--count", type=int)
     parser.add_argument("--revision", default="working-tree")
     parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--workers", type=int, default=1, help="processes for --count runs")
     args = parser.parse_args()
     if args.count is not None and (args.count <= 0 or args.evidence):
         parser.error("--count must be positive and cannot be combined with --evidence.")
     course = load_course()
     if args.count:
-        result = suite(course, args.scenario, args.count, args.seed, args.revision)
+        result = suite(course, args.scenario, args.count, args.seed, args.revision, workers=max(1, args.workers))
     elif args.evidence:
         with args.evidence.open("x", encoding="utf-8") as stream:
             result = trial(course, args.seed, args.scenario, emit=lambda record: write_record(stream, record),

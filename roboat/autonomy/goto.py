@@ -1,7 +1,11 @@
 """Geographic guidance for one target. Clock, observations and output are supplied by Pilot."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+import json
 import math
+from pathlib import Path
+
+from roboat.autonomy.allocation import AllocationModel, default_model
 
 
 EARTH_RADIUS_M = 6371008.8
@@ -141,10 +145,81 @@ class Command:
     right: float = 0.0
     status: str = "driving"
     reason: str | None = None
+    # The planner's body-velocity request behind left/right (REP 103: yaw CCW positive).
+    surge_mps: float | None = None
+    yaw_rate_radps: float | None = None
+
+
+GUIDANCE_CONFIG = Path(__file__).resolve().parents[2] / "config" / "guidance.json"
+GAIN_LIMITS = {
+    "heading_kp": (0, 20), "heading_ki": (0, 5), "heading_kd": (0, 5), "integral_limit": (0, 1),
+    "derivative_filter_s": (0, 2), "forward_ramp_per_s": (0.01, 5), "turn_in_place_error_deg": (5, 180),
+    "turn_in_place_speed_mps": (0, 5), "slowdown_distance_m": (0.1, 50), "min_slowdown_fraction": (0, 1),
+    "acquire_max_thrust": (0.05, 1), "acquire_time_s": (1, 120), "acquire_distance_m": (1, 100),
+    "no_progress_s": (1, 300), "arrival_hold_s": (0, 10), "yaw_rate_per_turn_radps": (0.05, 10),
+    "forward_deadband": (0, 0.49), "turn_deadband": (0, 0.49),
+}
+
+
+@dataclass(frozen=True)
+class GuidanceGains:
+    """Heading controller and Go-to-point tunables. Defaults match config/guidance.json."""
+
+    heading_kp: float = 2.2
+    heading_ki: float = 0.12
+    heading_kd: float = 0.15
+    integral_limit: float = 0.3
+    derivative_filter_s: float = 0.1
+    forward_ramp_per_s: float = 0.4
+    turn_in_place_error_deg: float = 60.0
+    turn_in_place_speed_mps: float = 1.0
+    slowdown_distance_m: float = 5.0
+    min_slowdown_fraction: float = 0.3
+    acquire_max_thrust: float = ACQUIRE_MAX_THRUST
+    acquire_time_s: float = ACQUIRE_TIME_S
+    acquire_distance_m: float = ACQUIRE_DISTANCE_M
+    no_progress_s: float = NO_PROGRESS_S
+    arrival_hold_s: float = ARRIVAL_HOLD_S
+    yaw_rate_per_turn_radps: float = 1.6
+    forward_deadband: float = 0.0
+    turn_deadband: float = 0.0
+
+    def __post_init__(self):
+        for field in fields(self):
+            value = getattr(self, field.name)
+            low, high = GAIN_LIMITS[field.name]
+            if not finite(value) or not low <= value <= high:
+                raise ValueError(f"Guidance {field.name} must be between {low} and {high}.")
+
+    @classmethod
+    def from_mapping(cls, data):
+        names = {field.name for field in fields(cls)}
+        values = {key: value for key, value in data.items() if key not in ("version", "note")}
+        if values.keys() != names:
+            raise ValueError(f"Guidance settings differ from schema: {', '.join(sorted(values.keys() ^ names))}.")
+        return cls(**values)
+
+    @classmethod
+    def load(cls, path=GUIDANCE_CONFIG):
+        with Path(path).open(encoding="utf-8") as stream:
+            data = json.load(stream)
+        if not isinstance(data, dict) or type(data.get("version")) is not int or data["version"] != 1:
+            raise ValueError(f"{path} must be a version 1 guidance config.")
+        return cls.from_mapping(data)
+
+    def allocation(self, thrust=None):
+        return AllocationModel(thrust or default_model().thrust, self.yaw_rate_per_turn_radps,
+                               self.forward_deadband, self.turn_deadband)
+
+
+DEFAULT_GAINS = GuidanceGains()
 
 
 class Guidance:
-    def __init__(self, target, speed_limit=0.3, arrival_radius_m=2.0):
+    def __init__(self, target, speed_limit=0.3, arrival_radius_m=2.0, *, gains=None, allocation=None):
+        self.gains = DEFAULT_GAINS if gains is None else gains
+        self.allocation = self.gains.allocation() if allocation is None else allocation
+        self.filtered_error = None
         self.target = target
         self.speed_limit = speed_limit
         self.arrival_radius_m = arrival_radius_m
@@ -174,7 +249,7 @@ class Guidance:
         if distance <= self.arrival_radius_m:
             if self.arrival_time is None:
                 self.arrival_time = now
-            if now - self.arrival_time >= ARRIVAL_HOLD_S:
+            if now - self.arrival_time >= self.gains.arrival_hold_s:
                 return self.stop("Arrived at the target.", status="arrived")
             return Command(status="holding", reason="Holding neutral at the target.")
         if self.arrival_time is not None:
@@ -182,40 +257,68 @@ class Guidance:
         if distance < self.best_distance - 0.5:
             self.best_distance = distance
             self.progress_time = now
-        if now - self.progress_time >= NO_PROGRESS_S:
+        if now - self.progress_time >= self.gains.no_progress_s:
             return self.stop("No progress toward the target.")
 
         if self.acquiring is not None and not self.had_heading:
             started, origin = self.acquiring
-            if now - started >= ACQUIRE_TIME_S or distance_bearing(origin, fix.position)[0] >= ACQUIRE_DISTANCE_M:
-                return self.stop(f"Could not acquire a heading within {ACQUIRE_TIME_S:g} s or {ACQUIRE_DISTANCE_M:g} m.")
+            gains = self.gains
+            if (now - started >= gains.acquire_time_s
+                    or distance_bearing(origin, fix.position)[0] >= gains.acquire_distance_m):
+                return self.stop(f"Could not acquire a heading within {gains.acquire_time_s:g} s "
+                                 f"or {gains.acquire_distance_m:g} m.")
         if not finite(heading_deg):
             if self.had_heading:
                 return self.stop("Heading estimate lost.")
             if self.acquiring is None:
                 self.acquiring = now, fix.position
             # Drive straight fast enough for GPS course, but never above the blind-leg ceiling.
-            self.forward = min(self.speed_limit, ACQUIRE_MAX_THRUST)
+            self.forward = min(self.speed_limit, self.gains.acquire_max_thrust)
             return Command(self.forward, self.forward, "acquiring", "Moving straight to acquire GPS course.")
 
         self.had_heading = True
         return self.steer(bearing, heading_deg, fix.speed_mps, dt, distance=distance)
 
-    def steer(self, bearing, heading_deg, speed_mps, dt, *, distance=None, forward_limit=None):
-        """Shared heading controller for geographic targets, local targets and heading hold."""
+    def reset_rates(self):
+        """Forget derivative history, for example after a hold."""
+        self.last_error = None
+        self.filtered_error = None
+
+    def request(self, bearing, heading_deg, speed_mps, dt, *, distance=None, forward_limit=None):
+        """Heading controller. Bearing and heading are clockwise degrees; returns a BodyVelocity."""
+        gains = self.gains
         error = math.remainder(bearing - heading_deg, 360) / 180
-        derivative = (math.remainder((error - self.last_error) * 180, 360) / 180 / dt
+        # Low-pass the error before differentiating so gyro and wave noise do not reach the D term.
+        if self.filtered_error is None:
+            filtered = error
+        else:
+            alpha = 1.0 if not dt else dt / (gains.derivative_filter_s + dt)
+            filtered = self.filtered_error + alpha * math.remainder((error - self.filtered_error) * 180, 360) / 180
+        derivative = (math.remainder((filtered - self.last_error) * 180, 360) / 180 / dt
                       if dt and self.last_error is not None else 0)
-        self.last_error = error
-        self.integral = max(-0.3, min(0.3, self.integral + error * dt))
-        turn = self.speed_limit * max(-1, min(1, 2.2 * error + 0.12 * self.integral + 0.15 * derivative))
+        self.filtered_error = self.last_error = filtered
+        self.integral = max(-gains.integral_limit, min(gains.integral_limit, self.integral + error * dt))
+        turn = self.speed_limit * max(-1, min(1, gains.heading_kp * error + gains.heading_ki * self.integral
+                                               + gains.heading_kd * derivative))
         desired = self.speed_limit if forward_limit is None else forward_limit
         if distance is not None:
-            desired *= min(1, max(0.3, (distance - self.arrival_radius_m) / 5))
+            desired *= min(1, max(gains.min_slowdown_fraction,
+                                  (distance - self.arrival_radius_m) / gains.slowdown_distance_m))
         desired *= max(0, math.cos(math.pi * error))
-        if abs(error) > 1 / 3 and speed_mps < 1:
+        if abs(error) > gains.turn_in_place_error_deg / 180 and speed_mps < gains.turn_in_place_speed_mps:
             desired = 0
-        self.forward = min(desired, self.forward + 0.4 * dt)
-        left, right = self.forward + turn, self.forward - turn
+        self.forward = min(desired, self.forward + gains.forward_ramp_per_s * dt)
+        return self.allocation.velocity(self.forward, turn)
+
+    def command(self, velocity):
+        """Allocate a body-velocity request to left/right fractions within the speed limit."""
+        forward, turn = self.allocation.fractions(velocity)
+        left, right = forward + turn, forward - turn
         scale = max(1, abs(left) / self.speed_limit, abs(right) / self.speed_limit)
-        return Command(left / scale, right / scale)
+        return Command(left / scale, right / scale, surge_mps=velocity.surge_mps,
+                       yaw_rate_radps=velocity.yaw_rate_radps)
+
+    def steer(self, bearing, heading_deg, speed_mps, dt, *, distance=None, forward_limit=None):
+        """Shared heading controller for geographic targets, local targets and heading hold."""
+        return self.command(self.request(bearing, heading_deg, speed_mps, dt, distance=distance,
+                                         forward_limit=forward_limit))
