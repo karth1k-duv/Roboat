@@ -2,7 +2,6 @@ import { pilotDriveLease } from "./app.js";
 import { canvasFont } from "./dashboard.js";
 
 const panel = document.querySelector("#gcs-automation");
-const api = "/api/gcs/automation/";
 const gotoApi = "/api/gcs/autopilot/";
 const tileSize = 256;
 const earthRadius = 6371008.8;
@@ -24,71 +23,29 @@ function button(parent, title, action, label = title) {
   return node;
 }
 
-function numberInput(parent, label, value, min, max, step) {
-  const node = element("input", element("label", parent, label));
-  Object.assign(node, { type: "number", value, min, max, step, required: true });
-  return node;
-}
-
+// Automation drives the boat (Real time) or the Gazebo vessel (Simulation) through Pilot's Go to point.
 const toolbar = element("div", panel);
-toolbar.className = "automation-toolbar";
-const mode = element("select", element("label", toolbar, "Automation mode"));
-element("option", mode, "Virtual").value = "virtual";
-element("option", mode, "Go to point (drives the boat)").value = "goto";
+toolbar.className = "automation-toolbar automation-driving";
+element("label", toolbar, "Go to point (drives the boat)");
 const gotoStop = button(toolbar, "STOP", () => void stopGoto(), "Stop Go to point and disarm Pilot");
 gotoStop.className = "stop";
-gotoStop.hidden = true;
-const banner = element("p", panel, "Virtual vessel only — motors are never commanded");
-banner.className = "automation-banner";
 const layout = element("div", panel);
 layout.className = "automation-layout";
 const map = element("section", layout);
 map.className = "panel gcs-module automation-map";
 const mapHeading = element("header", map);
 mapHeading.className = "gcs-page-heading";
-const mapTitle = element("h2", mapHeading, "Waypoint map");
-const mapHelp = element("p", mapHeading, "Tap or click the map to add a waypoint. Drag a numbered marker to move it.");
+element("h2", mapHeading, "Go-to-point map");
+element("p", mapHeading, "Tap or click the map to set a target.");
 const mapFrame = element("div", map);
 mapFrame.className = "automation-map-frame";
 const canvas = element("canvas", mapFrame);
-canvas.setAttribute("aria-label", "Map of the virtual vessel and its waypoints");
+canvas.setAttribute("aria-label", "Boat position and Go-to-point target");
 const ctx = canvas.getContext("2d");
 const zoomControls = element("div", mapFrame);
 zoomControls.className = "automation-zoom";
 const zoomIn = button(zoomControls, "+", () => changeZoom(1), "Zoom in");
 const zoomOut = button(zoomControls, "−", () => changeZoom(-1), "Zoom out");
-const readings = element("dl", map);
-readings.className = "gcs-data-list";
-const fields = Object.fromEntries([
-  ["status", "Status"], ["waypoint_index", "Waypoint index"], ["distance_to_waypoint_m", "Distance to waypoint"],
-  ["position_sigma_m", "Position sigma"], ["elapsed_s", "Elapsed time"], ["mode", "mode"],
-  ["motor_output", "motor_output"],
-].map(([key, label]) => {
-  const item = element("div", readings);
-  element("dt", item, label);
-  return [key, element("dd", item, "—")];
-}));
-
-const editor = element("section", layout);
-editor.className = "panel gcs-module automation-editor";
-element("h2", editor, "Waypoint plan");
-const list = element("ol", editor);
-list.className = "automation-waypoints";
-const empty = element("p", editor, "No waypoints yet.");
-empty.className = "automation-empty";
-const options = element("div", editor);
-options.className = "automation-options";
-const radius = numberInput(options, "Arrival radius (m)", 2, 0.5, 50, "any");
-const speed = numberInput(options, "Speed limit (thrust fraction)", 0.5, 0.05, 1, "any");
-const controls = element("div", editor);
-controls.className = "automation-actions";
-const commands = Object.fromEntries([
-  ["plan", "Send plan"], ["start", "Start"], ["pause", "Pause"], ["stop", "Stop"],
-].map(([action, label]) => [action, button(controls, label, () => send(action))]));
-const message = element("p", editor, "");
-message.className = "automation-message";
-message.setAttribute("role", "status");
-
 const gotoReadings = element("dl", map);
 gotoReadings.className = "gcs-data-list automation-readings";
 const gotoFields = Object.fromEntries([
@@ -99,10 +56,8 @@ const gotoFields = Object.fromEntries([
   element("dt", item, label);
   return [key, element("dd", item, "—")];
 }));
-gotoReadings.hidden = true;
 const gotoEditor = element("section", layout);
 gotoEditor.className = "panel gcs-module automation-editor";
-gotoEditor.hidden = true;
 element("h2", gotoEditor, "Go to point");
 const gotoOptions = element("div", gotoEditor);
 gotoOptions.className = "automation-options";
@@ -124,20 +79,9 @@ const gotoMessage = element("p", gotoEditor);
 gotoMessage.className = "automation-message";
 gotoMessage.setAttribute("role", "status");
 
-let state;
-let waypoints = [];
-let dirty = false;
-let revision = 0;
-let drag;
-let draftAnchor;
 let zoom = 18;
 let offlineTiles = false;
 let overviewRequest;
-let pollTimer;
-let pollRequest;
-let sending = false;
-let commandError = "";
-let pollError = "";
 const tiles = new Map();
 let gotoState;
 let gotoTrack = [];
@@ -149,8 +93,7 @@ let gotoEpoch = 0;
 let gotoStarting = false;
 let gotoStopping = false;
 let gotoError = "";
-const inGoto = () => mode.value === "goto";
-const gotoVisible = () => inGoto() && !panel.hidden && !document.hidden && document.hasFocus();
+const gotoVisible = () => !panel.hidden && !document.hidden && document.hasFocus();
 
 function changeZoom(delta) {
   zoom += delta;
@@ -166,8 +109,7 @@ function project({ lat, lon }, worldSize) {
 
 function view() {
   // Go to point follows the live boat so it never drifts off the map; the target is stored as lat/lon.
-  const anchor = (inGoto() ? gotoState?.position : draftAnchor ?? drag?.anchor ?? state?.anchor)
-    ?? { lat: 39.774, lon: -86.176 };
+  const anchor = gotoState?.position ?? { lat: 39.774, lon: -86.176 };
   const worldSize = tileSize * 2 ** zoom;
   const [east, south] = project(anchor, worldSize);
   const width = canvas.clientWidth;
@@ -281,47 +223,15 @@ function draw() {
   ctx.setTransform(pixelsWide / width, 0, 0, pixelsHigh / height, 0, 0);
   drawBasemap({ width, height, pixelsPerMeter, ...bounds });
 
-  if (inGoto()) {
-    const boat = gotoState?.position;
-    const target = gotoState?.active ? gotoState.target : gotoTarget ?? gotoState?.target;
-    line(gotoTrack.map(point), "#e9ce98", 2.5);
-    if (target) {
-      if (boat) line([point(boat), point(target)], "#c49c4d", 1.5);
-      circle(point(target), (gotoState?.active ? gotoState.arrival_radius_m : 2) * pixelsPerMeter, "#eed982");
-      circle(point(target), 6, "#000000", "#eed982");
-    }
-    if (boat) drawBoat(point(boat), Number.isFinite(gotoState.heading_deg) ? gotoState.heading_deg * radians : null);
-    return;
+  const boat = gotoState?.position;
+  const target = gotoState?.active ? gotoState.target : gotoTarget ?? gotoState?.target;
+  line(gotoTrack.map(point), "#e9ce98", 2.5);
+  if (target) {
+    if (boat) line([point(boat), point(target)], "#c49c4d", 1.5);
+    circle(point(target), (gotoState?.active ? gotoState.arrival_radius_m : 2) * pixelsPerMeter, "#eed982");
+    circle(point(target), 6, "#000000", "#eed982");
   }
-
-  const plan = state?.waypoints.map(point) ?? [];
-  const draft = waypoints.map(point);
-  const active = state?.waypoint_index;
-  const arrival = radius.validity.valid ? radius.valueAsNumber : 2;
-  if (dirty) line(plan, "#a39e93", 2);
-  line(draft, "#c49c4d", 2);
-  if (state) line(state.trail.map(([lat, lon]) => point({ lat, lon })), "#e9ce98", 2.5);
-  if (dirty && plan[active]) {
-    circle(plan[active], state.arrival_radius_m * pixelsPerMeter, "#eed982", "#eed98228");
-    circle(plan[active], 6, "#000000", "#eed982");
-  }
-  for (const [index, at] of draft.entries()) {
-    const color = !dirty && index === active ? "#eed982" : "#c49c4d";
-    circle(at, arrival * pixelsPerMeter, color);
-    circle(at, 10, "#000000", color);
-    ctx.fillStyle = "#000000";
-    ctx.font = canvasFont(14, "--font-mono", 600);
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(String(index + 1), ...at);
-    ctx.textAlign = "start";
-    ctx.textBaseline = "alphabetic";
-  }
-  if (!state) return;
-  const position = point(state.pose);
-  circle(position, state.position_sigma_m * pixelsPerMeter, "#f4f1ea", "#f4f1ea28");
-  drawBoat(position, state.pose.heading_rad);
+  if (boat) drawBoat(point(boat), Number.isFinite(gotoState.heading_deg) ? gotoState.heading_deg * radians : null);
 }
 
 function drawBoat(position, heading) {
@@ -344,127 +254,19 @@ function drawBoat(position, heading) {
   ctx.restore();
 }
 
-function renderList(focusIndex, focusAction) {
-  list.replaceChildren();
-  empty.hidden = waypoints.length > 0;
-  for (const [index, { lat, lon }] of waypoints.entries()) {
-    const row = element("li", list);
-    element("span", row, `${lat.toFixed(6)}, ${lon.toFixed(6)}`);
-    const actions = element("div", row);
-    function move(offset) {
-      const next = index + offset;
-      [waypoints[next], waypoints[index]] = [waypoints[index], waypoints[next]];
-      markEdited();
-      renderList(next, offset < 0 ? "Up" : "Down");
-    }
-    const up = button(actions, "Up", () => move(-1), `Move waypoint ${index + 1} up`);
-    const down = button(actions, "Down", () => move(1), `Move waypoint ${index + 1} down`);
-    const remove = button(actions, "Delete", () => {
-      waypoints.splice(index, 1);
-      if (!waypoints.length) draftAnchor = undefined;
-      markEdited();
-      renderList(Math.min(index, waypoints.length - 1), "Delete");
-      if (!waypoints.length) commands.plan.focus();
-    }, `Delete waypoint ${index + 1}`);
-    up.disabled = index === 0;
-    down.disabled = index === waypoints.length - 1;
-    if (index === focusIndex) {
-      const target = { Up: up, Down: down, Delete: remove }[focusAction];
-      (target.disabled ? remove : target).focus();
-    }
-  }
-}
-
-function markEdited() {
-  dirty = true;
-  revision++;
-  draw();
-}
-
 function pointerPosition(event) {
   const { left, top } = canvas.getBoundingClientRect();
   return [event.clientX - left, event.clientY - top];
 }
 
-canvas.addEventListener("pointerdown", event => {
-  if (inGoto()) return;
-  if (!state || drag || event.button !== 0) return;
-  const [x, y] = pointerPosition(event);
-  const { point } = view();
-  let nearest = 17;
-  drag = { id: event.pointerId, x, y, index: -1, moved: false, anchor: state.anchor };
-  waypoints.forEach((waypoint, index) => {
-    const [px, py] = point(waypoint);
-    const distance = Math.hypot(px - x, py - y);
-    if (distance >= nearest) return;
-    nearest = distance;
-    Object.assign(drag, { index, dx: px - x, dy: py - y });
-  });
-  canvas.setPointerCapture(event.pointerId);
-});
 canvas.addEventListener("click", event => {
-  if (!inGoto() || !gotoState?.position || gotoState.active || gotoStarting || gotoStopping) return;
+  if (!gotoState?.position || gotoState.active || gotoStarting || gotoStopping) return;
   const [x, y] = pointerPosition(event);
   gotoTarget = view().geo(x, y);
   confirmReal.checked = false;
   gotoError = "";
   renderGoto();
 });
-
-canvas.addEventListener("pointermove", event => {
-  if (drag?.id !== event.pointerId) return;
-  const [x, y] = pointerPosition(event);
-  drag.moved ||= Math.hypot(x - drag.x, y - drag.y) >= 4;
-  if (drag.index < 0 || !drag.moved) return;
-  const { width, height, geo } = view();
-  waypoints[drag.index] = geo(Math.max(0, Math.min(width, x + drag.dx)), Math.max(0, Math.min(height, y + drag.dy)));
-  markEdited();
-});
-
-canvas.addEventListener("pointerup", event => {
-  if (drag?.id !== event.pointerId) return;
-  const [x, y] = pointerPosition(event);
-  const { width, height, geo } = view();
-  if (drag.index < 0 && !drag.moved && Math.hypot(x - drag.x, y - drag.y) < 4 &&
-      x >= 0 && x < width && y >= 0 && y < height) {
-    if (waypoints.length < 50) {
-      draftAnchor ??= drag.anchor;
-      waypoints.push(geo(x, y));
-      commandError = "";
-      markEdited();
-    } else commandError = "A plan can contain up to 50 waypoints.";
-    updateMessage();
-  }
-  drag = undefined;
-  renderList();
-});
-canvas.addEventListener("lostpointercapture", () => {
-  if (!drag) return;
-  drag = undefined;
-  renderList();
-});
-for (const input of [radius, speed]) input.addEventListener("input", markEdited);
-
-function updateMessage() {
-  message.textContent = [commandError, pollError].filter(Boolean).join(" ");
-}
-
-function update(next) {
-  state = next;
-  if (!dirty && !drag && (radius.valueAsNumber !== next.arrival_radius_m || speed.valueAsNumber !== next.speed_limit ||
-      JSON.stringify(waypoints) !== JSON.stringify(next.waypoints))) {
-    waypoints = next.waypoints.slice();
-    radius.value = next.arrival_radius_m;
-    speed.value = next.speed_limit;
-    renderList();
-  }
-  const unit = (value, suffix) => Number.isFinite(value) ? `${value.toFixed(1)} ${suffix}` : "—";
-  for (const key of ["status", "waypoint_index", "mode", "motor_output"]) fields[key].textContent = String(next[key]);
-  fields.distance_to_waypoint_m.textContent = unit(next.distance_to_waypoint_m, "m");
-  fields.position_sigma_m.textContent = unit(next.position_sigma_m, "m");
-  fields.elapsed_s.textContent = unit(next.elapsed_s, "s");
-  draw();
-}
 
 async function request(url, options) {
   const response = await fetch(url, { cache: "no-store", ...options });
@@ -474,74 +276,6 @@ async function request(url, options) {
     throw new Error(JSON.parse(error).error || `HTTP ${response.status}`);
   }
   throw new Error(error || `HTTP ${response.status}`);
-}
-
-async function send(action) {
-  if (sending || (action === "plan" && (!radius.reportValidity() || !speed.reportValidity()))) return;
-  const sentRevision = revision;
-  const body = action === "plan" ? {
-    anchor: draftAnchor ?? state?.anchor,
-    waypoints, arrival_radius_m: radius.valueAsNumber, speed_limit: speed.valueAsNumber,
-  } : undefined;
-  sending = true;
-  pollRequest?.abort();
-  for (const control of Object.values(commands)) control.disabled = true;
-  commandError = "";
-  updateMessage();
-  try {
-    const next = await request(api + action, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pilot-Password": document.querySelector("#password").value },
-      body: JSON.stringify(body),
-    });
-    if (action === "plan" && sentRevision === revision) {
-      dirty = false;
-      draftAnchor = undefined;
-    }
-    update(next);
-    pollError = "";
-  } catch (error) {
-    commandError = error.message;
-  } finally {
-    sending = false;
-    for (const control of Object.values(commands)) control.disabled = false;
-    updateMessage();
-  }
-}
-
-async function poll() {
-  if (sending || pollRequest) return;
-  const requestController = new AbortController();
-  pollRequest = requestController;
-  try {
-    const next = await request(api + "state", { signal: requestController.signal });
-    if (requestController.signal.aborted) return;
-    update(next);
-    pollError = "";
-  } catch (error) {
-    if (!requestController.signal.aborted) pollError = error.message;
-  } finally {
-    if (pollRequest === requestController) pollRequest = undefined;
-    updateMessage();
-  }
-}
-
-function setPolling(active) {
-  if (!active) {
-    clearInterval(pollTimer);
-    pollTimer = undefined;
-    pollRequest?.abort();
-    pollRequest = undefined;
-    return;
-  }
-  if (pollTimer !== undefined) return;
-  overviewRequest ??= request("/api/gcs/overview").then(overview => {
-    offlineTiles = overview.offline_tiles === true;
-    draw();
-  }).catch(() => { overviewRequest = undefined; });
-  pollTimer = setInterval(poll, 500);
-  void poll();
-  draw();
 }
 
 function renderGoto() {
@@ -687,8 +421,7 @@ async function pollGoto() {
 
 function updatePolling() {
   const shown = !panel.hidden && !document.hidden;
-  setPolling(shown && !inGoto());
-  if (shown && inGoto()) {
+  if (shown) {
     if (gotoTimer === undefined) gotoTimer = setInterval(pollGoto, 200);
     overviewRequest ??= request("/api/gcs/overview").then(overview => {
       offlineTiles = overview.offline_tiles === true;
@@ -702,19 +435,6 @@ function updatePolling() {
   if (!gotoVisible() && (gotoToken || gotoStarting)) void stopGoto();
 }
 
-mode.addEventListener("change", () => {
-  const goto = inGoto();
-  banner.hidden = readings.hidden = editor.hidden = goto;
-  gotoReadings.hidden = gotoEditor.hidden = gotoStop.hidden = !goto;
-  toolbar.classList.toggle("automation-driving", goto);
-  mapTitle.textContent = goto ? "Go-to-point map" : "Waypoint map";
-  mapHelp.textContent = goto ? "Tap or click the map to set a target." :
-    "Tap or click the map to add a waypoint. Drag a numbered marker to move it.";
-  canvas.setAttribute("aria-label", goto ? "Boat position and Go-to-point target" : "Map of the virtual vessel and its waypoints");
-  confirmReal.checked = false;
-  updatePolling();
-  renderGoto();
-});
 limit.addEventListener("input", () => { limitText.textContent = `Speed limit · ${limit.value}%`; });
 confirmReal.addEventListener("change", renderGoto);
 window.addEventListener("blur", updatePolling);

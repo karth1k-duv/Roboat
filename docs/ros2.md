@@ -11,7 +11,7 @@ VelocityCommand -> Pilot drive-source bridge -> Pilot safety and mixer -> Uno (R
 ROS evidence topics -> rosbag2 -> JSONL run records
 ```
 
-The Pilot server remains the only Uno gateway. The pending Pilot bridge may accept a ROS `VelocityCommand` as an autonomy drive request only while the operator owns an armed lease and its heartbeat is current. STOP and manual override take precedence. Pilot retains the 0.35 s link-lapse and 60 s idle-disarm checks, and the Uno retains its 300 ms watchdog. ROS command reliability is transport behavior. Pilot owns authorization, freshness, and the selected actuator backend.
+The Pilot server remains the only Uno gateway. Its ROS 2 command gate (`roboat/ros/pilot_bridge.py`, `--ros-bridge auto|on|off`, imported lazily) accepts a `VelocityCommand` on `/roboat/cmd_vel` only during an operator-started ROS drive run (`/api/gcs/ros/start` with the armed lease, then browser heartbeats). STOP and manual override take precedence. Pilot retains the 0.35 s link-lapse and 60 s idle-disarm checks, holds neutral after 0.3 s without a fresh command, and the Uno retains its 300 ms watchdog. Pilot publishes `/roboat/pilot_state` at 5 Hz. Without `rclpy` and `roboat_msgs`, the gate does not start and Pilot behaves as before. ROS command reliability is transport behavior. Pilot owns authorization, freshness, and the selected actuator backend (the Uno in Real time, Gazebo in Simulation). [Rules and routes](ground-control.md#ros-2-command-gate)
 
 ## Packages and integration
 
@@ -22,7 +22,7 @@ The Pilot server remains the only Uno gateway. The pending Pilot bridge may acce
 | `roboat_bringup` | `bringup.launch.py` starts perception. `record.launch.py` starts the bag recorder. |
 | Pending packages | `enable_localization:=true` and `enable_autonomy:=true` expect installed packages `roboat_localization` and `roboat_autonomy` with executables `localization` and `autonomy`. Both receive the shared clock, run ID, revision, and config/state paths. |
 
-The simulated image inputs match the Gazebo bridge's left-eye and OAK topics. The localization and mission agents wire the state and command interfaces. The Pilot agent owns command ingestion, Pilot state publication, and any Ground Control boat-map feed. The current handoff and eventual service integration belong to the coordinating session.
+The simulated image inputs match the Gazebo bridge's left-eye and OAK topics. The localization and mission agents wire the state and command interfaces. Pilot ingests commands and publishes its state. The current handoff and eventual service integration belong to the coordinating session.
 
 ## Topics and QoS
 
@@ -36,9 +36,9 @@ All profiles below use volatile durability and keep-last history. State and comm
 | `/roboat/boat_map` | `roboat_msgs/msg/BoatMap` | Reliable, depth 10 |
 | `/roboat/local_state` | `roboat_msgs/msg/LocalState` | Reliable, depth 10 |
 | `/roboat/mission_status` | `roboat_msgs/msg/MissionStatus` | Reliable, depth 10 |
-| `/roboat/cmd_vel` | `roboat_msgs/msg/VelocityCommand` | Reliable, latest only, depth 1 |
+| `/roboat/cmd_vel` | `roboat_msgs/msg/VelocityCommand` | Reliable, latest only, depth 1 (Pilot subscribes) |
 | `/roboat/provenance` | `roboat_msgs/msg/ProvenanceEvent` | Reliable, depth 10 |
-| `/roboat/pilot_state` | `roboat_msgs/msg/PilotState` | Reliable, depth 10 |
+| `/roboat/pilot_state` | `roboat_msgs/msg/PilotState` | Reliable, depth 10 (Pilot publishes at 5 Hz) |
 
 Boat maps use `base_link` at the top-deck center. Positive `ahead_m` is +X and positive `starboard_m` is −Y. Commands use forward surge and positive counterclockwise yaw rate. The dock-local EKF covariance is a 5×5 row-major matrix in the message's documented order. All evidence uses capture time in `header.stamp`. A fused map uses the oldest contributing frame, so a consumer should check both age and validity, and account for overlapping observations across consecutive maps. With no fresh image, the node publishes an invalid empty map. A valid empty map means processing succeeded and produced no ranged buoys.
 

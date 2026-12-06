@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from roboat.propulsion.acquisition import poll_motor
 from roboat.propulsion.recording import TrialRecorder
+from fake_gazebo import FakeGazebo
 from server import Control, PilotHandler, SERIAL_PERIOD, UNO_RESET_SECONDS, run_link
 
 
@@ -87,7 +88,8 @@ class FakeSerial:
 
 class UnoMonitorTests(unittest.TestCase):
     def setUp(self):
-        self.control = Control(100, simulated=True, pilot_password="test-key")
+        # A connected Gazebo fake moves while the physical Uno must still see only neutral frames.
+        self.control = Control(100, simulated=True, pilot_password="test-key", simulator=FakeGazebo())
         self.done = Event()
         self.clock = Clock()
         self.serial = FakeSerial(self.clock)
@@ -111,7 +113,8 @@ class UnoMonitorTests(unittest.TestCase):
     def api_status(self):
         handler = PilotHandler.__new__(PilotHandler)
         handler.path = "/api/status"
-        handler.server = Mock(control=self.control, camera_previews={}, https_port=None, tls=None, host_aliases=())
+        handler.server = Mock(control=self.control, camera_previews={}, https_port=None, tls=None, host_aliases=(),
+                              visible_previews=lambda: {})
         handler.headers = Message()
         handler.headers["Host"] = "127.0.0.1:8080"
         handler.connection = Mock()

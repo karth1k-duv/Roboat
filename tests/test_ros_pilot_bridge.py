@@ -1,0 +1,283 @@
+"""Pilot's ROS 2 command gate: /roboat/cmd_vel drives only under the existing lease and safety rules."""
+
+from http.client import HTTPConnection
+import json
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import roboat.ros.pilot_bridge as ros_bridge
+from roboat.ros.pilot_bridge import VelocityRequest, drive_axes, pilot_state_fields, request_from_message, request_problem
+import server
+
+
+def message(surge=0.5, yaw=0.0, *, seconds=1000.0, sequence=1, valid=True, run_id="auto-1"):
+    sec, frac = divmod(seconds, 1)
+    stamp = SimpleNamespace(sec=int(sec), nanosec=int(round(frac * 1e9)))
+    return SimpleNamespace(header=SimpleNamespace(stamp=stamp), run_id=run_id, source="autonomy", sequence=sequence,
+                           valid=valid, revision="test", surge_mps=surge, yaw_rate_rps=yaw)
+
+
+class ConversionTests(unittest.TestCase):
+    def test_message_conversion_validation_and_axes(self):
+        request = request_from_message(message(0.75, 0.4, seconds=1000.25, sequence=7))
+        self.assertEqual(request, VelocityRequest("auto-1", "autonomy", 7, 1000.25, True, "test", 0.75, 0.4))
+        forward, turn = drive_axes(request)
+        self.assertAlmostEqual(forward, 0.5)
+        self.assertAlmostEqual(turn, -0.5)  # Positive ROS yaw is a port turn; Pilot turn is starboard-positive.
+        self.assertEqual(drive_axes(request_from_message(message(9, -9))), (1.0, 1.0))
+        with self.assertRaises(ValueError):
+            request_from_message(SimpleNamespace(**{**vars(message()), "header": SimpleNamespace(
+                stamp=SimpleNamespace(sec=-1, nanosec=0))}))
+
+    def test_request_problems(self):
+        good = request_from_message(message())
+        self.assertIsNone(request_problem(good, 1000.1))
+        self.assertIn("invalid", request_problem(request_from_message(message(valid=False)), 1000.1))
+        self.assertIn("stale", request_problem(good, 1000.35))
+        self.assertIn("future", request_problem(good, 999.7))
+        self.assertIn("finite", request_problem(request_from_message(message(float("nan"))), 1000.1))
+        self.assertIn("older sequence", request_problem(good, 1000.1, good))
+        self.assertIsNone(request_problem(good, 1000.1, request_from_message(message(run_id="other", sequence=9))))
+
+    def test_pilot_state_fields(self):
+        fields = pilot_state_fields({"mode": "simulation", "armed": 1, "lease_active": True, "heartbeat_ok": False,
+                                     "stop_latched": False, "drive_source": "ros", "reason": None})
+        self.assertEqual(fields["reason"], "")
+        self.assertIs(fields["armed"], True)
+
+    def test_without_ros_the_bridge_does_not_start(self):
+        control = server.Control(100, True, pilot_password="p")
+        with patch.dict("sys.modules", {"rclpy": None}):
+            self.assertIsNone(ros_bridge.start(control, threading.Event(), "auto"))
+            with self.assertRaises(RuntimeError):
+                ros_bridge.start(control, threading.Event(), "on")
+        self.assertIsNone(ros_bridge.start(control, threading.Event(), "off"))
+        self.assertFalse(control.ros_bridge_ready)
+
+
+class ControlRosTests(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.enterContext(patch.object(server.time, "monotonic", lambda: self.now))
+        self.enterContext(patch.object(server.time, "time", lambda: self.now))
+        self.control = server.Control(100, True, pilot_password="p", simulation_only=True)
+        self.control.ros_bridge_ready = True
+        self.sequence = 0
+        self.command_sequence = 0
+
+    def arm(self):
+        self.control.stop_pending = False
+        self.control.serial_feedback(None, False, (0, 0))
+        self.lease = self.control.arm()["lease"]
+        self.control.serial_feedback(self.lease, True, (0, 0))
+        self.drive()
+
+    def drive(self, forward=0, turn=0, power=50):
+        self.sequence += 1
+        return self.control.drive({"seq": self.sequence, "lease": self.lease, "forward": forward, "turn": turn,
+                                   "power": power})
+
+    def command(self, surge=0.75, yaw=0.0, **options):
+        self.command_sequence += 1
+        options.setdefault("seconds", self.now)
+        return self.control.ros_command(request_from_message(message(surge, yaw, sequence=self.command_sequence,
+                                                                     **options)))
+
+    def running(self):
+        self.arm()
+        token = self.control.ros_start({}, self.lease)["heartbeat_token"]
+        self.control.ros_heartbeat(token)
+        self.assertTrue(self.command())
+        self.assertGreater(sum(self.control.target), 0)
+        self.assertEqual(self.control.status()["drive_source"], "ros")
+        return token
+
+    def assert_neutral(self):
+        self.assertEqual(self.control.target, (0, 0))
+        self.assertEqual(self.control.u92_target, (0, 0))
+
+    def test_commands_are_ignored_without_an_operator_started_run(self):
+        self.assertFalse(self.command())
+        self.arm()
+        self.assertFalse(self.command())
+        self.assert_neutral()
+        self.assertEqual(self.control.status()["drive_source"], "manual")
+
+    def test_start_requires_bridge_lease_neutral_and_real_time_confirmation(self):
+        self.control.ros_bridge_ready = False
+        self.arm()
+        with self.assertRaisesRegex(server.Rejected, "bridge"):
+            self.control.ros_start({}, self.lease)
+        self.control.ros_bridge_ready = True
+        with self.assertRaisesRegex(server.Rejected, "Arm drive"):
+            self.control.ros_start({}, "other-lease")
+        with self.assertRaisesRegex(server.Rejected, "confirmation only"):
+            self.control.ros_start({"surge": 1}, self.lease)
+        self.drive(forward=1)
+        with self.assertRaisesRegex(server.Rejected, "neutral"):
+            self.control.ros_start({}, self.lease)
+        self.control = server.Control(100, False, pilot_password="p")
+        self.control.ros_bridge_ready = True
+        self.arm()
+        with self.assertRaisesRegex(server.Rejected, "props-clear"):
+            self.control.ros_start({}, self.lease)
+        self.assertTrue(self.control.ros_start({"confirm_real_time": True}, self.lease)["active"])
+
+    def test_first_heartbeat_is_required_before_drive(self):
+        self.arm()
+        token = self.control.ros_start({}, self.lease)["heartbeat_token"]
+        self.assertFalse(self.command())
+        self.assert_neutral()
+        with self.assertRaisesRegex(server.Rejected, "different run"):
+            self.control.ros_heartbeat("wrong")
+        self.control.ros_heartbeat(token)
+        self.assertTrue(self.command())
+
+    def test_stop_ends_the_run_and_late_commands(self):
+        self.running()
+        self.control.stop()
+        self.assert_neutral()
+        self.assertIsNone(self.control.lease)
+        self.assertFalse(self.command())
+        self.assert_neutral()
+        self.assertTrue(self.control.ros_pilot_state()["stop_latched"])
+
+    def test_manual_override_disarms(self):
+        self.running()
+        self.drive(turn=0.5)
+        self.assert_neutral()
+        self.assertIsNone(self.control.lease)
+        self.assertIn("Manual input", self.control.ros_state()["reason"])
+
+    def test_350_ms_link_lapse_holds_neutral_and_60_s_idle_disarms(self):
+        self.running()
+        self.now = self.control.last_drive + server.BROWSER_TIMEOUT
+        self.control.last_ack = self.now
+        self.control.status()
+        self.assert_neutral()
+        self.assertTrue(self.control.link_paused)
+        self.assertFalse(self.control.ros_state()["active"])
+        self.assertFalse(self.command())
+        self.now = self.control.last_drive + server.ARMED_IDLE_TIMEOUT
+        self.control.last_ack = self.now
+        self.control.status()
+        self.assertIsNone(self.control.lease)
+
+    def test_heartbeat_timeout_and_motor_link_loss_end_the_run(self):
+        for failure in ("heartbeat", "motor_link", "controller"):
+            with self.subTest(failure=failure):
+                self.control = server.Control(100, True, pilot_password="p", simulation_only=True)
+                self.control.ros_bridge_ready = True
+                self.running()
+                if failure == "heartbeat":
+                    for _ in range(11):
+                        self.now += 0.1
+                        self.control.serial_feedback(self.lease, True, self.control.target)
+                        self.drive()
+                        self.command()
+                    reason = "heartbeat timed out"
+                elif failure == "motor_link":
+                    self.control.serial_lost()
+                    reason = "Motor link disconnected"
+                else:
+                    self.control.serial_feedback(self.lease, False, (0, 0))
+                    reason = "controller disarmed"
+                self.assert_neutral()
+                self.assertFalse(self.control.ros_state()["active"])
+                self.assertIn(reason, self.control.ros_state()["reason"])
+
+    def test_stale_command_stream_holds_neutral_but_keeps_the_run(self):
+        token = self.running()
+        for _ in range(2):
+            self.now += 0.16
+            self.control.serial_feedback(self.lease, True, self.control.target)
+            self.control.ros_heartbeat(token)
+            self.drive()
+        self.control.status()
+        self.assert_neutral()
+        self.assertEqual(self.control.ros_state()["status"], "holding")
+        self.assertTrue(self.control.ros_state()["active"])
+        self.assertFalse(self.command(seconds=self.now - 0.5))
+        self.assertTrue(self.command())
+
+    def test_thrust_slider_limits_and_zero_power_holds(self):
+        self.running()
+        full = sum(self.control.target)
+        self.drive(power=20)
+        self.command()
+        self.assertLess(sum(self.control.target), full)
+        self.drive(power=0)
+        self.assert_neutral()
+        self.command()
+        self.assert_neutral()
+
+    def test_ros_run_blocks_other_autonomy_and_vice_versa(self):
+        self.running()
+        with self.assertRaisesRegex(server.Rejected, "autonomous"):
+            self.control.mission_start({}, self.lease)
+        with self.assertRaisesRegex(server.Rejected, "autonomous"):
+            self.control.goto_start({"lat": 40, "lon": -86}, self.lease)
+
+    def test_pilot_state_reports_lease_heartbeat_and_source(self):
+        state = self.control.ros_pilot_state()
+        self.assertEqual((state["armed"], state["lease_active"], state["drive_source"]), (False, False, "manual"))
+        self.running()
+        state = self.control.ros_pilot_state()
+        self.assertEqual((state["armed"], state["lease_active"], state["heartbeat_ok"], state["drive_source"]),
+                         (True, True, True, "ros"))
+        self.assertEqual(state["mode"], "simulation")
+
+
+class RosHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.control = server.Control(100, True, pilot_password="p", simulation_only=True)
+        self.listener = self.enterContext(server.PilotServer(("127.0.0.1", 0), self.control, {}))
+        worker = threading.Thread(target=self.listener.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join)
+        self.addCleanup(self.listener.shutdown)
+        self.origin = f"http://127.0.0.1:{self.listener.server_port}"
+
+    def request(self, method, path, body=None, **headers):
+        headers = {"Content-Type": "application/json", "X-Pilot-Password": "p", "Origin": self.origin, **headers}
+        connection = HTTPConnection("127.0.0.1", self.listener.server_port, timeout=2)
+        try:
+            connection.request(method, path, json.dumps(body) if body is not None else None, headers)
+            response = connection.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            connection.close()
+
+    def test_routes_use_password_origin_lease_and_token(self):
+        for action in ("start", "heartbeat"):
+            self.assertEqual(self.request("POST", "/api/gcs/ros/" + action, {}, **{"X-Pilot-Password": ""})[0], 401)
+            self.assertEqual(self.request("POST", "/api/gcs/ros/" + action, {}, Origin="https://other.test")[0], 403)
+        self.assertEqual(self.request("GET", "/api/gcs/ros/state", Host="other.test")[0], 403)
+        self.assertEqual(self.request("GET", "/api/gcs/ros/state")[1]["status"], "idle")
+        self.assertEqual(self.request("POST", "/api/gcs/ros/start", {})[0], 409)
+        self.control.ros_bridge_ready = True
+        with patch.multiple(server, BROWSER_TIMEOUT=5, SERIAL_STALE=5):
+            self.control.serial_feedback(None, False, (0, 0))
+            lease = self.control.arm()["lease"]
+            self.control.serial_feedback(lease, True, (0, 0))
+            self.control.drive({"seq": 1, "lease": lease, "forward": 0, "turn": 0, "power": 50})
+            status, run = self.request("POST", "/api/gcs/ros/start", {}, **{"X-Pilot-Lease": lease})
+            self.assertEqual(status, 200, run)
+            self.assertEqual(self.request("POST", "/api/gcs/ros/heartbeat",
+                                          {"heartbeat_token": run["heartbeat_token"]})[0], 200)
+            status, stopped = self.request("POST", "/api/gcs/ros/stop")
+            self.assertEqual(status, 200)
+            self.assertFalse(stopped["active"])
+            self.assertFalse(stopped["armed"])
+
+    def test_removed_gate_and_virtual_automation_routes(self):
+        self.assertEqual(self.request("POST", "/api/gate", {})[0], 404)
+        for method, body in (("GET", None), ("POST", {})):
+            route = "/api/gcs/automation/" + ("state" if method == "GET" else "plan")
+            self.assertIn(self.request(method, route, body)[0], (404, 503))
+
+
+if __name__ == "__main__":
+    unittest.main()

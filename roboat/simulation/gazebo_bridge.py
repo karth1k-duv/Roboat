@@ -1,13 +1,18 @@
 """ROS 2 edge for Gazebo. Converters accept ROS-shaped objects without ROS."""
 from __future__ import annotations
 
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
+import ipaddress
 import json
 import logging
 import math
+import os
 from pathlib import Path
+import re
+import tempfile
 import time
 from uuid import uuid4
 
@@ -15,6 +20,7 @@ from roboat.core.records import Record
 from roboat.perception.frames import MAX_FRAME_BYTES, write_atomic, write_frame
 
 PREFIX = "/roboat/sim"
+DEFAULT_OUTPUT = Path(os.environ.get("ROBOAT_GAZEBO_OUTPUT") or Path(tempfile.gettempdir()) / "roboat-gazebo")
 COMMAND_TOPIC = f"{PREFIX}/drive_pwm"
 HEARTBEAT_TOPIC = f"{PREFIX}/host_heartbeat"
 POSE_TOPIC = f"{PREFIX}/odometry"
@@ -23,6 +29,8 @@ CONTACT_TOPIC = f"{PREFIX}/contacts"
 CLOCK_TOPIC = "/clock"
 ZEDS = {"zed_front": "zed1", "zed_rear": "zed2"}  # simulated aliases for legacy readers
 MONO_CAMERAS = ("oak", "gazebo_view")
+# Ground Control shows these JPEGs in its existing camera cards (--preview-jpeg).
+PREVIEW_CAMERAS = (*ZEDS, *MONO_CAMERAS)
 THRUSTERS = ("minn_left", "minn_right", "u92_left", "u92_right")
 NEUTRAL = (0.0, 0.0, 0.0, 0.0)
 LOG = logging.getLogger(__name__)
@@ -144,7 +152,41 @@ def compass_degrees(degrees):
     return (degrees % 360) % 360
 
 
-def imu_snapshot(message, sample: Sample, camera):
+def peer_environment(host, environ=None):
+    """Add a remote Gazebo host to ROS 2 static discovery peers."""
+    env = dict(os.environ if environ is None else environ)
+    if host == "local":
+        return env
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        if not re.fullmatch(r"(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", host):
+            raise ValueError("--gazebo-host expects local, an IP address or a DNS hostname") from None
+    if env.get("ROS_AUTOMATIC_DISCOVERY_RANGE") in ("OFF", "SYSTEM_DEFAULT"):
+        raise ValueError("Static ROS peers require LOCALHOST or SUBNET discovery")
+    env.pop("ROS_LOCALHOST_ONLY", None)
+    env.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    peers = env.get("ROS_STATIC_PEERS", "").split(";")
+    env["ROS_STATIC_PEERS"] = ";".join(dict.fromkeys([*filter(None, peers), host]))
+    return env
+
+
+class RateMeter:
+    """Smoothed receive rate for the Sensors page, in Hz."""
+
+    def __init__(self):
+        self.last = None
+        self.rate = 0.0
+
+    def tick(self, now):
+        if self.last is not None and now > self.last:
+            instant = 1 / (now - self.last)
+            self.rate = instant if not self.rate else 0.9 * self.rate + 0.1 * instant
+        self.last = now
+        return round(self.rate, 2)
+
+
+def imu_snapshot(message, sample: Sample, camera, rate_hz=0.0):
     accel = xyz(message.linear_acceleration)
     radians = xyz(message.angular_velocity)
     valid = (all(map(math.isfinite, (*accel, *radians)))
@@ -159,7 +201,26 @@ def imu_snapshot(message, sample: Sample, camera):
             "frame": "gazebo_imu_sensor", "acceleration_includes_gravity": True,
             "acceleration_mps2": accel if valid else None, "acceleration_magnitude_mps2": magnitude,
             "angular_velocity_dps": gyro, "sample_count": 1, "yaw_rate_dps": yaw,
-            "yaw_reference": "gravity_aligned_up"}
+            "yaw_reference": "gravity_aligned_up", "measured_rate_hz": rate_hz}
+
+
+class YawWindow:
+    """Rolling yaw-rate rows in the real ZED ``<alias>-yaw.json`` format, so missions read Gazebo like the boat."""
+
+    def __init__(self, source, stream_id, revision, seconds=0.65):
+        self.source, self.stream_id, self.revision, self.seconds = source, stream_id, revision, seconds
+        self.sequence = 0
+        self.rows = deque(maxlen=768)
+
+    def add(self, snapshot):
+        self.sequence += 1
+        received = snapshot["capture_seconds"]
+        self.rows.append([self.sequence, received, snapshot["sim_stamp_ns"], snapshot["yaw_rate_dps"]])
+        while self.rows[0][1] < received - self.seconds:
+            self.rows.popleft()
+        return {"schema_version": 1, "stream_id": self.stream_id, "source": self.source,
+                "revision": self.revision, "serial_number": None, "samples": list(self.rows),
+                "magnetometer": None}
 
 
 @dataclass(frozen=True)
@@ -427,7 +488,7 @@ def read_link(output_dir, now=None):
 class SensorFiles:
     """Write only to the dedicated Simulation tree. Live readers can coexist."""
 
-    def __init__(self, output_dir, revision, *, oak_jpeg=False):
+    def __init__(self, output_dir, revision, *, oak_jpeg=False, preview_jpeg=False):
         self.root = Path(output_dir)
         self.frames = self.root / "frames"
         self.imu = self.root / "imu"
@@ -436,21 +497,22 @@ class SensorFiles:
         self.revision = revision
         self.run_id = uuid4().hex
         self.sequence = 0
-        self.oak_encoder = None
-        if oak_jpeg:
+        self.jpeg_cameras = set(PREVIEW_CAMERAS if preview_jpeg else ()) | ({"oak"} if oak_jpeg else set())
+        self.encoder = None
+        if self.jpeg_cameras:
             try:
                 import cv2
                 import numpy as np
             except ImportError as exc:
-                raise RuntimeError("OAK JPEG output requires optional OpenCV and NumPy") from exc
+                raise RuntimeError("JPEG output requires optional OpenCV and NumPy") from exc
 
-            def encode(image):
+            def encode(camera, image):
                 bgr = np.frombuffer(image.pixels, dtype=np.uint8).reshape(image.height, image.width, 3)
                 ok, jpeg = cv2.imencode(".jpg", bgr)
                 if ok:
-                    write_atomic(self.frames / "oak.jpg", jpeg, fsync=False)
+                    write_atomic(self.frames / f"{camera}.jpg", jpeg, fsync=False)
 
-            self.oak_encoder = encode
+            self.encoder = encode
 
     def sample(self, stamp):
         self.sequence += 1
@@ -461,9 +523,10 @@ class SensorFiles:
             (self.root / name).unlink(missing_ok=True)
         for camera in (*ZEDS, *MONO_CAMERAS):
             (self.frames / f"{camera}.rbf").unlink(missing_ok=True)
-        (self.frames / "oak.jpg").unlink(missing_ok=True)
+            (self.frames / f"{camera}.jpg").unlink(missing_ok=True)
         for alias in ZEDS.values():
             (self.imu / f"{alias}-imu.json").unlink(missing_ok=True)
+            (self.imu / f"{alias}-yaw.json").unlink(missing_ok=True)
         self.run_id = uuid4().hex
         self.sequence = 0
 
@@ -476,8 +539,8 @@ class SensorFiles:
     def camera(self, camera, image, stamp, *, stereo=False):
         write_frame(self.frames / f"{camera}.rbf",
                     frame_header(self.sample(stamp), camera, image, stereo=stereo), image.pixels)
-        if camera == "oak" and self.oak_encoder:
-            self.oak_encoder(image)
+        if camera in self.jpeg_cameras:
+            self.encoder(camera, image)
 
 
 @contextmanager
@@ -495,10 +558,10 @@ def output_lock(output_dir):
         yield
 
 
-def run_client(config, output_dir, revision, *, oak_jpeg=False):
+def run_client(config, output_dir, revision, *, oak_jpeg=False, preview_jpeg=False):
     """Translate ROS sensor messages into the legacy Roboat files."""
     with output_lock(output_dir):
-        files = SensorFiles(output_dir, revision, oak_jpeg=oak_jpeg)
+        files = SensorFiles(output_dir, revision, oak_jpeg=oak_jpeg, preview_jpeg=preview_jpeg)
         files.reset()
         _spin_client(config, files)
 
@@ -523,6 +586,8 @@ def _spin_client(config, files):
     needs_neutral = True
     reported = None
     collisions = set()
+    imu_rates = {}
+    yaw_windows = {}
 
     def receive_heartbeat(message):
         nonlocal session, host_stamp, heartbeat_at, host_online, needs_neutral, pose, pose_stamp, pose_received
@@ -533,6 +598,7 @@ def _spin_client(config, files):
             return
         if candidate != session:
             files.reset()
+            yaw_windows.clear()
             last_stamps.clear()
             collisions.clear()
             files.write_record("contacts.jsonl", files.sample(0).record(
@@ -579,8 +645,11 @@ def _spin_client(config, files):
             files.camera(camera, image, stamp, stereo=eye is not None)
 
     def receive_imu(message, stamp, camera, alias):
-        snapshot = imu_snapshot(message, files.sample(stamp), camera)
+        rate = imu_rates.setdefault(alias, RateMeter()).tick(time.monotonic())
+        snapshot = imu_snapshot(message, files.sample(stamp), camera, rate)
         files.write_json(f"imu/{alias}-imu.json", snapshot)
+        window = yaw_windows.setdefault(alias, YawWindow(alias, files.run_id, files.revision))
+        files.write_json(f"imu/{alias}-yaw.json", window.add(snapshot))
 
     def subscribe(msg_type, topic, handler, *, reliable=False):
         def dispatch(message):

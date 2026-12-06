@@ -5,7 +5,6 @@ import unittest
 
 from roboat.competition.scoring import score_records
 from roboat.core.records import Record, read_records, write_record
-from roboat.simulation.gate_log import gate_records, summarize
 
 
 class EvidenceTest(unittest.TestCase):
@@ -47,14 +46,3 @@ class EvidenceTest(unittest.TestCase):
         result = score_records(records, rules, "run")
         self.assertEqual(result["points"], {"task_autonomous": 10, "buoy_contact": -4, "waterline_failed": -30})
         self.assertEqual(result["subtotal"], -24)
-
-    def test_gate_record_and_replay_preserve_phases_and_revision(self):
-        log = StringIO()
-        for record in gate_records("practice", "abc"):
-            write_record(log, record)
-        log.seek(0)
-        result = summarize(read_records(log))
-        self.assertEqual(result["revision"], "abc")
-        self.assertEqual(result["final"]["target_pwm"], [0, 0])
-        self.assertEqual([entry["phase"] for entry in result["phases"]],
-                         ["acquire", "approach", "crossing", "complete"])

@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import Mock
 
-from server import ArduinoLink, Control, DRIVE, Rejected, SimulatedLink
+from fake_gazebo import FakeGazebo
+from server import ArduinoLink, Control, DRIVE, Rejected, GazeboLink
 
 
 def armed_control():
@@ -91,7 +92,7 @@ class U92LinkTest(unittest.TestCase):
             link.exchange(DRIVE, (0, 40))
 
     def test_simulated_link_holds_neutral_until_enabled(self):
-        link = SimulatedLink()
+        link = GazeboLink(FakeGazebo())
         self.assertEqual(link.exchange_u92((50, 50)), (0, 0))
         link.exchange(1)
         self.assertEqual(link.exchange_u92((50, 50)), (50, 50))

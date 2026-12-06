@@ -9,7 +9,7 @@ password_file=/etc/roboat/pilot-password
 tls_directory=/etc/roboat/tls
 hotspot_ip=10.42.43.1
 files=(
-    server.py actuator.py gate.py camera_preview.py
+    server.py actuator.py camera_preview.py
     roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py
     roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py roboat/core/sensor_settings.py
     roboat/core/tuning.py roboat/perception/detector.py roboat/perception/types.py
@@ -17,8 +17,8 @@ files=(
     roboat/autonomy/pilot_mission.py roboat/localization/local_state.py roboat/localization/course_memory.py
     roboat/missions/mission_config.py roboat/missions/behaviors.py roboat/missions/runner.py
     roboat/sensors/oak_preview.py roboat/sensors/oak_imu.py roboat/sensors/zed_hid_imu.py
-    roboat/simulation/virtual_vessel.py roboat/telemetry/gcs_sources.py
-    roboat/simulation/course.py roboat/simulation/autonomy.py
+    roboat/simulation/gazebo_vessel.py roboat/simulation/gazebo_bridge.py roboat/telemetry/gcs_sources.py
+    roboat/perception/__init__.py roboat/perception/frames.py roboat/ros/__init__.py roboat/ros/pilot_bridge.py
     config/sensor-mounts.json
     config/autonomy-course.json config/autonomy-speed.json config/roboat-hull-reported.json
     config/buoy-colors.json config/tuning/perception.schema.json config/tuning/ekf.schema.json

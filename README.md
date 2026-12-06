@@ -1,10 +1,10 @@
 # Roboat
 
-Roboat runs a pilot dashboard on the boat's Jetson and uses an Arduino Uno to control two Minn Kota motors, two ApisQueen U92 underwater thrusters, and a two-position servo. The dashboard also runs a two-buoy practice gate and free driving in Simulation.
+Roboat runs a pilot dashboard on the boat's Jetson and uses an Arduino Uno to control two Minn Kota motors, two ApisQueen U92 underwater thrusters, and a two-position servo. In Simulation the dashboard drives the Gazebo + VRX model of the boat instead, and never the motors.
 
 For what is deployed right now and what still needs checking on the boat, see [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
 
-Working away from the boat? Start with the [offline simulation guide](docs/offline-simulation.md) for Gate and Slalom replay, simulated ESP32 telemetry, and ROS 2 topics.
+Working away from the boat? [Gazebo](docs/gazebo.md) is the simulator for Gate, Slalom, Go to point and missions. The [offline replay guide](docs/offline-simulation.md) covers recorded runs, simulated ESP32 telemetry and ROS 2 replay.
 
 For GPS and motor telemetry, supervised recordings, and offline comparison reports, see the [Propulsion Lab guide](docs/propulsion-testing.md).
 
@@ -29,19 +29,18 @@ The makerspace Pilot uses HTTPS directly over Wi-Fi and starts in **Simulation**
 4. **STOP**, **Space**, **Esc**, or Xbox **B** disarms everything. If the link drops for 0.3 s, the Uno stops the Minn Kotas and returns the U92s to neutral.
 5. Xbox **X** arms the servo, moves it to the other position, and disarms it again. In Pilot, **Arm servo** enables one **Up** or **Down** move.
 
-In Simulation the same controls drive a simulated boat around the practice buoys on **Map**, over a checkerboard fixed to the water. **GPS map** shows the recorded track with a direction arrow and distance; **Clear track** starts it fresh.
+## Simulate with Gazebo
 
-## Practice a gate
+In **Simulation** the same controls, Go to point and missions drive the Gazebo vessel through the same mixer, lease and STOP rules. Gazebo's cameras appear in the camera cards, with a third-person **Gazebo view**, and its IMU, pose and GPS feed **Map**, **GPS map** and the autonomy. The connection text reads **Simulation · Gazebo** when a Gazebo host is connected and **Simulation · No simulator connected** otherwise. With no simulator every output is zero, and a lost or restarted Gazebo session disarms Pilot. Real time never drives Gazebo, and Simulation never drives the Uno.
 
-1. In the pilot dashboard, enter the pilot password and select **Simulation** under **Operating mode**.
-2. Open **Map** and click **Run gate**. The green and red buoys appear on the boat-relative map and on any connected phone monitor.
-3. Watch for **Gate cleared**. The simulated boat stops once the full hull passes the buoy line. **STOP**, **Space**, or **Esc** cancels the run.
-
-To run the simulator on one computer, create a private text file outside the checkout with a test password on one line. Substitute its path below and open the [local pilot dashboard](http://127.0.0.1:8080/).
+Start Gazebo and its file bridge first ([Gazebo guide](docs/gazebo.md)), then Ground Control. Create a private text file outside the checkout with a test password on one line, substitute its path below and open the [local pilot dashboard](http://127.0.0.1:8080/).
 
 ```sh
-python server.py --simulate --pilot-password-file PATH
+python server.py --simulate --pilot-password-file PATH            # --gazebo auto (default): local bridge
+python server.py --simulate --pilot-password-file PATH --gazebo 192.0.2.7   # remote Gazebo ROS peer
 ```
+
+`--gazebo off` keeps Simulation with no simulator. `ROBOAT_GAZEBO_HOST` sets the default and `ROBOAT_GAZEBO_OUTPUT` (or `--gazebo-output-dir`) the bridge directory.
 
 ## Deploy to the Jetson
 
@@ -85,7 +84,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8080 aimmvip@10.4
 
 - **Real time** uses the Uno on `/dev/ttyACM0` by default. The Jetson service passes the Uno's `/dev/serial/by-id/` path with `--live-port` (or set `ROBOAT_LIVE_PORT`). Switching modes disarms the controls and clears the active pilot session.
 - **Cameras** shows previews from the devices configured with `--camera DEVICE`. **No signal** means the service has no recent frame.
-- **Map** uses a calibrated boat-relative detection feed in Real time. Set `--map-observations PATH` or `ROBOAT_MAP_OBSERVATIONS` and follow the [snapshot format](docs/software-plan.md#boat-relative-dashboard-map).
+- **Map** uses a calibrated boat-relative detection feed in Real time and Gazebo's perception map in Simulation. Set `--map-observations PATH` or `ROBOAT_MAP_OBSERVATIONS` and follow the [snapshot format](docs/software-plan.md#boat-relative-dashboard-map).
 - **Telemetry** shows 60 seconds of PWM duty. Current values are estimates based on PWM. See the [hardware and bench guide](docs/hardware.md) for wiring, servo setup, camera mounting, PWM limits, and launch checks.
 
 ## Develop and verify

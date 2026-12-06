@@ -1,5 +1,7 @@
 # Gazebo simulation
 
+Gazebo + VRX is Roboat's only simulator (owner decision, 2026-12-06). Ground Control's **Simulation** mode drives the Gazebo vessel, and with no Gazebo connected it is "No simulator connected" with zero output. The built-in Python simulator, the Run gate practice and the virtual Automation vessel were removed. Unit tests use small fakes under `tests/` instead.
+
 Roboat uses ROS 2 Jazzy, Gazebo Harmonic (Gazebo Sim 8), and the VRX Jazzy branch on Ubuntu 24.04. The supported layout puts Gazebo and its watchdog on the Linux RTX 5060 laptop and Ground Control, perception, and autonomy on the Jetson. The Jetson can also run the entire stack headless. [VRX system requirements](https://github.com/osrf/vrx/wiki/system_requirements) · [Gazebo and ROS pairing](https://gazebosim.org/docs/harmonic/ros_installation/)
 
 ## Install on Ubuntu 24.04
@@ -96,7 +98,24 @@ python3 -m roboat.simulation.gazebo --headless --perception \
   --course config/course-gazebo-practice.json --output-dir "${XDG_RUNTIME_DIR:-/tmp}/roboat-gazebo"
 ```
 
-On the graphical Linux laptop, omit `--headless` for the GUI. The launcher starts Gazebo, `ros_gz_bridge`, the host watchdog, and the sensor file bridge. `--perception` also starts the existing perception CLI with its generated pinhole calibration, OAK JPEG and geometry. Ground Control and the mission runner have separate entry points. Use the existing Ground Control browser address after its simulator integration is in place.
+On the graphical Linux laptop, omit `--headless` for the GUI. The launcher starts Gazebo, `ros_gz_bridge`, the host watchdog, and the sensor file bridge. `--perception` also starts the existing perception CLI with its generated pinhole calibration, OAK JPEG and geometry. `--preview-jpeg` (needs OpenCV and NumPy) also writes `frames/{zed_front,zed_rear,oak,gazebo_view}.jpg` for the Ground Control camera cards.
+
+### Ground Control on the Gazebo laptop
+
+In a third shell with the same ROS environment and domain, start Ground Control in Simulation against the same output directory, then open [Ground Control](http://127.0.0.1:8080/) in a browser.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+export ROS_DOMAIN_ID=42 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+export ROBOAT_GAZEBO_OUTPUT="${XDG_RUNTIME_DIR:-/tmp}/roboat-gazebo"
+python3 -m roboat.simulation.gazebo --headless --perception --preview-jpeg \
+  --course config/course-gazebo-practice.json --output-dir "$ROBOAT_GAZEBO_OUTPUT" &
+python3 server.py --simulate --simulation-only --pilot-password-file PATH
+```
+
+The Pilot connection text changes from **Simulation · No simulator connected** to **Simulation · Gazebo** once the bridge heartbeat is fresh. Arm after that. Manual drive, Go to point (Automation tab) and missions (`/api/gcs/mission/`) then move the Gazebo hull. The Sensors page shows **Gazebo ZED front**, **Gazebo ZED rear**, **Gazebo OAK** and the third-person **Gazebo view** cards. The GPS map and Go to point use Gazebo GPS with the pose heading, the ZED IMU cards and missions read Gazebo's IMU and yaw windows, and **Map** shows the perception map from Gazebo's cameras. **Simulation · Gazebo, no commands** means Pilot could not import `rclpy`, so it sends nothing and shows zero output.
+
+For the split layout, run Ground Control on the Jetson beside the client bridge with `--gazebo "$GAZEBO_PEER"` (or `ROBOAT_GAZEBO_HOST`) and `ROBOAT_GAZEBO_OUTPUT` set to the client's `--output-dir`. Pilot adds the host to `ROS_STATIC_PEERS` before its command publisher starts. The deployed `roboat-live` unit has a private `/tmp`, so it shows **No simulator connected** until a drop-in sets `ROBOAT_GAZEBO_OUTPUT` to a shared directory such as `/run/roboat-gazebo` and the ROS environment. That change is not deployed.
 
 To inspect a generated course without ROS, or check the file on a simulation host:
 
@@ -123,7 +142,7 @@ The bridge config is generated from the same topic names as the model. The four 
 
 Simulation sidecars are `imu/zed1-imu.json` (front), `imu/zed2-imu.json` (rear), and the latest `pose.jsonl`, `gps.jsonl`, `contacts.jsonl`. The ZED aliases match the legacy navigation readers. Legacy file age uses the receiving host's Unix time. `sim_stamp_ns` retains the physics time for data alignment. GPS uses simulated provenance and leaves accuracy unset when ROS gives no covariance. Contacts are unique collision pairs for the host session. The Gazebo contact bridge can provide a zero top-level timestamp even when pairs are present. Sensor files may remain on disk after disconnect. Consumers must check their freshness and the bridge status.
 
-Ground Control should use `read_link(output_dir)` for display and to gate simulation output. With an active Pilot lease in Simulation, create `drive_publisher(node)` and call `publish_drive(publisher, DrivePwm.from_pairs(target, u92_target), link)` at the Pilot tick. Pass a neutral update on STOP and after a newly connected session before permitting a fresh drive. Stop refreshing commands on stale input and require the existing Pilot re-arm/lease checks on reconnect. Read simulated GPS and pose only in Simulation and use the existing preview path to JPEG-encode the simulated RBF files. Display `gazebo_view` as the optional chase preview. Keep the live telemetry and Real-time Uno command path separate. GPS-free navigation must consume the IMU and perception outputs and keep simulator truth for telemetry and acceptance evidence.
+Ground Control (`roboat/simulation/gazebo_vessel.py` and `GazeboLink` in `server.py`) reads `read_link(output_dir)` and publishes `DrivePwm.from_pairs(target, u92_target)` on every Pilot link cycle in Simulation (about 20 Hz). It publishes neutral whenever Pilot is not armed in the current Gazebo session, so a new session is fed neutral before any drive. A dropped, restarted or newly connected session reports the link disarmed and Pilot drops the lease, so reconnecting needs a fresh ARM. Applied output reads zero unless the update reached a live, armed session that did not need neutral. GPS and pose are read only in Simulation, outside Pilot's lock. Missions use the IMU yaw windows and perception map, not simulator truth. Real time never constructs the Gazebo link. Sidecars also include `imu/zed{1,2}-yaw.json`, rolling 0.65 s yaw windows in the real ZED reader's format, and `measured_rate_hz` in the IMU snapshots.
 
 The host watchdog uses a monotonic timer. Lost command traffic zeros the four forces after 0.35 s plus at most one nominal 30 Hz watchdog tick, while the host and its local bridge are healthy. An expired echoed heartbeat or a command from a prior host session is refused. A link interruption either way therefore expires the command stream. Ground Control's status becomes **No simulator connected** when its heartbeat or pose stops advancing. A fresh neutral command is required after watchdog expiry. Paused worlds expire the pose heartbeat. Restart the launcher to reset the course and the session cleanly. The launcher stops Gazebo if one of its host processes exits. This mechanism controls simulated forces only.
 

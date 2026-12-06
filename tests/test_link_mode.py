@@ -6,8 +6,9 @@ import time
 import unittest
 from unittest.mock import MagicMock, patch
 
+from fake_gazebo import FakeGazebo
 from server import (
-    ARM, DRIVE, STOP, ArduinoLink, Control, PilotServer, Rejected, SimulatedLink,
+    ARM, DRIVE, STOP, ArduinoLink, Control, PilotServer, Rejected, GazeboLink,
     main, run_link, send_stop, serve_hotspot,
 )
 
@@ -71,10 +72,10 @@ class LinkModeTest(unittest.TestCase):
 
     def test_switch_disarms_and_drops_leases_before_link_changes(self):
         control = Control(100, simulated=True, pilot_password="test-Password")
-        link = SimulatedLink()
+        link = GazeboLink(FakeGazebo())
         control.serial_feedback(None, False, (0, 0))
         control.exchange_actuator(link)
-        drive = control.arm(gate=True)["lease"]
+        drive = control.arm()["lease"]
         actuator = control.actuator_request("position", {"position": "A"})["lease"]
 
         transition = control.change_mode("realtime")
@@ -82,7 +83,6 @@ class LinkModeTest(unittest.TestCase):
         self.assertTrue(transition["mode_transition"])
         self.assertFalse(transition["online"])
         self.assertFalse(transition["armed"])
-        self.assertIsNone(transition["gate"])
         with self.assertRaises(Rejected):
             control.arm()
         with self.assertRaises(Rejected):
@@ -93,8 +93,6 @@ class LinkModeTest(unittest.TestCase):
         control.serial_feedback(None, False, (0, 0))
         with self.assertRaises(Rejected):
             control.drive({"lease": drive, "seq": 1, "forward": 1, "turn": 0, "power": 20})
-        with self.assertRaises(Rejected):
-            control.arm(gate=True)
         with self.assertRaises(Rejected):
             control.arm()
         control.stop_pending = False  # The link worker acknowledges the STOP before rearming.
@@ -178,7 +176,7 @@ class LinkModeTest(unittest.TestCase):
         done, entered, release, stopped, neutral = (threading.Event() for _ in range(5))
         calls = []
 
-        class Link(SimulatedLink):
+        class Link(GazeboLink):
             def exchange(self, mode, outputs=(0, 0)):
                 calls.append(mode)
                 if mode == ARM:
@@ -192,7 +190,7 @@ class LinkModeTest(unittest.TestCase):
             control.stop()
             stopped.set()
 
-        with patch("server.SimulatedLink", Link):
+        with patch("server.GazeboLink", Link):
             worker = threading.Thread(target=run_link, args=(control, done, None, None), daemon=True)
             stopper = threading.Thread(target=stop, daemon=True)
             worker.start()
@@ -217,14 +215,14 @@ class LinkModeTest(unittest.TestCase):
         control = Control(100, simulated=True, pilot_password="test-Password")
         entered, release, stopped = (threading.Event() for _ in range(3))
 
-        class Link(SimulatedLink):
+        class Link(GazeboLink):
             def exchange_actuator(self, command):
                 if command == "A":
                     entered.set()
                     release.wait(2)
                 return super().exchange_actuator(command)
 
-        link = Link()
+        link = Link(FakeGazebo())
         control.exchange_actuator(link)
         lease = control.actuator_request("arm", {})["lease"]
         control.exchange_actuator(link)
@@ -385,7 +383,7 @@ class LinkModeTest(unittest.TestCase):
 
     def check_servo_snapshot(self, *, stop):
         control = Control(100, simulated=False, pilot_password="test-key")
-        simulated_link = SimulatedLink()
+        simulated_link = GazeboLink(FakeGazebo())
         control.exchange_actuator(simulated_link)
         lease = control.actuator_request("arm", {})["lease"]
         control.exchange_actuator(simulated_link)

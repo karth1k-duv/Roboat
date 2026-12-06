@@ -19,7 +19,7 @@ class ServerMainTest(unittest.TestCase):
         self.components = MagicMock()
         self.enterContext(patch.multiple(server, **{
             name: getattr(self.components, name)
-            for name in ("Control", "TileCache", "GcsGateway", "AutomationRunner", "MountStore", "PilotServer",
+            for name in ("Control", "TileCache", "GcsGateway", "MountStore", "PilotServer",
                          "run_link", "run_local_mission")
         }))
         self.previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -113,6 +113,28 @@ class ServerMainTest(unittest.TestCase):
         self.run_main({**self.service_environment, "ROBOAT_MOUNTS": str(mounts), "ROBOAT_TILE_CACHE": str(tiles)})
         self.assert_paths(mounts, tiles)
 
+    def test_gazebo_and_ros_bridge_settings_reach_pilot(self):
+        with patch.object(server.ros_bridge, "start") as start:
+            self.run_main()
+            simulator = self.components.Control.call_args.kwargs["simulator"]
+            self.assertEqual(simulator.setting, "local")
+            self.assertEqual(start.call_args.args[2], "auto")
+            self.components.Control.reset_mock()
+            self.run_main({"ROBOAT_GAZEBO_HOST": "192.0.2.7", "ROBOAT_ROS_BRIDGE": "off"})
+            self.assertEqual(self.components.Control.call_args.kwargs["simulator"].setting, "192.0.2.7")
+            self.assertEqual(start.call_args.args[2], "off")
+            self.components.Control.reset_mock()
+            self.run_main(None, "--gazebo", "off", "--gazebo-output-dir", str(self.directory / "gz"))
+            simulator = self.components.Control.call_args.kwargs["simulator"]
+            self.assertEqual((simulator.setting, simulator.output_dir), ("off", self.directory / "gz"))
+            # Gazebo is on by default, so its camera cards are configured for Simulation.
+            self.components.PilotServer.reset_mock()
+            self.run_main()
+            previews = self.components.PilotServer.call_args.args[2]
+            self.assertIn("/api/camera/gazebo-view.jpg", previews)
+        with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+            self.run_main(None, "--gazebo", "tcp://bad:80")
+
     def test_flags_override_environment_paths(self):
         mounts, tiles = self.directory / "mounts.json", self.directory / "satellite"
         environment = {**self.service_environment, "ROBOAT_MOUNTS": "custom.json", "ROBOAT_TILE_CACHE": "custom"}
@@ -125,12 +147,10 @@ class ServerMainTest(unittest.TestCase):
         self.run_main()
 
         control = self.components.Control.return_value
-        automation = self.components.AutomationRunner.return_value
         satellite = self.components.TileCache.return_value
-        for method in (control.stop, automation.close, satellite.stop):
+        for method in (control.stop, satellite.stop):
             method.assert_called_once_with()
         calls = [call[0] for call in self.components.mock_calls]
         stop = calls.index("Control().stop")
-        self.assertLess(stop, calls.index("AutomationRunner().close"))
         self.assertLess(stop, calls.index("TileCache().stop"))
         self.assertEqual(signal.getsignal(signal.SIGTERM), self.previous_sigterm)

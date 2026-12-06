@@ -188,7 +188,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/api/gcs/lab/marker", authorized=False, headers=plain, raw="{}")[0], 400)
 
     def test_every_live_pilot_command_requires_the_pilot_password(self):
-        routes = ("/api/arm", "/api/drive", "/api/stop", "/api/gate", "/api/mode",
+        routes = ("/api/arm", "/api/drive", "/api/stop", "/api/mode",
                   "/api/actuator/arm", "/api/actuator/heartbeat", "/api/actuator/position")
         methods = ("arm", "drive", "stop", "change_mode", "actuator_request")
         before = self.call("GET", "/api/status")[1]
@@ -215,7 +215,7 @@ class GatewayTest(unittest.TestCase):
                 self.assertEqual(self.call("GET", route, headers={"Host": "foreign.test"})[0], 403)
 
     def test_legacy_pilot_writes_reject_foreign_host_or_origin(self):
-        routes = ("/api/arm", "/api/drive", "/api/gate", "/api/mode",
+        routes = ("/api/arm", "/api/drive", "/api/mode",
                   "/api/actuator/arm", "/api/actuator/heartbeat", "/api/actuator/position")
         with ExitStack() as patches:
             mocks = [patches.enter_context(patch.object(self.control, name))

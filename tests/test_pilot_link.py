@@ -13,8 +13,8 @@ class PilotLinkTest(unittest.TestCase):
         self.control = Control(100, simulated=True, pilot_password="test-Password")
         self.control.serial_feedback(None, False, (0, 0))
 
-    def arm(self, gate=False):
-        self.lease = self.control.arm(gate=gate)["lease"]
+    def arm(self):
+        self.lease = self.control.arm()["lease"]
         self.control.serial_feedback(self.lease, True, (0, 0))
 
     def advance(self, seconds):
@@ -102,17 +102,20 @@ class PilotLinkTest(unittest.TestCase):
         self.assertTrue(self.control.status()["armed"])
         self.assertFalse(self.control.stop()["armed"])
 
-    def test_gate_run_disarms_at_the_browser_timeout(self):
-        self.arm(gate=True)
+    def test_autonomy_run_ends_at_the_browser_timeout(self):
+        # Ported from the removed gate run: an autonomous drive source stops at the 0.35 s lapse.
+        self.control.ros_bridge_ready = True
+        self.arm()
         self.drive(1, forward=0)
+        token = self.control.ros_start({}, self.lease)["heartbeat_token"]
+        self.control.ros_heartbeat(token)
         self.advance(BROWSER_TIMEOUT)
 
-        self.assertEqual(self.control.serial_target(), (None, (0, 0)))
+        self.assertEqual(self.control.serial_target(), (self.lease, (0, 0)))
         state = self.control.status()
-        self.assertFalse(state["armed"])
-        self.assertFalse(state["link_paused"])
-        self.assertEqual(state["gate"]["phase"], "aborted")
-        self.assertEqual(state["gate"]["message"], "Pilot link timed out. Run stopped.")
+        self.assertTrue(state["link_paused"])
+        self.assertEqual(state["drive_source"], "manual")
+        self.assertEqual(self.control.ros_state()["reason"], "Pilot link timed out.")
 
 
 if __name__ == "__main__":

@@ -19,14 +19,6 @@
 }
 .gcs-shell main:has(#gcs-automation:not([hidden])) .gcs-auth .arm { display: none; }
 
-/* Safety notice: no hardware is driven from this page. */
-.automation-banner {
-  display: flex; align-items: center; gap: 8px;
-  margin: 0 0 var(--gap-section); padding: var(--gap) var(--pad);
-  border: 1px solid var(--warn); border-radius: var(--radius);
-  background: var(--surface); color: var(--text); font-weight: 600;
-}
-.automation-banner::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
 .automation-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); gap: var(--gap-section); align-items: start; }
 .automation-layout .panel { min-width: 0; }
 .gcs-shell .automation-map > .gcs-page-heading:first-child {
@@ -43,12 +35,7 @@
 }
 .automation-zoom { position: absolute; top: 8px; right: 8px; display: grid; gap: 4px; }
 .automation-zoom button { width: 40px; min-height: 40px; }
-.automation-waypoints { margin: 0; padding: 0 0 0 2em; font-variant-numeric: tabular-nums; }
-.automation-waypoints li { padding: var(--gap) 0; border-top: 1px solid var(--border); }
-.automation-waypoints li::marker { color: var(--soft); font-family: var(--font-mono); }
-.automation-waypoints li > div, .automation-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.automation-waypoints li > div { margin-top: 4px; }
-.automation-empty { color: var(--muted); }
+.automation-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .automation-options { display: grid; gap: var(--pad); margin: var(--pad) 0; }
 .automation-options label { display: grid; gap: 4px; color: var(--text); font-size: var(--text-md); font-weight: 500; }
 .automation-layout :is(input, button) { min-height: 36px; }
@@ -73,10 +60,9 @@
   #gcs-automation:not([hidden]) { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
   #gcs-automation:not([hidden]) > :not(.automation-layout) { flex: none; }
   .automation-toolbar { margin-bottom: var(--gap); }
-  .automation-banner { margin-bottom: var(--gap); }
   .automation-layout { flex: 1 1 auto; min-height: 0; align-items: stretch; }
   .automation-map { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
   .automation-map-frame { min-height: 0; }
   .automation-map canvas { height: 100%; min-height: 160px; }
-  .automation-editor { min-height: 0; overflow: auto; } /* Only a very long waypoint list scrolls. */
+  .automation-editor { min-height: 0; overflow: auto; } /* Only a very small viewport scrolls the editor. */
 }

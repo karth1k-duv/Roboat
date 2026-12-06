@@ -14,8 +14,9 @@ These rules apply to Codex and Claude Code on both developers’ computers. Star
 
 ## Roboat checks
 
-- Keep the pilot, firmware, and gate simulation entry points stable as new subsystems are added.
-- Keep simulation, dataset replay, scoring, and research independent of live motor or actuator output.
+- Keep the pilot (`server.py`) and firmware entry points stable as new subsystems are added.
+- Simulation means Gazebo + VRX ([guide](docs/gazebo.md)). There is no built-in Python simulator. Pilot's Simulation mode drives only Gazebo and shows "No simulator connected" with zero output when Gazebo is unreachable. Tests use small deterministic fakes under `tests/`, never a user-facing simulator.
+- Keep simulation, dataset replay, scoring, and research independent of live motor or actuator output. Real time must never drive Gazebo, and Simulation must never drive the Uno.
 - Extend the shared record format for new sensors and mission evidence. Preserve source, sequence, capture time, validity, and software revision.
 - Store scored eligibility and points in a versioned rules file. Treat historical rules as practice inputs until the organizers confirm the applicable rules.
 - Run `python -m unittest discover -s tests -v` before calling a change complete. Run the Uno compile check for firmware changes and identify unverified hardware checks.

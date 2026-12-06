@@ -17,8 +17,6 @@ const ui = {
   gamepad: document.querySelector("#gamepad"),
   gamepadStatus: document.querySelector("#gamepad-status"),
   gamepadHttps: document.querySelector("#gamepad-https"),
-  gate: document.querySelector("#gate"),
-  gateStart: document.querySelector("#run-gate"),
   gateStatus: document.querySelector("#gate-status"),
   gateMap: document.querySelector("#gate-map"),
   mapView: document.querySelector("#map-view"),
@@ -82,7 +80,7 @@ function passwordText() {
 }
 
 export function pilotDriveLease() {
-  return session && !session.gate && !session.degraded ? session.lease : null;
+  return session && !session.degraded ? session.lease : null;
 }
 
 function isPilotTab() {
@@ -192,18 +190,14 @@ function pollGamepad() {
     session.pad.down = down;
     if (!active) return;
     const enable = currentPad.buttons[buttons.enable].pressed;
-    if (session.gate && enable) {
-      stopPilot("Gate run stopped. Release " + xboxButtons[buttons.enable] + " and arm manual controls.");
-      return;
-    }
     const previouslyDriving = Boolean(padCommand);
-    if (!session.gate && status?.firmware_armed && enable && (padCommand || gamepadCentered(currentPad))) {
+    if (status?.firmware_armed && enable && (padCommand || gamepadCentered(currentPad))) {
       padCommand = gamepadInput(currentPad);
     } else {
       padCommand = null;
     }
     const held = Number(up) - Number(down);
-    const direction = !session.gate && status?.firmware_armed && held
+    const direction = status?.firmware_armed && held
       && (pressed === held || session.pad.thrust.direction === held) ? held : 0;
     const changedThrust = repeatThrust(session.pad.thrust, direction);
     if (changedThrust || (previouslyDriving && !padCommand)) inputChanged();
@@ -217,7 +211,6 @@ function renderArmButtons() {
   const busy = Boolean(session || arming || status?.armed || status?.firmware_armed);
   const canArm = !isCompactMonitor() && canUsePilot() && status?.online && !modeChanging() && !busy && passwordText() && gamepadCanArm();
   ui.arm.disabled = !canArm;
-  ui.gateStart.disabled = !canArm || !status?.simulated;
   ui.gamepad.disabled = Boolean(session || arming);
   bindings.lock(busy || Boolean(status?.actuator?.armed || actuatorAction));
   ui.gamepadStatus.hidden = !ui.gamepad.checked;
@@ -234,7 +227,6 @@ function renderArmButtons() {
   if (!window.isSecureContext) message = status?.https_port
     ? "Xbox access requires the Roboat certificate on this device."
     : "Open the pilot page through localhost or HTTPS for gamepad access.";
-  else if (session?.gate) message = `${stop} stops. ${enable} requests manual takeover.`;
   else if (padCommand) message = `${driveStick} steers. Release ${enable} to brake. ${stop} disarms.`;
   else if (session?.pad) message = `Center the ${driveStick.toLowerCase()} and hold ${enable} to steer.`;
   else if (currentPad && !gamepadCanArm()) message = `Center the stick and release ${enable} and ${stop} before arming.`;
@@ -243,7 +235,7 @@ function renderArmButtons() {
 }
 
 async function pollLiveMap() {
-  if (status?.simulated || !status || !isPilotTab() || ui.mapView.hidden || document.hidden || readingMap) return;
+  if (!status || !isPilotTab() || ui.mapView.hidden || document.hidden || readingMap) return;
   readingMap = true;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 650);
@@ -258,6 +250,13 @@ async function pollLiveMap() {
   }
 }
 
+// The existing connection text names the Simulation vessel: Gazebo, or no simulator at all.
+function simulationText(data) {
+  const simulator = data.simulator;
+  if (!simulator?.connected) return "Simulation · No simulator connected";
+  return simulator.commands === false ? "Simulation · Gazebo, no commands" : "Simulation · Gazebo";
+}
+
 function render() {
   const online = Boolean(status?.online);
   const occupied = Boolean(status?.armed || status?.firmware_armed);
@@ -266,13 +265,13 @@ function render() {
 
   ui.connection.dataset.online = online;
   setText(ui.connection, modeChanging() ? "Switching mode"
-    : online ? (status.simulated ? "Simulation" : "Arduino online")
+    : online ? (status.simulated ? simulationText(status) : "Arduino online")
     : status ? (status.simulated ? "Starting simulation" : "Arduino offline") : "Server offline");
   if (status) ui.linkMode.value = status.simulated ? "simulation" : "realtime";
   ui.linkMode.disabled = isCompactMonitor() || !status || !passwordText() || modeChanging();
   ui.mode.dataset.armed = armed;
   let mode = "Disarmed";
-  if (armed) mode = session.gate ? "Gate run" : "Armed";
+  if (armed) mode = "Armed";
   else if (pending) mode = "Arming…";
   else if (occupied) mode = "Controls in use";
   setText(ui.mode, mode);
@@ -283,10 +282,8 @@ function render() {
   ui.password.disabled = pending || armed || modeChanging() || Boolean(actuatorSession || actuatorAction);
   renderArmButtons();
   renderActuator();
-  ui.gate.hidden = isCompactMonitor() || !status?.simulated;
   drawMap();
   ui.stop.disabled = !(passwordText() || session || arming || actuatorSession || actuatorAction);
-  ui.power.disabled = ui.budget.disabled = Boolean(session?.gate);
   if (status) ui.power.max = status.max_power;
   if (status && configuredBudget !== status.max_budget_amps) {
     ui.budget.max = status.max_budget_amps;
@@ -301,7 +298,7 @@ function render() {
     setText(reading, trim > 0 ? `Right −${trim}%` : trim < 0 ? `Left −${-trim}%` : "Even");
   }
   renderTelemetry(ui, status);
-  const webSteering = armed && canUsePilot() && !session.pad && !session.gate;
+  const webSteering = armed && canUsePilot() && !session.pad;
   ui.joystick.disabled = !webSteering;
   renderJoystick();
 
@@ -344,7 +341,7 @@ function renderActuator() {
   }
   ui.actuatorState.dataset.armed = Boolean(info?.armed);
   setText(ui.actuatorState, info?.armed ? "Armed" : "Disarmed");
-  const label = status?.simulated ? "Simulated position" : "Commanded position";
+  const label = status?.simulated ? "Simulation position" : "Commanded position";
   const position = { A: "Up", B: "Down" }[actuatorSession?.position ?? info?.position] ?? "unknown";
   setText(ui.actuatorStatus, actuatorNotice || (info?.online
     ? `${label} ${position}.`
@@ -443,9 +440,9 @@ async function pollStatus(checkArmed = false) {
   }
 }
 
-async function arm(event, gate = false) {
+async function arm(event) {
   event.preventDefault();
-  if (!canUsePilot() || (gate ? ui.gateStart : ui.arm).disabled) return;
+  if (!canUsePilot() || ui.arm.disabled) return;
   currentPad = findGamepad();
   if (!gamepadCanArm()) return;
   const { buttons } = bindings.xbox;
@@ -465,13 +462,9 @@ async function arm(event, gate = false) {
   clearInputs();
   render();
   try {
-    const data = await request(gate ? "gate" : "arm", { password, signal: controller.signal });
+    const data = await request("arm", { password, signal: controller.signal });
     if (armController !== controller) return;
-    if (gate && !canUsePilot()) {
-      stopPilot(isPilotTab() ? "Controls stopped when the page lost focus." : "Controls stopped when leaving Pilot.");
-      return;
-    }
-    session = { password, lease: data.lease, sequence: 0, pad, gate };
+    session = { password, lease: data.lease, sequence: 0, pad };
     updateStatus(data);
     ui.arm.blur();
   } catch (error) {
@@ -576,7 +569,7 @@ async function sendDrive(replace = false) {
   let forward = 0;
   let turn = 0;
   // After a failed reply, send neutral until the server answers again.
-  if (canUsePilot() && !session.gate && !session.degraded) {
+  if (canUsePilot() && !session.degraded) {
     if (session.pad) {
       forward = padCommand?.forward ?? 0;
       turn = padCommand?.turn ?? 0;
@@ -612,7 +605,7 @@ async function sendDrive(replace = false) {
     }
   } catch (error) {
     if (driveController !== controller) return;
-    if (session.gate || (error.status >= 400 && error.status < 500)) {
+    if (error.status >= 400 && error.status < 500) {
       const message = error.name === "Error" ? error.message : "Control link lost. Arm again to drive.";
       stopPilot(message);
     } else {
@@ -648,7 +641,7 @@ function repeatThrust(repeat, direction) {
 }
 
 function updateKeyboardThrust() {
-  if (!thrustKeys.size || session?.gate || modeChanging() || !canUsePilot()) {
+  if (!thrustKeys.size || modeChanging() || !canUsePilot()) {
     keyboardThrust.direction = 0;
     return;
   }
@@ -663,7 +656,6 @@ function clearKeyboardThrust() {
 }
 
 ui.form.addEventListener("submit", event => arm(event));
-ui.gateStart.addEventListener("click", event => arm(event, true));
 ui.gamepad.addEventListener("change", pollGamepad);
 ui.password.addEventListener("input", render);
 ui.power.addEventListener("input", inputChanged);
@@ -785,14 +777,14 @@ window.addEventListener("keydown", event => {
     return;
   }
   if (action === "thrustUp" || action === "thrustDown") {
-    if (session?.gate || modeChanging()) return;
+    if (modeChanging()) return;
     event.preventDefault();
     if (event.repeat) return;
     thrustKeys.set(event.code, action === "thrustUp" ? 1 : -1);
     updateKeyboardThrust();
     return;
   }
-  if (!action || !session || session.pad || session.gate || !status?.firmware_armed
+  if (!action || !session || session.pad || !status?.firmware_armed
     || event.target instanceof HTMLInputElement) {
     return;
   }
@@ -818,14 +810,13 @@ window.addEventListener("keyup", event => {
   }
 });
 
-function leaveControls(message = "Controls stopped when the page lost focus.") {
+function leaveControls() {
   clearKeyboardThrust();
   clearInputs();
   // The servo session is short-lived; leaving Pilot still ends it.
   if (actuatorSession || actuatorAction) clearActuator("Servo disarmed when leaving Pilot.");
   if (session?.pad) session.pad.thrust.direction = 0;
-  if (session?.gate) stopPilot(message);
-  else inputChanged();
+  inputChanged();
 }
 
 window.addEventListener("blur", () => leaveControls());
@@ -878,7 +869,7 @@ setupDashboardTabs(id => {
 });
 
 document.addEventListener("gcs:tab", event => {
-  if (event.detail?.tab !== "pilot") leaveControls("Controls stopped when leaving Pilot.");
+  if (event.detail?.tab !== "pilot") leaveControls();
   else render();
 });
 
@@ -890,7 +881,7 @@ document.addEventListener("gcs:layout", event => {
 });
 
 function drawMap() {
-  renderMap(ui.gateMap, ui.mapItems, ui.gateStatus, status, liveMap, "Simulation · Run the gate to plot both buoys.");
+  renderMap(ui.gateMap, ui.mapItems, ui.gateStatus, status, liveMap);
 }
 
 new ResizeObserver(drawMotorHistory).observe(ui.history);

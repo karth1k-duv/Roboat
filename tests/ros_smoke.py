@@ -13,10 +13,9 @@ from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import Illuminance
 from std_msgs.msg import String
 
-from roboat.core.records import read_records, write_record
+from roboat.core.records import Record, read_records, write_record
 from roboat.localization import fixture
 from roboat.localization.planar_fusion import fuse
-from roboat.simulation.course import course_records
 from roboat.simulation.esp32 import sample
 from roboat.telemetry.dock import SampleLog
 
@@ -78,8 +77,18 @@ def assert_header(header, frame):
     assert header.stamp.sec > 0
 
 
+def course_records(run_id, revision, ticks=40):
+    """A recorded straight approach whose pose is lost on the last tick, in the course_tick format."""
+    for tick in range(ticks + 1):
+        lost = tick == ticks
+        yield Record(run_id, "course-fixture", tick + 1, 100 + tick * 0.05, revision, "course_tick", True, {
+            "x": 0.02 * tick, "y": -9 + 0.04 * tick, "heading": -0.15 + 0.002 * tick,
+            "pose_valid": not lost, "phase": "aborted" if lost else "approach",
+        })
+
+
 def check_course(node, directory):
-    records = list(course_records("ros-smoke", "integration", "gate", case="invalid_range"))
+    records = list(course_records("ros-smoke", "integration"))
     path = directory / "gate.jsonl"
     with path.open("w", encoding="utf-8") as stream:
         for record in records:
