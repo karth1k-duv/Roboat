@@ -1,0 +1,13 @@
+std_msgs/Header header
+string run_id
+string source
+uint64 sequence
+bool valid
+string revision
+string mode
+bool armed
+bool lease_active
+bool heartbeat_ok
+bool stop_latched
+string drive_source
+string reason
