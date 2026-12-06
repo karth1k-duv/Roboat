@@ -70,6 +70,17 @@
 .gcs-sensor-settings-applied { margin: 0; }
 .gcs-sensor-settings-applied dd { margin: 2px 0 0; color: var(--highlight); }
 
+.gcs-settings-nav:has([data-gcs-tuning]) { min-height: 0; overflow: auto; }
+.gcs-tuning .gcs-sensor-settings-controls { align-items: start; }
+.gcs-tuning .gcs-mount-editor[hidden] { display: none; }
+.gcs-tuning .gcs-mount-field small { overflow-wrap: anywhere; }
+.gcs-tuning-status { min-width: 0; overflow-wrap: anywhere; }
+.gcs-tuning-status:not(:empty) { scroll-margin-top: 4rem; }
+
+@media (max-width: 759px) {
+  .gcs-settings-nav:has([data-gcs-tuning]) { max-height: 28dvh; }
+}
+
 /* Settings → Magnetometer: readout table, then actions. */
 .gcs-compass-readout {
   display: grid; grid-template-columns: var(--settings-label, minmax(0, max-content)) minmax(0, 1fr);
