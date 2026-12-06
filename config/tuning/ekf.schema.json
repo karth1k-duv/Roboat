@@ -1,0 +1,30 @@
+{
+  "id": "ekf",
+  "label": "EKF",
+  "version": 1,
+  "defaults_file": "ekf.json",
+  "optional": true,
+  "fields": [
+    {"key":"/initial_position_sigma_m","label":"Initial position uncertainty","unit":"m","type":"number","min":0.000001,"max":20,"step":"any","help":"Set the starting position standard deviation.","group":"Initial uncertainty","live":false},
+    {"key":"/initial_heading_sigma_rad","label":"Initial heading uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the starting heading standard deviation.","group":"Initial uncertainty","live":false},
+    {"key":"/initial_surge_sigma_mps","label":"Initial surge uncertainty","unit":"m/s","type":"number","min":0.000001,"max":10,"step":"any","help":"Set the starting surge speed standard deviation.","group":"Initial uncertainty","live":false},
+    {"key":"/initial_bias_sigma_radps","label":"Initial gyro bias uncertainty","unit":"rad/s","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the starting yaw-rate bias standard deviation.","group":"Initial uncertainty","live":false},
+    {"key":"/position_walk_m_per_sqrt_s","label":"Position random walk","unit":"m/√s","type":"number","min":0.000001,"max":10,"step":"any","help":"Set the position process noise.","group":"Process noise","live":false},
+    {"key":"/gyro_noise_rad_per_sqrt_s","label":"Gyro noise","unit":"rad/√s","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the heading process noise from the gyro.","group":"Process noise","live":false},
+    {"key":"/surge_walk_mps_per_sqrt_s","label":"Surge random walk","unit":"(m/s)/√s","type":"number","min":0.000001,"max":10,"step":"any","help":"Set the surge speed process noise.","group":"Process noise","live":false},
+    {"key":"/bias_walk_radps_per_sqrt_s","label":"Gyro bias random walk","unit":"(rad/s)/√s","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the yaw-rate bias process noise.","group":"Process noise","live":false},
+    {"key":"/buoy_range_sigma_m","label":"Buoy range uncertainty","unit":"m","type":"number","min":0.000001,"max":20,"step":"any","help":"Set the measurement standard deviation for buoy range.","group":"Measurement noise","live":false},
+    {"key":"/buoy_bearing_sigma_rad","label":"Buoy bearing uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the measurement standard deviation for buoy bearing.","group":"Measurement noise","live":false},
+    {"key":"/heading_sigma_rad","label":"Heading measurement uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the standard deviation for absolute heading measurements.","group":"Measurement noise","live":false},
+    {"key":"/speed_sigma_mps","label":"Speed measurement uncertainty","unit":"m/s","type":"number","min":0.000001,"max":10,"step":"any","help":"Set the standard deviation for speed-through-water measurements.","group":"Measurement noise","live":false},
+    {"key":"/buoy_gate_chi2","label":"Buoy innovation gate","unit":"χ²","type":"number","min":0.000001,"max":50,"step":"any","help":"Reject range and bearing innovations above this squared distance.","group":"Measurement gates","live":false},
+    {"key":"/heading_gate_chi2","label":"Heading innovation gate","unit":"χ²","type":"number","min":0.000001,"max":50,"step":"any","help":"Reject heading innovations above this squared distance.","group":"Measurement gates","live":false},
+    {"key":"/speed_gate_chi2","label":"Speed innovation gate","unit":"χ²","type":"number","min":0.000001,"max":50,"step":"any","help":"Reject speed innovations above this squared distance.","group":"Measurement gates","live":false},
+    {"key":"/min_buoy_range_m","label":"Minimum buoy range","unit":"m","type":"number","min":0.000001,"max":10,"step":"any","help":"Reject updates too close to the landmark for range and bearing to be reliable.","group":"Measurement gates","live":false},
+    {"key":"/max_predict_step_s","label":"Maximum prediction step","unit":"s","type":"number","min":0.000001,"max":1,"step":"any","help":"Limit the integration step for predicting state.","group":"Validity","live":false},
+    {"key":"/max_prediction_age_s","label":"Maximum prediction age","unit":"s","type":"number","min":0.000001,"max":2,"step":"any","help":"Mark the estimate stale when it has gone this long without a prediction.","group":"Validity","live":false},
+    {"key":"/max_position_correction_age_s","label":"Maximum position correction age","unit":"s","type":"number","min":0.000001,"max":60,"step":"any","help":"Mark the estimate invalid after this long without a position correction.","group":"Validity","live":false},
+    {"key":"/max_position_sigma_m","label":"Maximum position uncertainty","unit":"m","type":"number","min":0.000001,"max":20,"step":"any","help":"Mark the estimate invalid above this position standard deviation.","group":"Validity","live":false},
+    {"key":"/max_heading_sigma_rad","label":"Maximum heading uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Mark the estimate invalid above this heading standard deviation.","group":"Validity","live":false}
+  ]
+}

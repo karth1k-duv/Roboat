@@ -41,6 +41,10 @@ from roboat.core.sensor_settings import (
     SensorSettingsStore, SettingsConflict, decode as decode_sensor_settings, default_path as sensor_settings_path,
     defaults as sensor_defaults,
 )
+from roboat.core.tuning import (
+    MAX_REQUEST_BYTES as TUNING_REQUEST_LIMIT, TuningConflict, TuningStore, UnknownSection,
+    decode as decode_tuning, default_path as tuning_path,
+)
 from roboat.sensors.oak_imu import IMU_STALE_SECONDS
 from roboat.missions.mission_config import CONFIG as MISSION_CONFIG, load_course as load_mission_course
 from roboat.missions.runner import Mission, thrust_record
@@ -54,6 +58,7 @@ WEB = Path(__file__).resolve().parent / "web"
 OAK_DEPTH_JPEG = "/api/camera/oak-depth.jpg"
 OAK_DEPTH_JSON = "/api/camera/oak-depth.json"
 SENSOR_SETTINGS_ROUTE = "/api/gcs/sensor-settings"
+TUNING_ROUTE = "/api/gcs/tuning"
 SETTINGS_CAMERAS = {
     "zed1": "/api/camera/1.jpg", "zed2": "/api/camera/2.jpg",
     "oak_color": "/api/camera/oak.jpg", "oak_depth": OAK_DEPTH_JPEG,
@@ -86,6 +91,7 @@ PAGES = {
     "/fonts/InterVariable.woff2": ("fonts/InterVariable.woff2", "font/woff2"),
     "/fonts/Inter-OFL.txt": ("fonts/Inter-OFL.txt", "text/plain"),
     "/gcs-sensor-settings.js": ("gcs-sensor-settings.js", "text/javascript"),
+    "/gcs-tuning.js": ("gcs-tuning.js", "text/javascript"),
 
 }
 BROWSER_TIMEOUT = 0.35
@@ -1566,6 +1572,9 @@ class PilotHandler(BaseHTTPRequestHandler):
         if self.path.startswith("/api/gcs/mission/"):
             self.autopilot_post(self.path.removeprefix("/api/gcs/mission/"), mission=True)
             return
+        if self.path.startswith(TUNING_ROUTE + "/"):
+            self.gcs_tuning(write=True)
+            return
         if self.path.startswith("/api/gcs/compass/"):
             self.compass_post(self.path.removeprefix("/api/gcs/compass/"))
             return
@@ -1795,6 +1804,9 @@ class PilotHandler(BaseHTTPRequestHandler):
         return True
 
     def gcs_get(self):
+        if self.path == TUNING_ROUTE or self.path.startswith(TUNING_ROUTE + "/"):
+            self.gcs_tuning()
+            return
         if self.path == SENSOR_SETTINGS_ROUTE:
             if self.gcs_host() is not None:
                 self.gcs_sensor_settings()
@@ -1865,6 +1877,58 @@ class PilotHandler(BaseHTTPRequestHandler):
             self.reply(500, {"error": "Could not load or save sensor settings."})
         else:
             self.reply(200, {**result, "applied": self.server.applied_sensor_settings()})
+
+    def gcs_tuning(self, *, write=False):
+        path = self.path[len(TUNING_ROUTE):]
+        section, slash, action = path.removeprefix("/").partition("/")
+        if write:
+            body = None
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+                if (not 0 < size <= TUNING_REQUEST_LIMIT or self.headers.get("Transfer-Encoding") is not None
+                        or self.headers.get_content_type() != "application/json"):
+                    raise ValueError("Send a bounded JSON tuning request.")
+                payload = self.rfile.read(size)
+                if len(payload) != size:
+                    raise ValueError("Incomplete tuning request.")
+                body = decode_tuning(payload)
+            except (OSError, ValueError) as error:
+                body_error = str(error)
+            password = self.headers.get("X-Pilot-Password", "")
+            if not password.isascii() or not secrets.compare_digest(password, self.server.control.pilot_password):
+                self.reply(401, {"error": "Check the pilot password."})
+                return
+            if not self.gcs_browser_write():
+                return
+            if body is None:
+                self.reply(400, {"error": body_error})
+                return
+        elif self.gcs_host() is None:
+            return
+        if (not section and (write or path) or slash and action != ("reset" if write else "defaults")):
+            self.reply(404, {"error": "Unknown tuning route."})
+            return
+        store = self.server.tuning
+        if store is None:
+            self.reply(503, {"error": "Tuning storage is unavailable."})
+            return
+        try:
+            if write:
+                result = store.save(section, body, reset=action == "reset")
+            elif not section:
+                result = {"sections": store.sections()}
+            else:
+                result = store.defaults(section) if action == "defaults" else store.load(section)
+        except UnknownSection:
+            self.reply(404, {"error": "Unknown tuning section."})
+        except TuningConflict as error:
+            self.reply(409, {"error": str(error)})
+        except ValueError as error:
+            self.reply(400 if write else 500, {"error": str(error)})
+        except OSError:
+            self.reply(500, {"error": "Could not load or save tuning."})
+        else:
+            self.reply(200, result)
 
     def gcs_prefetch(self, *, write=False):
         if write:
@@ -2007,7 +2071,7 @@ class PilotServer(ThreadingHTTPServer):
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
                  oak_depth_path=None, oak_color_status_path=None, mounts=None, automation=None, host_aliases=(),
-                 zed_imu_dir=None, sensor_settings=None, oak_imu_path=None):
+                 zed_imu_dir=None, sensor_settings=None, oak_imu_path=None, tuning=None):
         self.control = control
         self.camera_previews = camera_previews
         self.oak_depth_path = oak_depth_path
@@ -2015,6 +2079,7 @@ class PilotServer(ThreadingHTTPServer):
         self.zed_imu_dir = zed_imu_dir
         self.oak_imu_path = oak_imu_path
         self.sensor_settings = sensor_settings
+        self.tuning = tuning
         self.camera_stream_stop = threading.Event()
         self.tls = tls
         self.host_aliases = tuple(host_aliases)
@@ -2193,6 +2258,7 @@ def main():
                         help="active sensor mounting configuration JSON file (also ROBOAT_MOUNTS)")
     parser.add_argument("--sensor-settings", type=Path, default=sensor_settings_path(),
                         help="active camera and sampling settings JSON file")
+    parser.add_argument("--tuning", type=Path, default=tuning_path(), help="shared Ground Control tuning file")
     parser.add_argument("--offline-tiles", type=Path, help="local z/x/y.png tile directory")
     parser.add_argument("--tile-cache", type=Path, default=os.environ.get("ROBOAT_TILE_CACHE", tile_cache_path),
                         help="satellite tile cache directory (also ROBOAT_TILE_CACHE)")
@@ -2382,7 +2448,7 @@ def main():
         zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
                "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir,
-               "sensor_settings": sensor_settings}
+               "sensor_settings": sensor_settings, "tuning": TuningStore(args.tuning)}
     if args.oak_preview is not None:
         options["oak_color_status_path"] = args.oak_preview.with_suffix(".json")
         options["oak_imu_path"] = args.oak_preview.with_name("oak-imu.json")

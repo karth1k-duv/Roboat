@@ -32,6 +32,7 @@ import time
 from roboat.core.mounts import REPO_DEFAULT as DEFAULT_MOUNTS
 from roboat.core.mounts import load_config as load_mounts
 from roboat.core.records import Record, write_record
+from roboat.core.tuning import TuningStore, TuningWatcher, default_path as tuning_path
 from roboat.perception import detector, frames, pipeline
 from roboat.perception.boat_map import fuse, snapshot_record, write_snapshot
 from roboat.perception.camera_model import load_zed_stereo_conf
@@ -68,6 +69,40 @@ class Frame:
     encoding: str = "jpeg"
     width: int | None = None
     height: int | None = None
+
+
+@dataclass(frozen=True)
+class RuntimeTuning:
+    config: detector.DetectorConfig
+    version: int
+    zed_lens: str
+    oak_hfov_deg: float
+    deck_above_water_m: float | None
+    rate_hz: float
+    poll_s: float
+    max_age_s: float
+    merge_m: float
+
+
+class PerceptionTuning:
+    """Translate a saved section into the detector and runtime's typed settings."""
+
+    def __init__(self, watcher, *, colors=DEFAULT_COLORS, overrides=None):
+        self.watcher = watcher
+        self.custom_colors = None if Path(colors).resolve() == DEFAULT_COLORS else detector.load_config(colors)
+        self.overrides = dict(overrides or {})
+        self.snapshot = None
+        self.settings = None
+
+    def poll(self):
+        snapshot = self.watcher.poll()
+        if snapshot != self.snapshot:
+            document = self.watcher.configuration(snapshot)
+            runtime = document.pop("runtime")
+            config = self.custom_colors or detector.parse_config(document)
+            self.settings = RuntimeTuning(config, snapshot["version"], **{**runtime, **self.overrides})
+            self.snapshot = snapshot
+        return self.settings
 
 
 def build_sources(frames_dir=None, oak_preview=None):
@@ -114,6 +149,8 @@ class LiveLoop:
         self.run_id = run_id
         self.revision = revision
         self.max_age_s = max_age_s
+        self.merge_m = 0.75
+        self.tuning = None
         self.clock = clock
         self.timer = timer
         self.sequence = 0
@@ -137,6 +174,17 @@ class LiveLoop:
             if self._log is not None:
                 self._log.close()
                 self._log = None
+
+    def apply_tuning(self, settings):
+        with self._lock:
+            if self.tuning == settings:
+                return
+            self.process.configure(settings)
+            self.max_age_s = settings.max_age_s
+            self.merge_m = settings.merge_m
+            self.tuning = settings
+            self._current.clear()
+            self._last_publish = None
 
     def _count(self, key):
         with self._lock:
@@ -200,7 +248,9 @@ class LiveLoop:
             return False
         if frame is None:
             return False
-        if not now - self.max_age_s <= frame.capture_seconds <= now + FUTURE_TOLERANCE_S:
+        with self._lock:
+            tuning, max_age_s = self.tuning, self.max_age_s
+        if not now - max_age_s <= frame.capture_seconds <= now + FUTURE_TOLERANCE_S:
             self._count("stale")
             return False
         started = self.timer()
@@ -208,6 +258,8 @@ class LiveLoop:
             observations = list(self.process(frame))
         except Exception as error:  # one bad frame must never stop the loop
             with self._lock:
+                if tuning is not self.tuning:
+                    return False
                 self._current.pop(source.camera, None)
             self._error(source.camera, error, now)
             self._write_log(frame, False, {"camera": frame.camera, "frame_sequence": frame.sequence,
@@ -216,12 +268,15 @@ class LiveLoop:
         latency = self.timer() - started
         age = max(0.0, self.clock() - frame.capture_seconds)
         with self._lock:
+            if tuning is not self.tuning:
+                return False
             self.latencies_s.append(latency)
             self.ages_s.append(age)
             self.stats["frames"] += 1
             self._current[source.camera] = (frame.capture_seconds, frame.sequence, observations)
         self._write_log(frame, True, {
             "camera": frame.camera, "frame_sequence": frame.sequence, "layout": frame.layout,
+            **({"tuning_version": tuning.version} if tuning is not None else {}),
             "latency_s": round(latency, 4), "age_s": round(age, 4),
             "observations": [_observation_json(item) for item in observations]})
         return True
@@ -234,7 +289,8 @@ class LiveLoop:
                              if now - entry[0] <= self.max_age_s}
             if self._current:
                 capture = min(entry[0] for entry in self._current.values())
-                objects = fuse([item for _, _, observations in self._current.values() for item in observations])
+                objects = fuse([item for _, _, observations in self._current.values() for item in observations],
+                               merge_m=self.merge_m)
                 valid = True
             else:
                 capture, objects, valid = now, [], False
@@ -307,16 +363,22 @@ class FrameProcessor:
 
     def __init__(self, config, mounts, models, *, water_z_m=None, decode=decode_jpeg,
                  stereo=pipeline.process_stereo, mono=pipeline.process_mono, eye_workers=EYE_WORKERS):
-        self.config = config
+        self._processing = config, models, water_z_m
         self.mounts = mounts
-        self.models = models
-        self.water_z_m = water_z_m
         self.decode = decode
         self.stereo = stereo
         self.mono = mono
         self.eye_workers = eye_workers
         self._executors = {}
         self._lock = threading.Lock()
+
+    def configure(self, settings):
+        _, models, _ = self._processing
+        if (settings.zed_lens, settings.oak_hfov_deg) != (models.zed_lens, models.oak_hfov_deg):
+            models = pipeline.ModelSource(zed_calibrations=models.zed_calibrations, zed_lens=settings.zed_lens,
+                                          oak_hfov_deg=settings.oak_hfov_deg)
+        height = settings.deck_above_water_m
+        self._processing = settings.config, models, None if height is None else -height
 
     def executor(self, camera):
         with self._lock:
@@ -337,16 +399,17 @@ class FrameProcessor:
         return self.decode(frame.payload)
 
     def __call__(self, frame):
+        config, models, water_z_m = self._processing
         image = self.image(frame)
         height, width = image.shape[:2]
         mount = self.mounts[frame.camera]
         if frame.layout == "side_by_side":
-            model = self.models.model(frame.camera, width // 2, height)
-            rectifier = self.models.stereo(frame.camera, width // 2, height)
-            return self.stereo(image, frame.camera, model, mount, self.config, rectifier=rectifier,
+            model = models.model(frame.camera, width // 2, height)
+            rectifier = models.stereo(frame.camera, width // 2, height)
+            return self.stereo(image, frame.camera, model, mount, config, rectifier=rectifier,
                                executor=self.executor(frame.camera))
-        model = self.models.model(frame.camera, width, height)
-        return self.mono(image, frame.camera, model, mount, self.config, water_z_m=self.water_z_m)
+        model = models.model(frame.camera, width, height)
+        return self.mono(image, frame.camera, model, mount, config, water_z_m=water_z_m)
 
 
 def _worker(loop, source, stop, poll_s):
@@ -359,11 +422,15 @@ def _worker(loop, source, stop, poll_s):
             busy = False
         if not busy:
             # An absent file (camera unplugged, Pilot restarting) is polled slowly instead of every millisecond.
-            stop.wait(max(poll_s, MISSING_POLL_S) if source.camera in loop.missing else poll_s)
+            interval = poll_s if loop.tuning is None else loop.tuning.poll_s
+            stop.wait(max(interval, MISSING_POLL_S) if source.camera in loop.missing else interval)
 
 
-def run(loop, stop, *, rate_hz, poll_s=DEFAULT_POLL_S, once=False, monotonic=time.monotonic):
+def run(loop, stop, *, rate_hz, poll_s=DEFAULT_POLL_S, once=False, monotonic=time.monotonic, tuning=None):
     """Run until stop: one worker thread per source plus a heartbeat here. once runs a single cycle."""
+    if tuning is not None:
+        loop.apply_tuning(tuning.poll())
+        rate_hz = loop.tuning.rate_hz
     if once:
         try:
             loop.cycle()
@@ -378,8 +445,11 @@ def run(loop, stop, *, rate_hz, poll_s=DEFAULT_POLL_S, once=False, monotonic=tim
     period = 1.0 / rate_hz
     last_report = monotonic()
     try:
-        while not stop.wait(period):
+        while not stop.wait(period if tuning is None else min(period, 1.0)):
             try:
+                if tuning is not None:
+                    loop.apply_tuning(tuning.poll())
+                    period = 1.0 / loop.tuning.rate_hz
                 loop.heartbeat(period)
             except Exception:  # keep running; the next heartbeat or frame rewrites the snapshot
                 loop._count("errors")
@@ -418,24 +488,32 @@ def parse_args(argv=None):
     parser.add_argument("--oak-preview", type=Path, help="OAK preview JPEG (capture time = file mtime)")
     parser.add_argument("--mounts", type=Path, default=DEFAULT_MOUNTS)
     parser.add_argument("--colors", type=Path, default=DEFAULT_COLORS)
+    parser.add_argument("--tuning", type=Path, default=tuning_path(), help="shared Ground Control tuning file")
     parser.add_argument("--zed-calibration", type=_calibration, action="append", default=[],
                         metavar="CAMERA=PATH", help="Stereolabs SN<serial>.conf for a ZED (else nominal)")
-    parser.add_argument("--zed-lens", choices=("2.1mm", "4mm"), default="2.1mm")
-    parser.add_argument("--oak-hfov-deg", type=_positive, default=127.0)
-    parser.add_argument("--deck-above-water-m", type=_positive, help="enables water-plane ranging on mono images")
+    parser.add_argument("--zed-lens", choices=("2.1mm", "4mm"), default=argparse.SUPPRESS)
+    parser.add_argument("--oak-hfov-deg", type=_positive, default=argparse.SUPPRESS)
+    parser.add_argument("--deck-above-water-m", type=_positive, default=argparse.SUPPRESS,
+                        help="enables water-plane ranging on mono images")
     parser.add_argument("--output", type=Path, required=True, help="boat map snapshot (one JSONL line)")
     parser.add_argument("--log", type=Path, help="append per-frame buoy_detections records here")
-    parser.add_argument("--rate-hz", type=_positive, default=10.0,
+    parser.add_argument("--rate-hz", type=_positive, default=argparse.SUPPRESS,
                         help="heartbeat: rewrite the snapshot at least this often when no frame arrives (default 10)")
-    parser.add_argument("--poll-s", type=_positive, default=DEFAULT_POLL_S,
+    parser.add_argument("--poll-s", type=_positive, default=argparse.SUPPRESS,
                         help="how often each camera thread checks its file for a new frame (default 0.001)")
-    parser.add_argument("--max-age-s", type=_positive, default=0.5)
+    parser.add_argument("--max-age-s", type=_positive, default=argparse.SUPPRESS)
     parser.add_argument("--run-id", default="live")
     parser.add_argument("--revision", default=os.environ.get("ROBOAT_RELEASE") or "working-tree")
     parser.add_argument("--once", action="store_true", help="read every source once, write one snapshot, and exit")
     args = parser.parse_args(argv)
     if args.frames is None and args.oak_preview is None:
         parser.error("give --frames and/or --oak-preview")
+    section = TuningStore(args.tuning).section("perception")
+    runtime = section.configuration(section.defaults)["runtime"]
+    args.runtime_overrides = {key: vars(args)[key] for key in runtime if key in vars(args)}
+    for key, value in runtime.items():
+        if not hasattr(args, key):
+            setattr(args, key, value)
     if args.oak_hfov_deg >= 180:
         parser.error("--oak-hfov-deg must be below 180")
     if args.rate_hz > 60:
@@ -472,15 +550,16 @@ def detector_backend():
 def main(argv=None):
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    config = detector.load_config(args.colors)
+    tuning = PerceptionTuning(TuningWatcher(TuningStore(args.tuning), "perception"), colors=args.colors,
+                             overrides=args.runtime_overrides)
+    settings = tuning.poll()
     mounts = load_mount_config(args.mounts).mounts
     sources = build_sources(args.frames, args.oak_preview)
     for _, path in args.zed_calibration:
         load_zed_stereo_conf(path, 1280, 720)  # fail at startup, not on every frame
-    models = pipeline.ModelSource(zed_calibrations=dict(args.zed_calibration), zed_lens=args.zed_lens,
-                                  oak_hfov_deg=args.oak_hfov_deg)
-    water_z = None if args.deck_above_water_m is None else -args.deck_above_water_m
-    processor = FrameProcessor(config, mounts, models, water_z_m=water_z)
+    models = pipeline.ModelSource(zed_calibrations=dict(args.zed_calibration), zed_lens=settings.zed_lens,
+                                  oak_hfov_deg=settings.oak_hfov_deg)
+    processor = FrameProcessor(settings.config, mounts, models)
     loop = LiveLoop(sources, processor, output=args.output, run_id=args.run_id, revision=args.revision,
                     max_age_s=args.max_age_s, log=args.log)
     stop = threading.Event()
@@ -488,7 +567,7 @@ def main(argv=None):
     try:
         LOGGER.info("perception: %s -> %s (detector backend %s)", ", ".join(str(source.path) for source in sources),
                     args.output, detector_backend())
-        run(loop, stop, rate_hz=args.rate_hz, poll_s=args.poll_s, once=args.once)
+        run(loop, stop, rate_hz=settings.rate_hz, poll_s=settings.poll_s, once=args.once, tuning=tuning)
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)

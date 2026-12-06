@@ -333,6 +333,7 @@ class ThreadedRunTest(unittest.TestCase):
         self.quiet()
         self.start()
         self.assertTrue(wait_for(lambda: self.loop.stats["snapshots"] >= 3))
+        self.finish()  # Wait for the last atomic replace before opening the file on Windows.
         record = self.snapshot()
         self.assertEqual((record["valid"], record["data"]), (False, {"objects": []}))
         self.assertEqual(self.process.calls, [])

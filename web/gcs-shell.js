@@ -54,9 +54,10 @@ function selectSection(tab, focus = false, remember = true) {
   }
   if (focus) tab.focus();
   if (remember) try { sessionStorage.setItem(settingKey, tab.id); } catch {}
+  document.dispatchEvent(new CustomEvent("gcs:settings-section", { detail: { id: tab.id } }));
 }
 
-for (const tab of settingSections) {
+function bindSection(tab) {
   tab.addEventListener("click", () => selectSection(tab));
   tab.addEventListener("keydown", event => {
     const list = availableSections();
@@ -70,7 +71,9 @@ for (const tab of settingSections) {
   });
 }
 
-document.addEventListener("gcs:layout", () => {
+for (const tab of settingSections) bindSection(tab);
+
+function restoreSection() {
   let saved = null;
   try { saved = sessionStorage.getItem(settingKey); } catch {}
   const current = settingSections.find(tab => tab.getAttribute("aria-selected") === "true");
@@ -78,6 +81,17 @@ document.addEventListener("gcs:layout", () => {
   // Control bindings is a Pilot-only section; the phone Monitor layout falls back to the first section.
   const usable = !(monitor.matches && wanted?.matches(".gcs-pilot-only"));
   selectSection(usable && wanted ? wanted : settingSections[0], false, false);
+}
+
+document.addEventListener("gcs:layout", restoreSection);
+document.addEventListener("gcs:settings-sections-added", () => {
+  for (const tab of document.querySelectorAll(".gcs-settings-sections [data-gcs-tuning]")) {
+    if (!settingSections.includes(tab)) {
+      settingSections.push(tab);
+      bindSection(tab);
+    }
+  }
+  restoreSection();
 });
 
 monitor.addEventListener("change", setMonitorLayout);

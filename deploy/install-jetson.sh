@@ -12,6 +12,7 @@ files=(
     server.py actuator.py gate.py camera_preview.py
     roboat/core/records.py roboat/core/map_snapshot.py roboat/core/drive_math.py
     roboat/core/gcs_gateway.py roboat/core/mounts.py roboat/core/tile_cache.py roboat/core/sensor_settings.py
+    roboat/core/tuning.py roboat/perception/detector.py roboat/perception/types.py
     roboat/autonomy/goto.py roboat/autonomy/navigation.py roboat/autonomy/compass.py
     roboat/autonomy/pilot_mission.py roboat/localization/local_state.py roboat/localization/course_memory.py
     roboat/missions/mission_config.py roboat/missions/behaviors.py roboat/missions/runner.py
@@ -20,9 +21,10 @@ files=(
     roboat/simulation/course.py roboat/simulation/autonomy.py
     config/sensor-mounts.json
     config/autonomy-course.json config/autonomy-speed.json config/roboat-hull-reported.json
+    config/buoy-colors.json config/tuning/perception.schema.json config/tuning/ekf.schema.json
     web/index.html web/app.js web/bindings.js web/dashboard.js web/style.css
     web/gcs-shell.js web/gcs-client.js web/gcs-testing.js web/gcs-sensors.js web/gcs-mounts.js web/gcs-compass.js web/gcs-automation.js
-    web/gcs-sensor-settings.js
+    web/gcs-sensor-settings.js web/gcs-tuning.js
     web/gcs-shell.css web/gcs-testing.css web/gcs-sensors.css web/gcs-mounts.css web/gcs-automation.css
     web/fonts/InterVariable.woff2 web/fonts/Inter-OFL.txt
 
