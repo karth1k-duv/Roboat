@@ -1,0 +1,11 @@
+std_msgs/Header header
+string run_id
+string source
+uint64 sequence
+bool valid
+string revision
+string mission_id
+string task
+string state
+string reason
+bool gps_free

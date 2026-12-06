@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "max_age_s": 0.5,
+  "heartbeat_hz": 10.0,
+  "error_log_interval_s": 5.0,
+  "merge_m": 0.75,
+  "zed_lens": "2.1mm",
+  "oak_hfov_deg": 127.0,
+  "deck_above_water_m": null,
+  "cameras": {
+    "zed_front": {
+      "sim_topic": "/roboat/sim/zed_front/left/image",
+      "real_topic": "/zed_front/zed_node/rgb/color/rect/image",
+      "layout": "mono",
+      "zed_calibration": null
+    },
+    "zed_rear": {
+      "sim_topic": "/roboat/sim/zed_rear/left/image",
+      "real_topic": "/zed_rear/zed_node/rgb/color/rect/image",
+      "layout": "mono",
+      "zed_calibration": null
+    },
+    "oak": {
+      "sim_topic": "/roboat/sim/oak/image",
+      "real_topic": "/oak/rgb/image_raw",
+      "layout": "mono",
+      "zed_calibration": null
+    }
+  }
+}
