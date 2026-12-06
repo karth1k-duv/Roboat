@@ -1,0 +1,302 @@
+<?xml version='1.0' encoding='utf-8'?>
+<sdf version="1.9">
+  <model name="roboat">
+    <link name="base_link">
+      <inertial>
+        <pose>0 0 -0.18 0 0 0</pose>
+        <mass>120</mass>
+        <inertia>
+          <ixx>11.61856</ixx>
+          <iyy>60.7539456</iyy>
+          <izz>69.78050560000001</izz>
+        </inertia>
+      </inertial>
+      <collision name="body">
+        <pose>0 0 -0.18 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>2.4384 1.016 0.36</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="body">
+        <pose>0 0 -0.18 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>2.4384 1.016 0.36</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.26 0.27 0.28 1</ambient>
+          <diffuse>0.26 0.27 0.28 1</diffuse>
+        </material>
+      </visual>
+      <sensor name="zed_front_left" type="camera">
+        <pose relative_to="zed_front_mount">0 0 0 0 0 0</pose>
+        <topic>/roboat/sim/zed_front/left/image</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>1.7453292519943295</horizontal_fov>
+          <image>
+            <width>672</width>
+            <height>376</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>150</far>
+          </clip>
+        </camera>
+      </sensor>
+      <sensor name="zed_front_right" type="camera">
+        <pose relative_to="zed_front_mount">0 -0.12 0 0 0 0</pose>
+        <topic>/roboat/sim/zed_front/right/image</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>1.7453292519943295</horizontal_fov>
+          <image>
+            <width>672</width>
+            <height>376</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>150</far>
+          </clip>
+        </camera>
+      </sensor>
+      <sensor name="zed_front_imu" type="imu">
+        <pose relative_to="zed_front_mount">0 0 0 0 0 0</pose>
+        <topic>/roboat/sim/zed_front/imu</topic>
+        <always_on>true</always_on>
+        <update_rate>400</update_rate>
+        <imu />
+      </sensor>
+      <sensor name="zed_rear_left" type="camera">
+        <pose relative_to="zed_rear_mount">0 0 0 0 0 0</pose>
+        <topic>/roboat/sim/zed_rear/left/image</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>1.7453292519943295</horizontal_fov>
+          <image>
+            <width>672</width>
+            <height>376</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>150</far>
+          </clip>
+        </camera>
+      </sensor>
+      <sensor name="zed_rear_right" type="camera">
+        <pose relative_to="zed_rear_mount">0 -0.12 0 0 0 0</pose>
+        <topic>/roboat/sim/zed_rear/right/image</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>1.7453292519943295</horizontal_fov>
+          <image>
+            <width>672</width>
+            <height>376</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>150</far>
+          </clip>
+        </camera>
+      </sensor>
+      <sensor name="zed_rear_imu" type="imu">
+        <pose relative_to="zed_rear_mount">0 0 0 0 0 0</pose>
+        <topic>/roboat/sim/zed_rear/imu</topic>
+        <always_on>true</always_on>
+        <update_rate>400</update_rate>
+        <imu />
+      </sensor>
+      <sensor name="oak" type="camera">
+        <pose relative_to="oak_mount">0 0 0 0 0 0</pose>
+        <topic>/roboat/sim/oak/image</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>2.2165681500327987</horizontal_fov>
+          <image>
+            <width>672</width>
+            <height>376</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>150</far>
+          </clip>
+        </camera>
+      </sensor>
+      <sensor name="gazebo_view" type="camera">
+        <pose>-4 0 2.5 0 0.46 0</pose>
+        <topic>/roboat/sim/gazebo_view/image</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <camera>
+          <horizontal_fov>1.4835298641951802</horizontal_fov>
+          <image>
+            <width>672</width>
+            <height>376</height>
+            <format>R8G8B8</format>
+          </image>
+          <clip>
+            <near>0.05</near>
+            <far>150</far>
+          </clip>
+        </camera>
+      </sensor>
+      <sensor name="gps" type="navsat">
+        <pose relative_to="gps_mount">0 0 0 0 0 0</pose>
+        <topic>/roboat/sim/gps</topic>
+        <always_on>true</always_on>
+        <update_rate>10</update_rate>
+        <navsat />
+      </sensor>
+      <sensor name="hull_contact" type="contact">
+        <topic>/roboat/sim/contacts</topic>
+        <contact>
+          <collision>body</collision>
+          <topic>/roboat/sim/contacts</topic>
+        </contact>
+      </sensor>
+    </link>
+    <frame name="zed_front_mount" attached_to="base_link">
+      <pose>0.8636 0 0.1016 0 0 0</pose>
+    </frame>
+    <frame name="zed_rear_mount" attached_to="base_link">
+      <pose>-1.0541 0 0.0762 0 0 3.14159265359</pose>
+    </frame>
+    <frame name="oak_mount" attached_to="base_link">
+      <pose>0 -0.508 0.0127 0 0 -1.57079632679</pose>
+    </frame>
+    <frame name="gps_mount" attached_to="base_link">
+      <pose>0.6604 0 -0.254 0 0 0</pose>
+    </frame>
+    <frame name="lidar_placeholder" attached_to="base_link">
+      <pose>0 0 0 0 0 0</pose>
+    </frame>
+    <link name="minn_left_propeller">
+      <pose>-0.95 0.4 -0.44 0 0 0</pose>
+      <inertial>
+        <mass>0.1</mass>
+        <inertia>
+          <ixx>0.001</ixx>
+          <iyy>0.001</iyy>
+          <izz>0.001</izz>
+        </inertia>
+      </inertial>
+    </link>
+    <joint name="minn_left_joint" type="revolute">
+      <parent>base_link</parent>
+      <child>minn_left_propeller</child>
+      <axis>
+        <xyz>1 0 0</xyz>
+      </axis>
+    </joint>
+    <plugin name="gz::sim::systems::Thruster" filename="gz-sim-thruster-system">
+      <joint_name>minn_left_joint</joint_name>
+      <min_thrust_cmd>-140</min_thrust_cmd>
+      <max_thrust_cmd>140</max_thrust_cmd>
+    </plugin>
+    <link name="minn_right_propeller">
+      <pose>-0.95 -0.4 -0.44 0 0 0</pose>
+      <inertial>
+        <mass>0.1</mass>
+        <inertia>
+          <ixx>0.001</ixx>
+          <iyy>0.001</iyy>
+          <izz>0.001</izz>
+        </inertia>
+      </inertial>
+    </link>
+    <joint name="minn_right_joint" type="revolute">
+      <parent>base_link</parent>
+      <child>minn_right_propeller</child>
+      <axis>
+        <xyz>1 0 0</xyz>
+      </axis>
+    </joint>
+    <plugin name="gz::sim::systems::Thruster" filename="gz-sim-thruster-system">
+      <joint_name>minn_right_joint</joint_name>
+      <min_thrust_cmd>-140</min_thrust_cmd>
+      <max_thrust_cmd>140</max_thrust_cmd>
+    </plugin>
+    <link name="u92_left_propeller">
+      <pose>-0.7 0.32 -0.42 0 0 0</pose>
+      <inertial>
+        <mass>0.1</mass>
+        <inertia>
+          <ixx>0.001</ixx>
+          <iyy>0.001</iyy>
+          <izz>0.001</izz>
+        </inertia>
+      </inertial>
+    </link>
+    <joint name="u92_left_joint" type="revolute">
+      <parent>base_link</parent>
+      <child>u92_left_propeller</child>
+      <axis>
+        <xyz>1 0 0</xyz>
+      </axis>
+    </joint>
+    <plugin name="gz::sim::systems::Thruster" filename="gz-sim-thruster-system">
+      <joint_name>u92_left_joint</joint_name>
+      <min_thrust_cmd>-95</min_thrust_cmd>
+      <max_thrust_cmd>95</max_thrust_cmd>
+    </plugin>
+    <link name="u92_right_propeller">
+      <pose>-0.7 -0.32 -0.42 0 0 0</pose>
+      <inertial>
+        <mass>0.1</mass>
+        <inertia>
+          <ixx>0.001</ixx>
+          <iyy>0.001</iyy>
+          <izz>0.001</izz>
+        </inertia>
+      </inertial>
+    </link>
+    <joint name="u92_right_joint" type="revolute">
+      <parent>base_link</parent>
+      <child>u92_right_propeller</child>
+      <axis>
+        <xyz>1 0 0</xyz>
+      </axis>
+    </joint>
+    <plugin name="gz::sim::systems::Thruster" filename="gz-sim-thruster-system">
+      <joint_name>u92_right_joint</joint_name>
+      <min_thrust_cmd>-95</min_thrust_cmd>
+      <max_thrust_cmd>95</max_thrust_cmd>
+    </plugin>
+    <plugin name="gz::sim::systems::OdometryPublisher" filename="gz-sim-odometry-publisher-system">
+      <odom_topic>/roboat/sim/odometry</odom_topic>
+      <odom_publish_frequency>30</odom_publish_frequency>
+      <dimensions>3</dimensions>
+    </plugin>
+    <plugin name="vrx::PolyhedraBuoyancyDrag" filename="libPolyhedraBuoyancyDrag.so">
+      <fluid_density>1000</fluid_density>
+      <fluid_level>0</fluid_level>
+      <linear_drag>80</linear_drag>
+      <angular_drag>25</angular_drag>
+      <buoyancy name="hull_displacement">
+        <link_name>base_link</link_name>
+        <pose>0 0 -0.18 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>2.4384 1.016 0.36</size>
+          </box>
+        </geometry>
+      </buoyancy>
+      <wavefield>
+        <topic>/vrx/wavefield/parameters</topic>
+      </wavefield>
+    </plugin>
+  </model>
+</sdf>
