@@ -220,9 +220,14 @@ class LocalState:
             self._previous_rate = rate_radps
         else:
             elapsed = device_time - self.last.data.get("device_seconds", self.last.capture_seconds)
-            if (not 0 < elapsed <= MAX_GYRO_GAP_S or capture < self.last.capture_seconds
-                    or sample.sequence != self.last.sequence + 1):
-                return self._lose("A gyro interval is missing.")
+            if sample.sequence != self.last.sequence + 1:
+                return self._lose(f"A gyro interval is missing: sample {sample.sequence} followed "
+                                  f"{self.last.sequence}.")
+            if not 0 < elapsed <= MAX_GYRO_GAP_S:
+                return self._lose(f"A gyro interval is missing: {elapsed:.3f} s between device samples.")
+            if capture < self.last.capture_seconds:
+                return self._lose("A gyro interval is missing: capture time went backwards "
+                                  f"{self.last.capture_seconds - capture:.3f} s.")
             # Integrate on the device clock; keep it within CLOCK_SLEW_S of host capture time.
             epoch = capture if "device_seconds" not in sample.data else self._epoch + elapsed
             if abs(epoch - capture) > CLOCK_SLEW_S:

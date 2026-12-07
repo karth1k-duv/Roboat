@@ -69,6 +69,18 @@ class EstimatorTests(unittest.TestCase):
         self.assertFalse(self.gyro(2, 0.05))
         self.assertFalse(self.state.valid(0.05))
         self.assertFalse(self.gyro(3, 0.1))
+        # The reason names the check, so a Gazebo or boat log says which part of the stream broke.
+        self.assertEqual(self.state.failure, "A gyro interval is missing: sample 2 followed 0.")
+        def sample(sequence, capture, device):
+            return Record("gap", "test", sequence, capture, "test", "zed_yaw", True,
+                          {"yaw_rate_dps": 0.0, "device_seconds": device})
+        for record, reason in ((sample(2, 1.4, 1.4), "0.300 s between device samples"),
+                               (sample(2, 1.05, 1.11), "capture time went backwards 0.050 s")):
+            state = LocalState(self.course.speed, 1)
+            state.gyro(sample(1, 1.1, 1.1))
+            self.assertIsNone(state.failure)
+            self.assertFalse(state.gyro(record))
+            self.assertIn(reason, state.failure)
         state = LocalState(self.course.speed, 0)
         state.gyro(yaw_record("old", "test", 1, 0, 0))
         self.assertFalse(state.gyro(yaw_record("new", "test", 1, 0.1, 0)))
