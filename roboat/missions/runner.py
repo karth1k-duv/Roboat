@@ -16,7 +16,7 @@ from roboat.autonomy.goto import Command, Guidance, finite
 from roboat.core.records import Record, record_reference
 from roboat.localization.course_memory import CourseMemory
 from roboat.localization.local_state import EstimatorLimits, LocalState, vector
-from roboat.missions.behaviors import Demand, Gate, Return, Search, Slalom, distance, shift
+from roboat.missions.behaviors import Demand, Gate, Return, Search, Slalom, distance, project, shift
 from roboat.missions.mission_config import TASK_NUMBERS, validate_raw
 from roboat.missions.tuning import MissionTuning, apply_course_overrides
 
@@ -297,8 +297,9 @@ class Mission:
                     return Demand(heading_deg=heading, slow=True)
             else:
                 target = shift(self.leg_origin, vector(heading), self.leg["distance_m"])
-                if distance(pose.xy, target) > 0.35:
-                    return Demand(target=target, slow=True)
+                if project(pose.xy, target, vector(heading)) < -0.35:
+                    # Drive through the leg's end at cruise rather than stopping on it.
+                    return Demand(target=shift(target, vector(heading), 2.0))
             self.leg = None
             self._phase(now, "acquire")
 
@@ -318,8 +319,14 @@ class Mission:
             self._phase(now, "execute", **self._target())
             if "transition" in self.task and not getattr(self.behavior, "index", 0):
                 self._judge(now, "autonomous_transition")
-        demand = self.behavior.step(pose)
-        if isinstance(self.behavior, Slalom) and self.behavior.target is None and not demand.complete:
+        if not isinstance(self.behavior, Slalom):
+            return self.behavior.step(pose)
+        before = self.behavior.index, self.behavior.target is None
+        demand = self.behavior.step(pose, self.memory, now)
+        if self.behavior.target is not None and (self.behavior.index, False) != before:
+            # Committed to the next buoy while passing the last one.
+            self._record(now, "mission_task", event="execute", task=self.task_name, **self._target())
+        elif demand.target is None and not demand.complete and not demand.error:
             self._phase(now, "acquire")
         return demand
 
@@ -381,12 +388,14 @@ class Mission:
         if demand.target is not None:
             dx, dy = demand.target[0] - pose.x, demand.target[1] - pose.y
             remaining, heading = math.hypot(dx, dy), math.degrees(math.atan2(dx, dy))
-        cap = raw["search_thrust"] if self.phase == "search" else raw["cruise_thrust"]
+        # A task's own cruise thrust replaces the course default; the thrust limit still caps both.
+        cruise = min(raw["thrust_limit"], (self.task or {}).get("cruise_thrust", raw["cruise_thrust"]))
+        cap = raw["search_thrust"] if self.phase == "search" else cruise
         if demand.slow:
             cap = min(self.gains.acquire_max_thrust, cap)
         if status.slow:
             cap = min(raw["estimator_slow_thrust"], cap)
-        slowdown = 2 * remaining if remaining is not None and (self.phase != "execute" or demand.slow) else None
+        slowdown = 2 * remaining if remaining is not None and (self.phase == "search" or demand.slow) else None
         command = self.guide.steer(heading, pose.heading_deg, self.state.speed_mps, dt,
                                    distance=slowdown, forward_limit=cap)
         if status.slow:

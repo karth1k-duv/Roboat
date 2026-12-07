@@ -84,6 +84,8 @@ def validate_raw(raw, length, beam):
         name = task["task"]
         names.append(name)
         require(number(task.get("timeout_s"), 1, 300) and task.get("fallback") in ("abort", "skip"), name)
+        require("cruise_thrust" not in task or number(task["cruise_thrust"], 0.05, raw["thrust_limit"]),
+                f"{name} cruise thrust")
         leg = task.get("transition")
         if leg is not None:
             require(isinstance(leg, dict) and number(leg.get("heading_deg"), 0, 360)

@@ -17,9 +17,9 @@
   "estimator_hold_heading_sigma_rad": 0.5,
   "estimator_slow_thrust": 0.22,
   "tasks": [
-    {"task": "gate", "timeout_s": 45, "fallback": "abort", "colors": ["green", "red"],
+    {"task": "gate", "timeout_s": 45, "fallback": "abort", "cruise_thrust": 0.5, "colors": ["green", "red"],
      "width_m": [3.2, 4.8], "exit_m": 3.0, "clearance_m": 0.25},
-    {"task": "slalom", "timeout_s": 150, "fallback": "abort", "color": "blue",
+    {"task": "slalom", "timeout_s": 150, "fallback": "abort", "cruise_thrust": 0.45, "color": "blue",
      "heading_deg": 0, "sides": ["starboard", "port", "starboard", "port"], "clearance_m": 0.35,
      "min_spacing_m": 5, "transition": {"heading_deg": 0, "distance_m": 1.2}},
     {"task": "challenge_3", "timeout_s": 1, "fallback": "skip"},
@@ -27,7 +27,7 @@
     {"task": "deploy", "timeout_s": 1, "fallback": "skip"},
     {"task": "launch", "timeout_s": 1, "fallback": "skip"},
     {"task": "recover", "timeout_s": 1, "fallback": "skip"},
-    {"task": "return", "timeout_s": 160, "fallback": "abort",
+    {"task": "return", "timeout_s": 160, "fallback": "abort", "cruise_thrust": 0.62,
      "dock_radius_m": 0.45, "waypoints_m": [[-6, 50], [-6, 0]],
      "lane": {"side": "port", "offset_m": 6, "beyond_m": 3}}
   ]

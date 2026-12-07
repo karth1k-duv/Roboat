@@ -307,13 +307,43 @@ class MissionTests(unittest.TestCase):
         self.assertTrue(gate.step(LocalPose(0, 2.9)).complete)
         self.assertIn("aperture", gate.step(LocalPose(1.5, 0.3)).error)
         slalom = Slalom(self.course.tasks[1], self.course)
-        slalom.target = (0, 0)
+        slalom.commit((0, 0), (0, -8))
+        # The center crossing on the wrong side, or a hull that reaches the buoy, is never credited.
         self.assertIn("Slalom side", slalom.step(LocalPose(-1.5, 0)).error)
-        slalom.approached = True
-        self.assertFalse(slalom.step(LocalPose(1.5, 0.1)).complete)
+        self.assertIn("Slalom side", slalom.step(LocalPose(0.9, -0.5)).error)
+        slalom = Slalom(self.course.tasks[1], self.course)
+        slalom.commit((0, 0), (0, -8))
+        self.assertIsNotNone(slalom.step(LocalPose(1.5, -0.1)).target)
         self.assertEqual(slalom.index, 0)
-        slalom.step(LocalPose(1.5, 2.2))
+        slalom.step(LocalPose(1.5, 0.1))
         self.assertEqual(slalom.index, 1)
+        self.assertEqual(slalom.passed, [(0, 0)])
+        # Turning hard toward the next side swings the stern into the buoy just passed: still checked.
+        self.assertIn("Slalom side", slalom.step(LocalPose(1.2, 1.0, 60)).error)
+
+    def test_slalom_path_is_parallel_abeam_each_buoy_and_commits_while_passing(self):
+        task = self.course.tasks[1]
+        slalom = Slalom(task, self.course)
+        slalom.commit((0, 24), (0, 14))
+        lane = slalom.lane
+        self.assertAlmostEqual(slalom._path(24), lane)
+        self.assertAlmostEqual(slalom._path(23), lane, delta=0.06)
+        self.assertAlmostEqual(slalom._path(14), 0)
+        self.assertAlmostEqual(slalom._path(19), lane / 2)
+        track = SimpleNamespace(id=1, xy=(0.1, 32), sightings=6)
+        memory = SimpleNamespace(seen=lambda color, now: [track], buoys={1: track})
+        demand = slalom.step(LocalPose(lane, 24.05), memory, 0.7)
+        self.assertEqual(slalom.index, 1)
+        self.assertEqual(slalom.target, (0.1, 32))
+        # The path to the next buoy starts at the last pass point, and the boat aims along it at cruise.
+        self.assertAlmostEqual(slalom.anchor[1], lane)
+        self.assertFalse(demand.slow)
+        self.assertGreater(demand.target[1], 24.05)
+        # Closer sightings move the track, and the target and its pass point follow it.
+        track.xy = (0.4, 31.8)
+        slalom.step(LocalPose(0, 25), memory, 0.8)
+        self.assertEqual(slalom.target, (0.4, 31.8))
+        self.assertAlmostEqual(slalom._path(31.8), 0.4 + slalom._side() * lane)
 
     def test_return_lane_follows_the_mapped_slalom_line(self):
         task = next(task for task in self.course.tasks if task["task"] == "return")

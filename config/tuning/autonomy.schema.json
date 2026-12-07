@@ -7,7 +7,10 @@
     ["/cruise_thrust", "/thrust_limit"],
     ["/search_thrust", "/thrust_limit"],
     ["/estimator_slow_thrust", "/thrust_limit"],
-    ["/tasks/0/width_m/0", "/tasks/0/width_m/1"]
+    ["/tasks/0/width_m/0", "/tasks/0/width_m/1"],
+    ["/tasks/0/cruise_thrust", "/thrust_limit"],
+    ["/tasks/1/cruise_thrust", "/thrust_limit"],
+    ["/tasks/7/cruise_thrust", "/thrust_limit"]
   ],
   "fields": [
     {"key":"/thrust_limit","label":"Thrust limit","unit":"fraction","type":"number","min":0.1,"max":1,"step":"any","help":"Highest signed thrust the mission may request.","group":"Speeds","live":true},
@@ -24,13 +27,16 @@
     {"key":"/tasks/0/width_m/0","label":"Gate width minimum","unit":"m","type":"number","min":0.1,"max":20,"step":"any","help":"Narrowest red/green pair accepted as the gate.","group":"Gate","live":false},
     {"key":"/tasks/0/width_m/1","label":"Gate width maximum","unit":"m","type":"number","min":0.1,"max":20,"step":"any","help":"Widest red/green pair accepted as the gate.","group":"Gate","live":false},
     {"key":"/tasks/0/exit_m","label":"Gate exit distance","unit":"m","type":"number","min":0.5,"max":10,"step":"any","help":"Distance past the gate line before the task completes.","group":"Gate","live":false},
+    {"key":"/tasks/0/cruise_thrust","label":"Gate cruise thrust","unit":"fraction","type":"number","min":0.05,"max":1,"step":"any","help":"Thrust cap while executing the gate, at most the thrust limit.","group":"Gate","live":false},
     {"key":"/tasks/0/timeout_s","label":"Gate timeout","unit":"s","type":"number","min":1,"max":300,"step":"any","help":"Apply the gate fallback after this long.","group":"Gate","live":false},
     {"key":"/tasks/1/clearance_m","label":"Slalom clearance","unit":"m","type":"number","min":0.05,"max":3,"step":"any","help":"Extra hull clearance from each slalom buoy.","group":"Slalom","live":false},
     {"key":"/tasks/1/min_spacing_m","label":"Slalom buoy spacing","unit":"m","type":"number","min":0.1,"max":30,"step":"any","help":"Minimum spacing between consecutive slalom buoys along the heading.","group":"Slalom","live":false},
     {"key":"/tasks/1/heading_deg","label":"Slalom heading","unit":"°","type":"number","min":0,"max":360,"step":"any","help":"Slalom direction, clockwise from the start heading.","group":"Slalom","live":false},
     {"key":"/tasks/1/transition/distance_m","label":"Slalom transition distance","unit":"m","type":"number","min":0.1,"max":100,"step":"any","help":"Distance driven on the transition heading before acquiring the slalom.","group":"Slalom","live":false},
+    {"key":"/tasks/1/cruise_thrust","label":"Slalom cruise thrust","unit":"fraction","type":"number","min":0.05,"max":1,"step":"any","help":"Thrust cap while weaving the slalom, at most the thrust limit.","group":"Slalom","live":false},
     {"key":"/tasks/1/timeout_s","label":"Slalom timeout","unit":"s","type":"number","min":1,"max":300,"step":"any","help":"Apply the slalom fallback after this long.","group":"Slalom","live":false},
     {"key":"/tasks/7/dock_radius_m","label":"Dock radius","unit":"m","type":"number","min":0.2,"max":3,"step":"any","help":"Return completes when the boat center is within this distance of the start.","group":"Return","live":false},
+    {"key":"/tasks/7/cruise_thrust","label":"Return cruise thrust","unit":"fraction","type":"number","min":0.05,"max":1,"step":"any","help":"Thrust cap on the return lane, at most the thrust limit. The dock approach slows down.","group":"Return","live":false},
     {"key":"/tasks/7/timeout_s","label":"Return timeout","unit":"s","type":"number","min":1,"max":300,"step":"any","help":"Apply the return fallback after this long.","group":"Return","live":false},
     {"key":"/input_hold_timeout_s","label":"Input hold timeout","unit":"s","type":"number","min":0.5,"max":120,"step":"any","help":"Apply the task fallback after holding this long for fresh or certain inputs.","group":"Timeouts","live":false},
     {"key":"/mission_timeout_s","label":"Mission timeout","unit":"s","type":"number","min":10,"max":3600,"step":"any","help":"Abort the whole mission after this long.","group":"Timeouts","live":false}
