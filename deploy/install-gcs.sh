@@ -86,6 +86,10 @@ switch_to() {
             service_action stop roboat-perception || failed=1
         fi
     fi
+    # The split-simulation client is started by hand only; it follows the release while it runs.
+    if systemctl is-active --quiet roboat-gazebo-client 2>/dev/null; then
+        service_action restart roboat-gazebo-client || failed=1
+    fi
     return "$failed"
 }
 
@@ -117,7 +121,7 @@ activation_failed() {
 managed_paths() {
     local path
     for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/60-gazebo.conf \
-                roboat-live.service.d/99-gcs-current.conf \
+                roboat-live.service.d/65-ros.conf roboat-live.service.d/99-gcs-current.conf roboat-gazebo-client.service \
                 roboat-propulsion-lab.service roboat-propulsion-lab.service.d/99-gcs-current.conf \
                 roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service \
                 roboat-perception.service \

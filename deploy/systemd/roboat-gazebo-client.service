@@ -1,0 +1,31 @@
+# Managed by deploy/install-gcs.sh. Split simulation: Gazebo runs on the laptop
+# (deploy/sim-session.sh --jetson JETSON) and this unit runs the file bridge and perception
+# on the Jetson, writing /run/roboat-gazebo for Pilot. It has no [Install] section, so it never
+# starts at boot: start and stop it by hand. It needs /etc/roboat/ros.env
+# (deploy/write-ros-env.sh) and ROBOAT_GAZEBO_HOST (the laptop's address) in hardware.env, and
+# Pilot reads its output once hardware.env sets ROBOAT_GAZEBO_OUTPUT=/run/roboat-gazebo.
+# It never opens serial or camera devices.
+[Unit]
+Description=Roboat Gazebo client bridge for a split simulation session
+After=network-online.target roboat-live.service
+ConditionPathExists=/etc/roboat/ros.env
+ConditionPathExists=/home/aimmvip/roboat-gcs/current/roboat/simulation/gazebo.py
+
+[Service]
+Type=simple
+User=aimmvip
+WorkingDirectory=/home/aimmvip/roboat-gcs/current
+EnvironmentFile=/etc/roboat/hardware.env
+EnvironmentFile=/etc/roboat/ros.env
+EnvironmentFile=-/etc/roboat/release.env
+ExecStartPre=+/usr/bin/install -d -o aimmvip -g aimmvip -m 0750 /run/roboat-gazebo
+ExecStart=/usr/bin/python3 -B -m roboat.simulation.gazebo --gazebo-host ${ROBOAT_GAZEBO_HOST} --output-dir /run/roboat-gazebo --perception --preview-jpeg --revision ${ROBOAT_RELEASE}
+Restart=on-failure
+RestartSec=5
+Nice=5
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/run/roboat-gazebo

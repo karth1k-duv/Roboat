@@ -1,0 +1,177 @@
+"""Scripted Ground Control operator for Gazebo runs, using the same HTTP routes as the browser.
+
+It arms Pilot, keeps the operator link alive with drive packets, and either holds a
+fixed manual drive (thruster sign checks) or starts the GPS-free mission and sends its
+heartbeat until the mission ends. Pilot keeps every safety rule: this is only a client.
+
+    python3 -m sim.gazebo.pilot_operator --password-file PATH drive --forward 0.3 --seconds 8
+    python3 -m sim.gazebo.pilot_operator --password-file PATH mission --timeout 600
+
+Run it only against a Simulation-only Pilot (server.py --simulate --simulation-only).
+"""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import http.client
+import json
+from pathlib import Path
+import sys
+import time
+
+from roboat.core.map_snapshot import read_map_record
+from roboat.simulation.gazebo_bridge import DEFAULT_OUTPUT
+
+DRIVE_PERIOD_S = 0.1  # The browser sends drive packets well inside Pilot's 0.35 s lapse.
+HEARTBEAT_PERIOD_S = 0.25
+
+
+class PilotClient:
+    def __init__(self, host, port, password):
+        self.host, self.port, self.password = host, port, password
+        self.origin = f"http://{host}:{port}"
+        self.lease = None
+        self.sequence = 0
+
+    def request(self, method, path, body=None, *, lease=False):
+        headers = {"Origin": self.origin, "X-Pilot-Password": self.password}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        if lease and self.lease:
+            headers["X-Pilot-Lease"] = self.lease
+        connection = http.client.HTTPConnection(self.host, self.port, timeout=3)
+        try:
+            connection.request(method, path, body=data, headers=headers)
+            response = connection.getresponse()
+            payload = json.loads(response.read() or b"{}")
+        finally:
+            connection.close()
+        if response.status != 200:
+            raise RuntimeError(f"{method} {path}: {response.status} {payload.get('error', payload)}")
+        return payload
+
+    def status(self):
+        return self.request("GET", "/api/status")
+
+    def drive(self, forward=0.0, turn=0.0, power=50, motors="all"):
+        self.sequence += 1
+        return self.request("POST", "/api/drive", {"seq": self.sequence, "lease": self.lease, "forward": forward,
+                                                   "turn": turn, "power": power, "motors": motors})
+
+    def stop(self):
+        try:
+            self.request("POST", "/api/stop", {})
+        finally:
+            self.lease = None
+
+
+def wait_for(predicate, timeout, period=0.2, what="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(period)
+    raise RuntimeError(f"Timed out waiting for {what}")
+
+
+@contextmanager
+def armed(client, connect_timeout):
+    """Arm after Gazebo is connected, send one neutral packet, and always STOP on exit."""
+    def connected():
+        simulator = client.status().get("simulator") or {}
+        return simulator.get("connected") and simulator.get("commands")
+    wait_for(connected, connect_timeout, 0.5, "Simulation · Gazebo with commands")
+    client.lease = client.request("POST", "/api/arm", {})["lease"]
+    try:
+        wait_for(lambda: client.drive()["firmware_armed"], 5, DRIVE_PERIOD_S, "the Gazebo link to arm")
+        yield client
+    finally:
+        client.stop()
+
+
+def pose(output_dir):
+    record = read_map_record(Path(output_dir) / "pose.jsonl")
+    if record is None:
+        return None
+    x, y, _ = record.data["position_m"]
+    return {"east_m": round(x, 3), "north_m": round(y, 3), "heading_deg": round(record.data["heading_deg"], 2),
+            "forward_speed_mps": round(record.data["forward_speed_mps"], 3)}
+
+
+def run_drive(client, args):
+    with armed(client, args.connect_timeout):
+        start = pose(args.output_dir)
+        end_at = time.monotonic() + args.seconds
+        applied = None
+        while time.monotonic() < end_at:
+            reply = client.drive(args.forward, args.turn, args.power, args.motors)
+            applied = {key: reply[key] for key in ("left", "right", "u92_left", "u92_right",
+                                                    "requested_left_pwm", "requested_right_pwm")}
+            time.sleep(DRIVE_PERIOD_S)
+        client.drive()
+        end = pose(args.output_dir)
+    return {"mode": "drive", "forward": args.forward, "turn": args.turn, "power": args.power,
+            "motors": args.motors, "seconds": args.seconds, "last_status": applied, "start": start, "end": end}
+
+
+def run_mission(client, args):
+    with armed(client, args.connect_timeout):
+        client.drive()
+        state = client.request("POST", "/api/gcs/mission/start", {"gps_free": True}, lease=True)
+        token = state["heartbeat_token"]
+        started = time.monotonic()
+        last_print = 0.0
+        trace = []
+        while time.monotonic() - started < args.timeout:
+            client.drive()
+            state = client.request("POST", "/api/gcs/mission/heartbeat", {"heartbeat_token": token})
+            now = time.monotonic()
+            if now - last_print >= args.report_every:
+                last_print = now
+                row = {"t_s": round(now - started, 1), "status": state.get("status"), "task": state.get("task"),
+                       "phase": state.get("phase"), "command": state.get("command_status"),
+                       "reason": state.get("reason") or state.get("command_reason"), "pose": pose(args.output_dir)}
+                trace.append(row)
+                print(json.dumps(row), file=sys.stderr, flush=True)
+            if not state.get("active", False):
+                break
+            time.sleep(HEARTBEAT_PERIOD_S)
+        final = client.request("GET", "/api/gcs/mission/state")
+    return {"mode": "mission", "seconds": round(time.monotonic() - started, 1), "final": final,
+            "end_pose": pose(args.output_dir), "trace": trace}
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8080)
+    parser.add_argument("--password-file", type=Path, required=True)
+    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT, help="the Gazebo bridge output directory")
+    parser.add_argument("--connect-timeout", type=float, default=60)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    drive = modes.add_parser("drive", help="hold one manual drive command")
+    drive.add_argument("--forward", type=float, default=0.0)
+    drive.add_argument("--turn", type=float, default=0.0)
+    drive.add_argument("--power", type=int, default=50)
+    drive.add_argument("--motors", default="all", choices=("all", "minn_kota", "u92", "split"))
+    drive.add_argument("--seconds", type=float, default=5.0)
+    mission = modes.add_parser("mission", help="run the GPS-free mission until it ends")
+    mission.add_argument("--timeout", type=float, default=600)
+    mission.add_argument("--report-every", type=float, default=5.0)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    password = args.password_file.read_text(encoding="ascii").rstrip("\r\n")
+    client = PilotClient(args.host, args.port, password)
+    result = run_drive(client, args) if args.mode == "drive" else run_mission(client, args)
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

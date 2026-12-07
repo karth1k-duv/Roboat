@@ -178,6 +178,46 @@ class DeployUnitsTest(unittest.TestCase):
         managed = re.search(r"^managed_paths\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
         self.assertIn("roboat-live.service.d/60-gazebo.conf", managed)
 
+    def test_pilot_loads_the_ros_environment_only_when_it_exists(self):
+        # rclpy for Pilot's Gazebo drive publisher and ROS gate comes from deploy/write-ros-env.sh. The "-"
+        # keeps Pilot starting as before on a Jetson without ROS, and 99-gcs-current still loads last.
+        drop_in = (SYSTEMD / "roboat-live.service.d" / "65-ros.conf").read_text(encoding="utf-8")
+        settings = [line for line in drop_in.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(settings, ["[Service]", "EnvironmentFile=-/etc/roboat/ros.env"])
+        self.assertLess("65-ros.conf", "99-gcs-current.conf")
+        managed = re.search(r"^managed_paths\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
+        self.assertIn("roboat-live.service.d/65-ros.conf", managed)
+        writer = (DEPLOY / "write-ros-env.sh").read_text(encoding="utf-8")
+        self.assertIn("output=/etc/roboat/ros.env", writer)
+        self.assertIn("ROS_LOG_DIR=", writer)  # Home is read-only in the units; rclpy needs a log directory.
+
+    def test_gazebo_client_is_opt_in_and_never_touches_hardware(self):
+        unit = (SYSTEMD / "roboat-gazebo-client.service").read_text(encoding="utf-8")
+        lines = unit.splitlines()
+        root = "/home/aimmvip/roboat-gcs"
+        for setting in (
+            "User=aimmvip", f"WorkingDirectory={root}/current", "EnvironmentFile=/etc/roboat/hardware.env",
+            "EnvironmentFile=/etc/roboat/ros.env", "EnvironmentFile=-/etc/roboat/release.env",
+            "ExecStartPre=+/usr/bin/install -d -o aimmvip -g aimmvip -m 0750 /run/roboat-gazebo",
+            "Restart=on-failure", "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=full",
+            "ProtectHome=read-only", "ReadWritePaths=/run/roboat-gazebo",
+        ):
+            self.assertIn(setting, lines)
+        # Started by hand for a split session only: no [Install], so nothing can enable it at boot.
+        self.assertNotIn("[Install]", lines)
+        for forbidden in ("dialout", "DeviceAllow", "SupplementaryGroups", "server.py"):
+            self.assertNotIn(forbidden, unit)
+        start = [line for line in lines if line.startswith("ExecStart=")]
+        self.assertEqual(len(start), 1)
+        self.assertIn("/usr/bin/python3 -B -m roboat.simulation.gazebo --gazebo-host ${ROBOAT_GAZEBO_HOST} "
+                      "--output-dir /run/roboat-gazebo --perception --preview-jpeg", start[0])
+        self.assertLessEqual(set(re.findall(r"\$\{(\w+)\}", unit)), {"ROBOAT_GAZEBO_HOST", "ROBOAT_RELEASE"})
+        managed = re.search(r"^managed_paths\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
+        self.assertIn("roboat-gazebo-client.service", managed)
+        self.assertNotRegex(INSTALLER, r"systemctl enable [^\n]*roboat-gazebo-client")
+        switch = re.search(r"^switch_to\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
+        self.assertIn("if systemctl is-active --quiet roboat-gazebo-client", switch)
+
     def test_installer_manages_and_checks_perception_like_other_units(self):
         self.assertRegex(INSTALLER, r"enabled_services=\([^)]*\broboat-perception\b")
         self.assertRegex(INSTALLER, r"systemctl enable [^\n]*\broboat-perception\b")

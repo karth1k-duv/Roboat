@@ -4,9 +4,21 @@ Gazebo + VRX is Roboat's only simulator (owner decision, 2026-12-06). Ground Con
 
 Roboat uses ROS 2 Jazzy, Gazebo Harmonic (Gazebo Sim 8), and the VRX Jazzy branch on Ubuntu 24.04. The supported layout puts Gazebo and its watchdog on the Linux RTX 5060 laptop and Ground Control, perception, and autonomy on the Jetson. The Jetson can also run the entire stack headless. [VRX system requirements](https://github.com/osrf/vrx/wiki/system_requirements) · [Gazebo and ROS pairing](https://gazebosim.org/docs/harmonic/ros_installation/)
 
+## Quick start on the Linux laptop
+
+The scripted path installs everything and runs a whole session with one command. It was verified on 2026-12-07 on the Razer laptop (Debian forky, RTX 5060 Laptop GPU, NVIDIA 620 driver).
+
+```bash
+deploy/sim-distrobox.sh        # not Ubuntu 24.04: builds the roboat-noble Ubuntu 24.04 distrobox (needs podman, distrobox)
+deploy/install-ros-jazzy.sh --gazebo   # on Ubuntu 24.04 itself: ROS 2 Jazzy, Harmonic, VRX and ros2_ws
+deploy/sim-session.sh          # Gazebo window, ROS bridge, perception and Ground Control at http://127.0.0.1:8080
+```
+
+`sim-distrobox.sh` runs `install-ros-jazzy.sh --gazebo` inside the container, and `sim-session.sh` re-runs itself there on a non-Ubuntu host. `deploy/ros-env.sh` is the one environment file (Jazzy, VRX, `ros2_ws`, `ROS_DOMAIN_ID=42`, and NVIDIA PRIME offload on hybrid laptops so Gazebo renders on the discrete GPU). `sim-session.sh --headless` skips the Gazebo window, `--seed N` jitters the course, and Ctrl+C stops every process. The Simulation-only Pilot password is created on first use in `~/.config/roboat/sim-pilot-password` (mode 600). `python3 -m sim.gazebo.pilot_operator --password-file PATH drive|mission` drives Pilot's own HTTP routes from a script, the way the browser does, for repeatable checks.
+
 ## Install on Ubuntu 24.04
 
-Run the ROS steps on both machines, using amd64 Ubuntu on the laptop and arm64 Noble on the Jetson. Check the Jetson's Ubuntu release and NVIDIA BSP before installing. L4T r39.2 is based on Ubuntu 24.04. Headless Gazebo still needs working OGRE2/EGL to produce images. [ROS 2 Jazzy binary installation](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) · [NVIDIA r39.2 release notes](https://docs.nvidia.com/jetson/archives/r39.2/ReleaseNotes/Jetson_Linux_Release_Notes_r39.2.pdf) · [Gazebo EGL headless rendering](https://gazebosim.org/api/sim/8/headless_rendering.html)
+The manual steps below are what `deploy/install-ros-jazzy.sh` automates. Run the ROS steps on both machines, using amd64 Ubuntu on the laptop and arm64 Noble on the Jetson. Check the Jetson's Ubuntu release and NVIDIA BSP before installing. L4T r39.2 is based on Ubuntu 24.04. Headless Gazebo still needs working OGRE2/EGL to produce images. [ROS 2 Jazzy binary installation](https://docs.ros.org/en/jazzy/Installation/Ubuntu-Install-Debs.html) · [NVIDIA r39.2 release notes](https://docs.nvidia.com/jetson/archives/r39.2/ReleaseNotes/Jetson_Linux_Release_Notes_r39.2.pdf) · [Gazebo EGL headless rendering](https://gazebosim.org/api/sim/8/headless_rendering.html)
 
 ```bash
 . /etc/os-release
@@ -87,32 +99,31 @@ Run commands from the Roboat repository root. Use a dedicated ROS domain per sim
 
 ### Laptop hosts Gazebo and the Jetson runs the stack
 
-Set `JETSON_PEER` to the Jetson hotspot or Tailscale address on the laptop. Set `GAZEBO_PEER` to the laptop address on the Jetson. Both must be mutually reachable over the same network. Use matching middleware, domain and synchronized system clocks. Commands and heartbeat use Unix time to reject delayed messages. Leave `use_sim_time` disabled for these two bridge processes. ROS consumers that need physics time can use `/clock`.
+The laptop runs Gazebo, the ROS bridge and the command watchdog. The Jetson runs the file bridge, perception and Ground Control (`roboat-live`), so the boat's own Pilot drives the simulated hull. Both machines must reach each other (Roboat hotspot or Tailscale), use ROS domain 42, and have clocks within about 50 ms: commands older than 0.25 s or more than 0.05 s in the future are refused. The Jetson has no NTP uplink, so sync it to the laptop first (for example chrony on the laptop with `allow 10.42.43.0/24` and `local stratum 10`, and `server LAPTOP_IP iburst` on the Jetson; installing chrony on the Jetson needs the owner's OK).
 
-Laptop:
-
-```bash
-source /opt/ros/jazzy/setup.bash
-source ~/vrx_ws/install/setup.bash
-export GZ_SIM_SYSTEM_PLUGIN_PATH="$HOME/vrx_ws/install/lib${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
-export ROS_DOMAIN_ID=42 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export ROS_STATIC_PEERS="$JETSON_PEER"
-unset ROS_LOCALHOST_ONLY
-python3 -m roboat.simulation.gazebo --host-only --course config/course-gazebo-practice.json
-```
-
-Jetson:
+One-time Jetson setup (owner's OK required for each step on the Jetson):
 
 ```bash
-source /opt/ros/jazzy/setup.bash
-export ROS_DOMAIN_ID=42 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
-export ROS_STATIC_PEERS="$GAZEBO_PEER"
-unset ROS_LOCALHOST_ONLY
-python3 -m roboat.simulation.gazebo --gazebo-host "$GAZEBO_PEER" \
-  --output-dir "${XDG_RUNTIME_DIR:-/tmp}/roboat-gazebo" --perception
+deploy/install-ros-jazzy.sh             # ROS 2 Jazzy base, no Gazebo; rclpy and sensor_msgs for Pilot and the bridge
+sudo deploy/write-ros-env.sh            # /etc/roboat/ros.env, read by roboat-live and roboat-gazebo-client
+# Add to /etc/roboat/hardware.env (the installer never overwrites that file):
+#   ROBOAT_GAZEBO_HOST=<laptop address on the hotspot or tailnet>
+#   ROBOAT_GAZEBO_OUTPUT=/run/roboat-gazebo
+deploy/install-gcs.sh RELEASE.tgz COMMIT   # installs 65-ros.conf and roboat-gazebo-client.service
 ```
 
-The launcher adds `--gazebo-host` to the client bridge's static peers. Pass the same ROS environment to Ground Control when it starts its command publisher. For hotspot multicast discovery, both can use `ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET` on the same subnet. For Tailscale, start with reciprocal static peers and allow bidirectional DDS discovery and data over the tailnet. Check that the middleware advertises reachable addresses on both ends. If pose works but images stall, lower the camera size or frame rate on the host and use the matching vehicle configuration on the receiver. The defaults emit about 45 MB/s of RGB payload across all six camera topics before DDS overhead. [ROS discovery options and peer combinations](https://docs.ros.org/en/jazzy/Tutorials/Advanced/Improved-Dynamic-Discovery.html)
+Each session:
+
+```bash
+# Laptop
+deploy/sim-session.sh --jetson <Jetson address>      # add --headless to skip the window
+# Jetson
+sudo systemctl start roboat-gazebo-client
+```
+
+Then open Ground Control on the Jetson (`https://roboat.local`). It shows **Simulation · Gazebo** once the bridge heartbeat is fresh. Stop with `sudo systemctl stop roboat-gazebo-client` and Ctrl+C on the laptop. `roboat-gazebo-client` has no `[Install]` section, so it never starts at boot, and it opens no serial or camera device. `65-ros.conf` loads `/etc/roboat/ros.env` only when the file exists. Clearing the two `hardware.env` keys and restarting `roboat-live` returns Pilot to **No simulator connected**.
+
+Both sides use LOCALHOST discovery with static peers: `sim-session.sh --jetson` adds the Jetson to the laptop's `ROS_STATIC_PEERS`, and the bridge and Pilot add `ROBOAT_GAZEBO_HOST` on the Jetson. For Tailscale, allow bidirectional DDS discovery and data over the tailnet. If pose works but images stall, lower the camera size or frame rate on the host and use the matching vehicle configuration on the receiver. The defaults emit about 45 MB/s of RGB payload across all six camera topics before DDS overhead. Leave `use_sim_time` disabled for the two bridge processes; ROS consumers that need physics time can use `/clock`. [ROS discovery options and peer combinations](https://docs.ros.org/en/jazzy/Tutorials/Advanced/Improved-Dynamic-Discovery.html)
 
 ### All on the Jetson, or a laptop-only session
 
@@ -141,7 +152,7 @@ python3 server.py --simulate --simulation-only --pilot-password-file PATH
 
 The Pilot connection text changes from **Simulation · No simulator connected** to **Simulation · Gazebo** once the bridge heartbeat is fresh. Arm after that. Manual drive, Go to point (Automation tab) and missions (`/api/gcs/mission/`) then move the Gazebo hull. The Sensors page shows **Gazebo ZED front**, **Gazebo ZED rear**, **Gazebo OAK** and the third-person **Gazebo view** cards. The GPS map and Go to point use Gazebo GPS with the pose heading, the ZED IMU cards and missions read Gazebo's IMU and yaw windows, and **Map** shows the perception map from Gazebo's cameras. **Simulation · Gazebo, no commands** means Pilot could not import `rclpy`, so it sends nothing and shows zero output.
 
-For the split layout, run Ground Control on the Jetson beside the client bridge with `--gazebo "$GAZEBO_PEER"` (or `ROBOAT_GAZEBO_HOST`) and `ROBOAT_GAZEBO_OUTPUT` set to the client's `--output-dir`. Pilot adds the host to `ROS_STATIC_PEERS` before its command publisher starts. The deployed `roboat-live` unit has a private `/tmp`, so the bridge's default output is invisible to it. The managed drop-in `deploy/systemd/roboat-live.service.d/60-gazebo.conf` creates `/run/roboat-gazebo` (owned by `aimmvip`, kept across Pilot restarts). To use it, set `ROBOAT_GAZEBO_OUTPUT=/run/roboat-gazebo` (and `ROBOAT_GAZEBO_HOST` for the split layout) in `/etc/roboat/hardware.env`, run the client bridge with `--output-dir /run/roboat-gazebo`, and restart `roboat-live`. Both keys are empty by default, which keeps **No simulator connected**. The installer copies `hardware.env` only when it is missing, so add the two lines to the Jetson's existing file. Pilot's ROS environment (`ROS_DOMAIN_ID`, peers and the sourced Jazzy paths for `rclpy`) is still a manual setup. The drop-in is not deployed.
+For the split layout, Ground Control on the Jetson reads the client bridge's `/run/roboat-gazebo` (see [the split layout](#laptop-hosts-gazebo-and-the-jetson-runs-the-stack)). `roboat-live` has a private `/tmp`, so the bridge's default output is invisible to it; the managed drop-in `60-gazebo.conf` creates `/run/roboat-gazebo` (owned by `aimmvip`, kept across Pilot restarts). Both `hardware.env` keys are empty by default, which keeps **No simulator connected**.
 
 To inspect a generated course without ROS, or check the file on a simulation host:
 
@@ -187,6 +198,18 @@ The factory receives `RunInputs(output_dir, course_path, seed)`. Return a driver
 
 Windows evidence for the Gazebo working tree based on `61b7a6d` (2026-12-05). `python -m unittest discover -s tests` passed twice and `python -m unittest discover -s tests -v` passed once, each with 629 tests and 29 skips. The 14 Gazebo tests cover SDF generation, seeded layout, bridge mappings, legacy frame and IMU reads, telemetry conversion, watchdog faults, and acceptance evidence. One earlier full run hit a file-sharing error in the existing perception heartbeat test. The Python 3.12 grammar check, the course generator CLI and `git diff --check` also passed.
 
-### Pending on Linux
+### Linux evidence (2026-12-07)
 
-Bring-up should confirm Harmonic finds the VRX plugins, the SDF floats near the intended waterline, both ZED pairs produce matched frames with useful buoy disparity, IMU gravity and turn signs are correct, and each motor turns the vessel in the expected direction. Check GPS and ENU alignment, deliberately contact a practice buoy, then drop each network direction and confirm zero force and reconnect neutral behavior. Measure camera throughput and real-time factor on the RTX 5060 and Jetson headless. Run the seeded acceptance once the mission adapter is available. These are simulation validation checks. Motor scale, drag, inertia, camera calibration and buoy dimensions need real measurements before they can support performance claims.
+Razer laptop, Debian forky with the `roboat-noble` Ubuntu 24.04 distrobox, ROS 2 Jazzy, Gazebo Sim 8.15.0, VRX `jazzy` at `7609d1bd90ce7edb29d040a082f949e8b089c864`, RTX 5060 Laptop GPU on NVIDIA 620.70.10.
+
+- **Rendering and rate.** `nvidia-smi` listed both `gz sim server` (headless EGL) and `gz sim gui` on the RTX 5060. Real-time factor stayed at 1.00 with the window, all six cameras, perception and JPEG previews. Perception latency p95 was about 5 ms per frame.
+- **World.** `gz sdf -k` accepts the generated world after the hull's collision and visual got distinct names. The hull floats, the gate buoys are detected and stereo-ranged (9.1 m measured against 9.22 m true), and the ZED IMUs write at about 390 Hz with |a| 9.80 m/s².
+- **Pilot drive.** Through Pilot's HTTP routes: forward 0.5 at 50 % power gave PWM 63 on all four thrusters and 0.88 m/s, which the thrust table predicts. Positive turn yaws to starboard. No contacts on straight runs.
+- **Hull calibration.** A mission's thrust fraction is Minn Kota plus U92 PWM per side over 255 (`runner.thrust_record`), so with all motors 1.0 is both pairs at half PWM. The drag in `config/course-gazebo-vehicle.json` (linear 8.1, angular 2.05) makes Gazebo match the thrust table and the allocation's 1.6 rad/s per unit turn on that scale (`test_hull_dynamics_match_the_mission_thrust_and_turn_models`). Before this, Gazebo moved at half the predicted speed and the GPS-free estimator drifted 4.6 m and went invalid in the slalom. All four thrusters at full PWM now reach 3.6 m/s, where the mission's fraction saturates at 1.0; keep mission power at or below 50 % with all motors until the thrust table is measured.
+- **Mission through Pilot** (`sim.gazebo.pilot_operator mission`, GPS-free, default course). The gate passed, slalom buoys 1 and 2 passed on the correct sides, and the EKF stayed within about 0.9 m of truth with σ ≈ 0.1 m. The third slalom crossing aborted safely ("Slalom side or hull clearance could not be verified."): the boat reaches the staging point angled 45–55° and the clearance check fires before it straightens. Zero contacts. Return was not reached. Earlier runs found that the default blue HSV range took in VRX's teal water (H 98), so blue buoys merged into the water; blue now starts at H 103.
+- **Split layout on one machine.** `sim-session.sh --jetson 127.0.0.1` with a stand-in for the Jetson side (client bridge, perception and Pilot on port 8081 with `--gazebo 127.0.0.1`) drove the hull at 0.88 m/s through static ROS peers.
+- **ROS.** `ros2 launch roboat_bringup bringup.launch.py use_sim:=true enable_localization:=true enable_autonomy:=true` against Gazebo published `/roboat/boat_map` (31 Hz), `/roboat/local_state` (20 Hz), `/roboat/mission_status` (10 Hz) and Pilot's `/roboat/pilot_state` (5 Hz). `tests/ros_smoke.py` passed.
+
+### Pending
+
+On the Jetson: the split session over the hotspot (clock sync first), headless Gazebo on the Orin if wanted, and camera throughput over DDS. In Gazebo: the slalom staging fix and a full Gate → Slalom → Return pass, a deliberate buoy contact, dropping each network direction during a drive, and the acceptance runner once a mission adapter exists. Mass, drag, inertia, thrust scale, camera calibration and buoy dimensions are placeholders until measured, so Gazebo results are not performance claims.
