@@ -5,6 +5,7 @@
 #   deploy/sim-session.sh                 Gazebo window + Ground Control at http://127.0.0.1:8080
 #   deploy/sim-session.sh --headless      no Gazebo window (sensors still render on the GPU)
 #   deploy/sim-session.sh --seed 7        jitter the buoys and seed the wind
+#   deploy/sim-session.sh --evidence-dir DIR   write mission evidence there (default: Pilot state)
 #   deploy/sim-session.sh --jetson PEER   Gazebo only; the Jetson at PEER runs the bridge,
 #                                         perception and Ground Control (docs/gazebo.md)
 #
@@ -31,6 +32,7 @@ port=8080
 course=config/course-gazebo-practice.json
 password_file=${ROBOAT_SIM_PASSWORD_FILE:-$HOME/.config/roboat/sim-pilot-password}
 output=${ROBOAT_GAZEBO_OUTPUT:-${XDG_RUNTIME_DIR:-/tmp}/roboat-gazebo}
+evidence=()
 while (($#)); do
     case $1 in
         --headless) headless=(--headless) ;;
@@ -39,8 +41,9 @@ while (($#)); do
         --course) course=${2:?}; shift ;;
         --password-file) password_file=${2:?}; shift ;;
         --output-dir) output=${2:?}; shift ;;
+        --evidence-dir) evidence=(--mission-evidence-dir "${2:?}"); shift ;;
         --jetson) jetson=${2:?}; shift ;;
-        *) echo "Usage: $0 [--headless] [--seed N] [--port PORT] [--course PATH] [--password-file PATH] [--output-dir DIR] [--jetson PEER]" >&2
+        *) echo "Usage: $0 [--headless] [--seed N] [--port PORT] [--course PATH] [--password-file PATH] [--output-dir DIR] [--evidence-dir DIR] [--jetson PEER]" >&2
            exit 2 ;;
     esac
     shift
@@ -78,4 +81,4 @@ trap 'exit 130' INT TERM
 
 echo "Ground Control: http://127.0.0.1:$port  (password: $password_file, ROS domain $ROS_DOMAIN_ID)"
 python3 server.py --simulate --simulation-only --pilot-password-file "$password_file" \
-    --gazebo-output-dir "$output" --port "$port"
+    --gazebo-output-dir "$output" --port "$port" "${evidence[@]}"

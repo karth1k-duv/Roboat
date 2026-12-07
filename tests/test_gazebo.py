@@ -2,6 +2,7 @@ from dataclasses import asdict, replace
 import json
 import math
 from pathlib import Path
+import signal
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
@@ -202,6 +203,20 @@ class DriveTests(unittest.TestCase):
             status = bridge.read_link(directory, now=100.5)
             self.assertFalse(status.online)
             self.assertFalse(bridge.publish_drive(None, bridge.DrivePwm(), status))
+
+
+class ShutdownTests(unittest.TestCase):
+    def test_a_second_stop_signal_cannot_cut_the_cleanup_short(self):
+        saved = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT)}
+        try:
+            signal.signal(signal.SIGTERM, gazebo._interrupt)
+            with self.assertRaises(KeyboardInterrupt):
+                gazebo._interrupt(signal.SIGTERM, None)
+            self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_IGN)
+            self.assertIs(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+        finally:
+            for sig, handler in saved.items():
+                signal.signal(sig, handler)
 
 
 class CourseTests(unittest.TestCase):

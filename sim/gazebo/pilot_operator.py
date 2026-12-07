@@ -5,7 +5,11 @@ fixed manual drive (thruster sign checks) or starts the GPS-free mission and sen
 heartbeat until the mission ends. Pilot keeps every safety rule: this is only a client.
 
     python3 -m sim.gazebo.pilot_operator --password-file PATH drive --forward 0.3 --seconds 8
-    python3 -m sim.gazebo.pilot_operator --password-file PATH mission --timeout 600
+    python3 -m sim.gazebo.pilot_operator --password-file PATH mission --timeout 600 --truth truth.jsonl
+
+Gazebo's pose file and perception's map file hold only the latest record, so
+``mission --truth PATH --maps PATH`` samples them in the background and writes every new
+one there for ``sim.gazebo.mission_score``.
 
 Run it only against a Simulation-only Pilot (server.py --simulate --simulation-only).
 """
@@ -18,10 +22,12 @@ import json
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 
 from roboat.core.map_snapshot import read_map_record
 from roboat.simulation.gazebo_bridge import DEFAULT_OUTPUT
+from sim.gazebo.mission_score import truth_row
 
 # Where deploy/sim-session.sh points the bridge: ROBOAT_GAZEBO_OUTPUT, else the user runtime directory.
 SESSION_OUTPUT = (Path(os.environ["ROBOAT_GAZEBO_OUTPUT"]) if os.environ.get("ROBOAT_GAZEBO_OUTPUT")
@@ -30,6 +36,7 @@ SESSION_OUTPUT = (Path(os.environ["ROBOAT_GAZEBO_OUTPUT"]) if os.environ.get("RO
 
 DRIVE_PERIOD_S = 0.1  # The browser sends drive packets well inside Pilot's 0.35 s lapse.
 HEARTBEAT_PERIOD_S = 0.25
+RECORD_PERIOD_S = 0.02  # Faster than the bridge's pose and perception's map rates, so none is missed.
 
 
 class PilotClient:
@@ -107,6 +114,66 @@ def pose(output_dir):
             "forward_speed_mps": round(record.data["forward_speed_mps"], 3)}
 
 
+class LatestRecorder:
+    """Append every new record of one of the bridge's latest-only files while the mission runs."""
+
+    source_name = kind = None
+
+    def __init__(self, output_dir, path):
+        self.source = Path(output_dir) / self.source_name
+        self.path = path
+        self.samples = 0
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self.run, name=f"record-{self.kind}", daemon=True)
+
+    def __enter__(self):
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.stream = self.path.open("w", encoding="utf-8")
+            self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        if self.path is not None:
+            self.stopping.set()
+            self.thread.join()
+            self.stream.close()
+
+    def run(self):
+        last = None
+        while not self.stopping.wait(RECORD_PERIOD_S):
+            record = read_map_record(self.source)
+            if record is None or not record.valid or record.kind != self.kind or record.sequence == last:
+                continue
+            last = record.sequence
+            try:
+                row = self.row(record)
+            except (KeyError, TypeError, ValueError):
+                continue
+            self.stream.write(json.dumps(row) + "\n")
+            self.samples += 1
+        self.stream.flush()
+
+
+class TruthRecorder(LatestRecorder):
+    """Gazebo's true hull pose (pose.jsonl), for sim.gazebo.mission_score."""
+
+    source_name, kind = "pose.jsonl", "pose"
+
+    def row(self, record):
+        return truth_row(record.capture_seconds, record.data)
+
+
+class MapRecorder(LatestRecorder):
+    """Perception's boat maps (boat-map.jsonl), to score buoy ranges and bearings against truth."""
+
+    source_name, kind = "boat-map.jsonl", "boat_map"
+
+    def row(self, record):
+        return {"t": record.capture_seconds, "sequence": record.sequence, "inputs": record.data.get("inputs"),
+                "objects": record.data["objects"]}
+
+
 def run_drive(client, args):
     with armed(client, args.connect_timeout):
         start = pose(args.output_dir)
@@ -124,7 +191,8 @@ def run_drive(client, args):
 
 
 def run_mission(client, args):
-    with armed(client, args.connect_timeout):
+    with (armed(client, args.connect_timeout), TruthRecorder(args.output_dir, args.truth) as truth,
+          MapRecorder(args.output_dir, args.maps) as maps):
         client.drive()
         state = client.request("POST", "/api/gcs/mission/start", {"gps_free": True}, lease=True)
         token = state["heartbeat_token"]
@@ -147,7 +215,7 @@ def run_mission(client, args):
             time.sleep(HEARTBEAT_PERIOD_S)
         final = client.request("GET", "/api/gcs/mission/state")
     return {"mode": "mission", "seconds": round(time.monotonic() - started, 1), "final": final,
-            "end_pose": pose(args.output_dir), "trace": trace}
+            "end_pose": pose(args.output_dir), "truth_samples": truth.samples, "map_samples": maps.samples, "trace": trace}
 
 
 def parse_args(argv=None):
@@ -168,6 +236,8 @@ def parse_args(argv=None):
     mission = modes.add_parser("mission", help="run the GPS-free mission until it ends")
     mission.add_argument("--timeout", type=float, default=600)
     mission.add_argument("--report-every", type=float, default=5.0)
+    mission.add_argument("--truth", type=Path, help="write every Gazebo pose during the mission to this file")
+    mission.add_argument("--maps", type=Path, help="write every perception boat map during the mission to this file")
     return parser.parse_args(argv)
 
 

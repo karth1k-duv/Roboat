@@ -194,6 +194,24 @@ python3 -m roboat.simulation.gazebo accept --perception --runs 10 --seed 20 \
 
 The factory receives `RunInputs(output_dir, course_path, seed)`. Return a driver with a nonblocking `tick() -> MissionTick` and `close()`. The tick returns a post-allocation `DrivePwm` plus one of `running`, `passed` or `failed`. The adapter owns Gate/Slalom passage and any mission completion checks. The harness supplies neutral at startup, publishes commands through the same ROS watchdog, and checks session health, contact pairs, pose sample gaps, and minimum sampled rectangle-to-buoy clearance. It writes one `result.json` per seed with pass/fail, contacts, minimum clearance, sample count, and simulation and wall durations. Use a dedicated domain without another drive publisher. A failed seed makes the batch exit nonzero.
 
+## Mission batch scored against truth
+
+The acceptance runner above drives Gazebo directly. To test the mission the way the boat runs it, through Pilot, use the mission batch. Run it in the distrobox with no other Gazebo session open:
+
+```bash
+python3 -m sim.gazebo.mission_batch --first-seed 1 --runs 10
+```
+
+For each seed it starts a headless `deploy/sim-session.sh --seed N`, runs the GPS-free mission through Pilot's HTTP routes with `sim.gazebo.pilot_operator mission --truth`, stops the session, and scores the run with `sim.gazebo.mission_score`. Gazebo's `pose.jsonl` holds only the latest pose, so the operator samples it in the background (every 20 ms) and writes each new pose to `truth.jsonl`. The scorer reads Pilot's mission evidence, that truth, the seeded course and the session's `contacts.jsonl`, and reports:
+
+- outcome, total time and time per task;
+- contacts and the minimum hull clearance from truth (the acceptance runner's rectangle-to-cylinder clearance), against the course minimum;
+- the estimate's position and heading error against truth, per task (median, p95, max);
+- each true buoy's nearest mapped track, and mapped tracks more than 2 m from every true buoy of their color;
+- how far from the dock the boat stopped.
+
+A run passes when the mission completes with no contact, clearance at or above the course minimum, and truth without gaps longer than `max_pose_gap_s`. Each seed writes `runs/gazebo/<batch>/seed-N/` (session log, Gazebo files, Pilot evidence, truth, operator result, `score.json`), and `summary.json` holds one row per seed and the averages. Score a single run by hand with `python3 -m sim.gazebo.mission_score --evidence RUN.jsonl --truth truth.jsonl --seed N --contacts contacts.jsonl`.
+
 ## Verification
 
 Windows evidence for the Gazebo working tree based on `61b7a6d` (2026-12-05). `python -m unittest discover -s tests` passed twice and `python -m unittest discover -s tests -v` passed once, each with 629 tests and 29 skips. The 14 Gazebo tests cover SDF generation, seeded layout, bridge mappings, legacy frame and IMU reads, telemetry conversion, watchdog faults, and acceptance evidence. One earlier full run hit a file-sharing error in the existing perception heartbeat test. The Python 3.12 grammar check, the course generator CLI and `git diff --check` also passed.
@@ -206,10 +224,10 @@ Razer laptop, Debian forky with the `roboat-noble` Ubuntu 24.04 distrobox, ROS 2
 - **World.** `gz sdf -k` accepts the generated world after the hull's collision and visual got distinct names. The hull floats, the gate buoys are detected and stereo-ranged (9.1 m measured against 9.22 m true), and the ZED IMUs write at about 390 Hz with |a| 9.80 m/s².
 - **Pilot drive.** Through Pilot's HTTP routes: forward 0.5 at 50 % power gave PWM 63 on all four thrusters and 0.88 m/s, which the thrust table predicts. Positive turn yaws to starboard. No contacts on straight runs.
 - **Hull calibration.** A mission's thrust fraction is Minn Kota plus U92 PWM per side over 255 (`runner.thrust_record`), so with all motors 1.0 is both pairs at half PWM. The drag in `config/course-gazebo-vehicle.json` (linear 8.1, angular 2.05) makes Gazebo match the thrust table and the allocation's 1.6 rad/s per unit turn on that scale (`test_hull_dynamics_match_the_mission_thrust_and_turn_models`). Before this, Gazebo moved at half the predicted speed and the GPS-free estimator drifted 4.6 m and went invalid in the slalom. All four thrusters at full PWM now reach 3.6 m/s, where the mission's fraction saturates at 1.0; keep mission power at or below 50 % with all motors until the thrust table is measured.
-- **Mission through Pilot** (`sim.gazebo.pilot_operator mission`, GPS-free, default course). The gate passed, slalom buoys 1 and 2 passed on the correct sides, and the EKF stayed within about 0.9 m of truth with σ ≈ 0.1 m. The third slalom crossing aborted safely ("Slalom side or hull clearance could not be verified."): the boat reaches the staging point angled 45–55° and the clearance check fires before it straightens. Zero contacts. Return was not reached. Earlier runs found that the default blue HSV range took in VRX's teal water (H 98), so blue buoys merged into the water; blue now starts at H 103.
+- **Mission through Pilot** (`sim.gazebo.pilot_operator mission`, GPS-free, default course). After the hull calibration and matching the estimator to the hull lag and gyro (the lag had bent the slalom approach into the clearance abort), Gate → Slalom → Return completes with zero contacts in about 228 s (gate 22–23 s, slalom 97–100 s, return 108–111 s). Two scored runs of seed 1 with `sim.gazebo.mission_batch` before the far-range change ended 2.5 m and 0.9 m from the dock, with estimate errors up to 2.8 m and 1.4 m; the recorded boat maps showed far stereo ranges biased for seconds at a time, which led to the 12 m bearing-only limit in [localization-ekf.md](localization-ekf.md). Earlier runs found that the default blue HSV range took in VRX's teal water (H 98), so blue buoys merged into the water; blue now starts at H 103.
 - **Split layout on one machine.** `sim-session.sh --jetson 127.0.0.1` with a stand-in for the Jetson side (client bridge, perception and Pilot on port 8081 with `--gazebo 127.0.0.1`) drove the hull at 0.88 m/s through static ROS peers.
 - **ROS.** `ros2 launch roboat_bringup bringup.launch.py use_sim:=true enable_localization:=true enable_autonomy:=true` against Gazebo published `/roboat/boat_map` (31 Hz), `/roboat/local_state` (20 Hz), `/roboat/mission_status` (10 Hz) and Pilot's `/roboat/pilot_state` (5 Hz). `tests/ros_smoke.py` passed.
 
 ### Pending
 
-On the Jetson: the split session over the hotspot (clock sync first), headless Gazebo on the Orin if wanted, and camera throughput over DDS. In Gazebo: the slalom staging fix and a full Gate → Slalom → Return pass, a deliberate buoy contact, dropping each network direction during a drive, and the acceptance runner once a mission adapter exists. Mass, drag, inertia, thrust scale, camera calibration and buoy dimensions are placeholders until measured, so Gazebo results are not performance claims.
+On the Jetson: the split session over the hotspot (clock sync first), headless Gazebo on the Orin if wanted, and camera throughput over DDS. In Gazebo: a ten-seed scored batch with the 12 m limit, a deliberate buoy contact, dropping each network direction during a drive, and the acceptance runner once a mission adapter exists. Mass, drag, inertia, thrust scale, camera calibration and buoy dimensions are placeholders until measured, so Gazebo results are not performance claims.

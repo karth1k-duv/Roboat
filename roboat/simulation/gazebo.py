@@ -181,6 +181,10 @@ def parse_args(argv=None):
 
 
 def _interrupt(signum, frame):
+    # Shut down once. sim-session.sh's exit trap sends its own SIGTERM after a group-wide one,
+    # and a second KeyboardInterrupt inside the cleanup would leak Gazebo and the bridges.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     raise KeyboardInterrupt
 
 
