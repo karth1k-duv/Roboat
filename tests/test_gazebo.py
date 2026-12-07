@@ -195,6 +195,10 @@ class DriveTests(unittest.TestCase):
             (directory / "status.json").write_text(json.dumps(asdict(
                 bridge.LinkStatus(True, "session", 100, 100.0, 0.5, False, "Gazebo connected"))), encoding="utf-8")
             self.assertTrue(bridge.read_link(directory, now=100.1).online)
+            # A status written just after the reader took its clock is fresh (it used to read as
+            # offline and disarm Gazebo missions at random); one from well in the future is not.
+            self.assertTrue(bridge.read_link(directory, now=99.99).online)
+            self.assertFalse(bridge.read_link(directory, now=99.9).online)
             status = bridge.read_link(directory, now=100.5)
             self.assertFalse(status.online)
             self.assertFalse(bridge.publish_drive(None, bridge.DrivePwm(), status))

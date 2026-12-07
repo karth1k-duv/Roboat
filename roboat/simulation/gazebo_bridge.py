@@ -386,7 +386,8 @@ def spin_node(rclpy, node, context):
 
 def publish_drive(publisher, drive: DrivePwm, link: LinkStatus):
     """Publish one Pilot-approved update. The caller must supply its own lease."""
-    if not link.online or not link.session or not (0 <= time.time() - link.capture_seconds < link.timeout_s):
+    if (not link.online or not link.session
+            or not -LINK_FUTURE_TOLERANCE_S <= time.time() - link.capture_seconds < link.timeout_s):
         return False
     from sensor_msgs.msg import Joy
     message = Joy(axes=list(map(float, drive.axes)))
@@ -472,12 +473,17 @@ class LinkStatus:
     detail: str
 
 
+# The bridge rewrites status.json at the watchdog rate. A reader that takes its clock just before
+# reading can find a status stamped a little later than that clock; that status is fresh, not stale.
+LINK_FUTURE_TOLERANCE_S = 0.05
+
+
 def read_link(output_dir, now=None):
     """Read ground-side heartbeat; expiry is enforced even if the bridge is killed."""
     now = time.time() if now is None else now
     try:
         status = LinkStatus(**json.loads((Path(output_dir) / "status.json").read_bytes()))
-        if status.online is True and 0 <= now - status.capture_seconds < status.timeout_s:
+        if status.online is True and -LINK_FUTURE_TOLERANCE_S <= now - status.capture_seconds < status.timeout_s:
             return status
         if status.online is False:
             return status
