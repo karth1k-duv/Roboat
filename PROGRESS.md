@@ -36,4 +36,5 @@ After that: stop the slalom search from backtracking into mapped gate buoys, the
 - Split layout ready to apply: `sim-session.sh --jetson ADDR` on the laptop, `deploy/write-ros-env.sh` and the opt-in `roboat-gazebo-client` service on the Jetson. Verified on one machine only.
 - Claude Code is now the only coding agent; `.codex/` was removed and CLAUDE.md holds the rules.
 - Tests: host 758 OK (35 skipped), container 758 OK with no skips, `tests/ros_smoke.py` OK.
+- GitHub CI is green on `08a8bfb` (unit tests, ROS smoke, Uno compile). It had failed on every `main` push since at least 2026-12-05; the unit tests now run on Python 3.12, the Jetson's version.
 - Review: [Phase 1–4 readiness](https://claude.ai/artifact/RGDKMsxZSs7PfuGZg4bxBe). Not ready to move on yet: Phase 2 has no measured numbers, and Phases 3–4 still need a full Gazebo pass.
