@@ -55,6 +55,32 @@ ros2 pkg prefix ros_gz_bridge
 
 Record the printed VRX SHA with validation runs. The launcher expects the sourced ROS and VRX environments in each new simulation-host shell. The world uses VRX wind, wave parameters and polyhedral buoyancy with Harmonic thrusters, a flat water visual, and fixed cylindrical practice buoys. The hull is a 2.4384 × 1.016 m collision box. Mass, drag, thrust scaling, propulsor offsets, camera optics and waterline are provisional. The ZEDs each have two cameras and one IMU. The OAK is RGB, the chase camera follows the hull, and LiDAR is an SDF mount frame. There are no downloaded scenery assets. [VRX world reference](https://github.com/osrf/vrx/blob/jazzy/vrx_gz/worlds/sydney_regatta.sdf) · [Harmonic thruster system](https://gazebosim.org/api/sim/8/classgz_1_1sim_1_1systems_1_1Thruster.html)
 
+## Run on Windows with WSL2
+
+Native Windows is not supported: VRX targets Ubuntu, Gazebo's Windows build is experimental, and `ros_gz` does not run there. On Windows 11, run the Ubuntu steps above inside WSL2 instead. Gazebo's window then opens like a normal Windows app (WSLg).
+
+1. In an administrator PowerShell, install WSL2 with Ubuntu 24.04, then restart if asked:
+
+   ```powershell
+   wsl --install -d Ubuntu-24.04
+   ```
+
+2. Keep the NVIDIA Windows driver current. Do not install an NVIDIA Linux driver inside WSL; WSL uses the Windows driver. In Ubuntu, `nvidia-smi` should list the GPU. If Gazebo renders with the CPU (`glxinfo -B` shows `llvmpipe`), update the Windows driver and run `wsl --update`.
+3. Inside Ubuntu, follow [Install on Ubuntu 24.04](#install-on-ubuntu-2404) and the launch steps below unchanged. Clone the repository into the Linux home folder (`~/Roboat`), not `/mnt/c`, because builds and file polling are much slower across the Windows boundary.
+4. Networking:
+   - **Ground Control in the same WSL session:** open `https://localhost:8443` (or the port you start it on) in a Windows browser. WSL forwards localhost.
+   - **Gazebo in WSL, stack on the Jetson:** ROS 2 discovery uses multicast, which WSL's default NAT network blocks. Turn on mirrored networking by adding the following to `%UserProfile%\.wslconfig`, then run `wsl --shutdown`:
+
+     ```ini
+     [wsl2]
+     networkingMode=mirrored
+     ```
+
+     Use the same `ROS_DOMAIN_ID` on both machines. If discovery still fails, use a Fast DDS discovery server or Zenoh. Windows Firewall must allow the ROS 2 UDP ports on the hotspot network.
+5. Resources: give WSL enough memory for Gazebo with `memory=12GB` (or more) under `[wsl2]` in the same file.
+
+Not yet verified on this laptop: GPU rendering in WSLg, mirrored-network ROS discovery with the Jetson, and real-time factor.
+
 ## Launch
 
 Run commands from the Roboat repository root. Use a dedicated ROS domain per simulation and a private output directory shared with local simulation consumers. Each output directory supports one bridge writer. Supply the same mount and vehicle settings on the two machines. Replace the default synthetic course origin with your practice origin if the Ground Control map needs to align with a particular lake.
