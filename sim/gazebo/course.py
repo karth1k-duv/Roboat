@@ -15,6 +15,7 @@ from roboat.simulation.gazebo_bridge import CONTACT_TOPIC, GPS_TOPIC, POSE_TOPIC
 
 ASSETS = Path(__file__).resolve().parent
 CONFIG = ASSETS.parents[1] / "config"
+HULL_COLLISION = "body_collision"
 DEFAULT_COURSE = CONFIG / "course-gazebo-practice.json"
 DEFAULT_VEHICLE = CONFIG / "course-gazebo-vehicle.json"
 WAVE_TOPIC = "/vrx/wavefield/parameters"
@@ -238,7 +239,8 @@ def camera(link, name, topic, vehicle, fov, pose, *, relative_to=None):
 
 
 def body(link, kind, dimensions, rgba=None, pose=None):
-    element = tag(link, "visual" if rgba else "collision", name="body")
+    # SDF requires unique names among a link's children, across collisions, visuals and sensors.
+    element = tag(link, "visual", name="body_visual") if rgba else tag(link, "collision", name=HULL_COLLISION)
     if pose:
         tag(element, "pose", values(pose))
     shape = tag(tag(element, "geometry"), kind)
@@ -309,7 +311,7 @@ def make_model(vehicle: Vehicle, mounts_path=REPO_DEFAULT):
     contacts = tag(link, "sensor", name="hull_contact", type="contact")
     tag(contacts, "topic", CONTACT_TOPIC)
     contact = tag(contacts, "contact")
-    tag(contact, "collision", "body")
+    tag(contact, "collision", HULL_COLLISION)
     tag(contact, "topic", CONTACT_TOPIC)
     for name, offset, limit in zip(THRUSTERS, vehicle.thruster_offsets_m, vehicle.force_limits_n, strict=True):
         propeller(model, name, offset, limit)

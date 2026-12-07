@@ -13,7 +13,7 @@
     {"name": "orange", "kind": "buoy", "hsv": [[[9, 120, 90], [20, 255, 255]]], "height_m": null},
     {"name": "yellow", "kind": "buoy", "hsv": [[[21, 100, 90], [34, 255, 255]]], "height_m": null},
     {"name": "green", "kind": "buoy", "hsv": [[[40, 80, 50], [85, 255, 255]]], "height_m": null},
-    {"name": "blue", "kind": "buoy", "hsv": [[[95, 100, 50], [125, 255, 255]]], "height_m": null},
+    {"name": "blue", "kind": "buoy", "hsv": [[[103, 100, 50], [125, 255, 255]]], "height_m": null},
     {"name": "purple", "kind": "buoy", "hsv": [[[126, 60, 40], [160, 255, 255]]], "height_m": null}
   ]
 }

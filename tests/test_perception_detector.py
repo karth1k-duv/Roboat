@@ -184,6 +184,17 @@ class DetectPixelTest(unittest.TestCase):
         found = detector.detect(image, self.config)
         self.assertEqual([item.label for item in found], ["red"])
 
+    def test_blue_buoy_on_teal_water_is_found(self):
+        # Gazebo's VRX water renders teal (BGR 134,110,46, H 98) and the slalom buoy navy (BGR 120,54,18,
+        # H 109), measured from a zed_front frame 10 m short of the first slalom buoy on 2026-12-07. A blue
+        # range that takes in the water merges the buoy into it, and the slalom search never finds a buoy.
+        image = np.full((376, 672, 3), (243, 230, 214), np.uint8)
+        image[188:265] = (134, 110, 46)
+        image[265:] = (131, 129, 127)
+        image[177:201, 330:341] = (120, 54, 18)
+        found = detector.detect(image, self.config)
+        self.assertEqual([(item.label, round(item.u)) for item in found], [("blue", 335)])
+
     def test_tiny_blob_and_rows_above_the_cutoff_are_ignored(self):
         image = gray_image()
         cv2.circle(image, (100, 200), 2, DISC_BGR["red"], -1)

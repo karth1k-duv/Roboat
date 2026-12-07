@@ -189,9 +189,10 @@ class RateMeter:
 def imu_snapshot(message, sample: Sample, camera, rate_hz=0.0):
     accel = xyz(message.linear_acceleration)
     radians = xyz(message.angular_velocity)
+    # Jazzy gives covariances as NumPy arrays; keep plain floats and bools so snapshots stay JSON.
     valid = (all(map(math.isfinite, (*accel, *radians)))
-             and message.linear_acceleration_covariance[0] != -1
-             and message.angular_velocity_covariance[0] != -1)
+             and float(message.linear_acceleration_covariance[0]) != -1
+             and float(message.angular_velocity_covariance[0]) != -1)
     gyro = tuple(map(math.degrees, radians)) if valid else None
     magnitude = math.hypot(*accel) if valid else None
     yaw = sum(a * g for a, g in zip(accel, gyro)) / magnitude if valid and 7 <= magnitude <= 12.5 else None

@@ -29,7 +29,7 @@ from roboat.autonomy.goto import (
     COURSE_MIN_SPEED_MPS, FORWARD_CONFIRMATION_S, MAX_FIX_AGE_S,
     Fix, Guidance, HeadingEstimate, Point, distance_bearing, fix_problem, inside_polygon,
 )
-from roboat.autonomy.allocation import MOTOR_SETS, allocate
+from roboat.autonomy.allocation import MOTOR_SETS, AllocationModel, allocate
 import roboat.autonomy.compass as compass
 from roboat.autonomy.navigation import read_geofence, read_gps, read_imu_sample, read_yaw
 from roboat.autonomy.pilot_mission import MISSION_MAX_RUN, MissionRun, run_local_mission
@@ -154,6 +154,8 @@ class RosRun:
     status: str = "waiting"
     reason: str | None = None
     ended: float | None = None
+    # Guidance allocation latched at start, the same model missions use to express their output.
+    allocation: AllocationModel | None = None
 
 
 class Control:
@@ -771,6 +773,11 @@ class Control:
     def ros_start(self, body, lease):
         if set(body) - {"confirm_real_time"}:
             raise Rejected(400, "ROS drive starts accept the props-clear confirmation only.")
+        tuning = self._tuning(("guidance",))
+        try:
+            allocation = tuning.gains().allocation()
+        except ValueError as error:
+            raise Rejected(409, f"Guidance tuning is invalid: {error}") from error
         with self.lock:
             self._check_deadlines()
             if not self.ros_bridge_ready:
@@ -787,7 +794,7 @@ class Control:
                 raise Rejected(409, "Real time requires an explicit props-clear and kill-switch confirmation.")
             now = time.monotonic()
             self._cancel_compass()
-            self.ros_run = RosRun(secrets.token_urlsafe(18), now, now)
+            self.ros_run = RosRun(secrets.token_urlsafe(18), now, now, allocation=allocation)
             return {**self._ros_state(), "heartbeat_token": self.ros_run.token}
 
     def ros_heartbeat(self, token):
@@ -841,7 +848,7 @@ class Control:
                 self._set_targets((0, 0), (0, 0))
                 return False
             run.status, run.reason = "driving", None
-            self._apply_drive(*ros_bridge.drive_axes(request), self.mission_power)
+            self._apply_drive(*ros_bridge.drive_axes(request, run.allocation), self.mission_power)
             return True
 
     def ros_pilot_state(self):
@@ -2723,12 +2730,14 @@ def main():
             raise KeyboardInterrupt
 
         previous_sigterm = signal.getsignal(signal.SIGTERM)
+        ros_worker = None
         try:
             signal.signal(signal.SIGTERM, terminate)
             worker.start()
             autopilot_worker.start()
             mission_worker.start()
-            ros_bridge.start(control, done, args.ros_bridge, revision=os.environ.get("ROBOAT_RELEASE", "working-tree"))
+            ros_worker = ros_bridge.start(control, done, args.ros_bridge,
+                                          revision=os.environ.get("ROBOAT_RELEASE", "working-tree"))
             server.serve_forever(poll_interval=0.1)
         except KeyboardInterrupt:
             pass
@@ -2745,6 +2754,9 @@ def main():
                 autopilot_worker.join(timeout=1)
             if mission_worker.ident is not None:
                 mission_worker.join(timeout=1)
+            # Exiting while the bridge thread is still inside rclpy aborts the process (status 134).
+            if ros_worker is not None:
+                ros_worker.join(timeout=2)
             signal.signal(signal.SIGTERM, previous_sigterm)
 
 

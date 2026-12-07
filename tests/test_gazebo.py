@@ -84,6 +84,33 @@ class TelemetryTests(unittest.TestCase):
         self.assertFalse(invalid["valid"])
         self.assertIsNone(invalid["angular_velocity_dps"])
 
+    def test_imu_snapshot_serializes_with_ros_array_covariances(self):
+        # Jazzy delivers fixed-size covariance arrays as NumPy, whose comparisons return numpy.bool_.
+        # json.dumps rejects that type, so every IMU snapshot was discarded on a real ROS run.
+        class Flag:
+            def __init__(self, value):
+                self.value = value
+
+            def __bool__(self):
+                return self.value
+
+        class Element(float):
+            def __eq__(self, other):
+                return Flag(float(self) == other)
+
+            def __ne__(self, other):
+                return Flag(float(self) != other)
+
+            __hash__ = float.__hash__
+
+        imu = NS(linear_acceleration=vec(0, 0, 9.81), angular_velocity=vec(0, 0, 0.1),
+                 linear_acceleration_covariance=[Element(0.0)] * 9, angular_velocity_covariance=[Element(0.0)] * 9)
+        snapshot = bridge.imu_snapshot(imu, self.sample, "zed_front")
+        self.assertIs(snapshot["valid"], True)
+        json.dumps(snapshot, allow_nan=False)
+        imu.angular_velocity_covariance = [Element(-1.0)] * 9
+        self.assertIs(bridge.imu_snapshot(imu, self.sample, "zed_front")["valid"], False)
+
     def test_pose_and_gps_record_units_and_provenance(self):
         yaw = math.pi / 2
         odom = NS(pose=NS(pose=NS(position=vec(8, 3, 0.3),
@@ -199,6 +226,54 @@ class CourseTests(unittest.TestCase):
         self.assertEqual(float(world.findtext("model[@name='gate_green']/pose").split()[0]),
                          round(layout.gate[0].east_m, 11))
         self.assertEqual(world.findtext("plugin[@name='vrx::USVWind']/random_seed"), "51")
+
+    def test_hull_dynamics_match_the_mission_thrust_and_turn_models(self):
+        # VRX PolyhedraBuoyancyDrag applies linear_drag * partial_mass * velocity, where partial_mass is the
+        # link mass times the submerged volume fraction, and angular drag scaled by the box's mean side
+        # squared. A mission predicts speed from Pilot's mixer feedback (runner.thrust_record: Minn Kota plus
+        # U92 PWM per side over 255) through the thrust-speed table, and steers with the allocation's yaw
+        # rate per unit turn. Drive the real mixer with all motors and check Gazebo's steady state matches
+        # both, or a GPS-free mission dead-reckons the wrong distance (2026-12-07: 0.65 m/s predicted,
+        # 0.32 m/s in Gazebo, estimator invalid in the slalom).
+        from roboat.autonomy.allocation import allocate, default_model
+        from roboat.localization.ekf import ThrustSpeedConfig
+        from roboat.missions.runner import thrust_record
+
+        v = self.vehicle
+        volume = v.length_m * v.beam_m * v.hull_depth_m
+        partial_mass = v.hull_mass_kg * (v.hull_mass_kg / v.fluid_density_kg_m3) / volume
+        mean_side = (v.length_m + v.beam_m + v.hull_depth_m) / 3
+        table, model = ThrustSpeedConfig.load(), default_model()
+
+        def steady_state(forward, turn, power):
+            pwm = allocate(forward, turn, power, motors="all")
+            forces = bridge.DrivePwm.from_pairs(pwm.minn_kota, pwm.u92).forces(v.force_limits_n)
+            # A thruster at +y (port) pushing forward yaws the hull clockwise (negative, REP 103).
+            torque = sum(-force * offset[1] for force, offset in zip(forces, v.thruster_offsets_m))
+            applied = [mk + u92 for mk, u92 in zip(pwm.minn_kota, pwm.u92)]
+            fraction = thrust_record("run", "rev", 1, 0.0, applied, source="test").data["forward_fraction"]
+            return (sum(forces) / (v.linear_drag * partial_mass),
+                    torque / (partial_mass * v.angular_drag * mean_side ** 2), fraction)
+
+        for power in (15, 50):
+            with self.subTest(power=power):
+                surge, _, fraction = steady_state(0.4, 0.0, power)
+                self.assertAlmostEqual(surge / table.target_surge_mps(fraction), 1.0, delta=0.05)
+        # The allocation's turn model assumes the full mixer range, which all motors reach at 50% power.
+        _, yaw, _ = steady_state(0.0, 0.3, 50)
+        self.assertAlmostEqual(yaw / model.velocity(0.0, 0.3).yaw_rate_radps, 1.0, delta=0.05)
+
+    def test_link_children_have_unique_names(self):
+        # libsdformat 14 (`gz sdf -k`) rejects a link whose collision, visual and sensor names repeat.
+        world = course.make_world(course.layout(self.course, 3), self.vehicle, seed=3).find("world")
+        for model in world.findall("model"):
+            for link in model.findall("link"):
+                names = [child.attrib["name"] for child in link if "name" in child.attrib]
+                with self.subTest(model=model.attrib["name"], link=link.attrib["name"]):
+                    self.assertEqual(len(names), len(set(names)), names)
+        hull = world.find("model[@name='roboat']/link")
+        self.assertEqual(hull.findtext("sensor[@name='hull_contact']/contact/collision"),
+                         hull.find("collision").attrib["name"])
 
     def test_default_sdf_matches_generator_and_mounts(self):
         model = course.make_model(self.vehicle).find("model")

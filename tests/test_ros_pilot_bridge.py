@@ -22,12 +22,27 @@ def message(surge=0.5, yaw=0.0, *, seconds=1000.0, sequence=1, valid=True, run_i
 
 class ConversionTests(unittest.TestCase):
     def test_message_conversion_validation_and_axes(self):
-        request = request_from_message(message(0.75, 0.4, seconds=1000.25, sequence=7))
-        self.assertEqual(request, VelocityRequest("auto-1", "autonomy", 7, 1000.25, True, "test", 0.75, 0.4))
+        request = request_from_message(message(0.9, 0.4, seconds=1000.25, sequence=7))
+        self.assertEqual(request, VelocityRequest("auto-1", "autonomy", 7, 1000.25, True, "test", 0.9, 0.4))
         forward, turn = drive_axes(request)
-        self.assertAlmostEqual(forward, 0.5)
-        self.assertAlmostEqual(turn, -0.5)  # Positive ROS yaw is a port turn; Pilot turn is starboard-positive.
+        self.assertAlmostEqual(forward, 0.5)  # The repository thrust table: 0.5 thrust holds 0.9 m/s.
+        self.assertAlmostEqual(turn, -0.25)  # Positive ROS yaw is a port turn; Pilot turn is starboard-positive.
         self.assertEqual(drive_axes(request_from_message(message(9, -9))), (1.0, 1.0))
+
+    def test_axes_invert_the_mission_allocation_model(self):
+        # The autonomy node publishes allocation.velocity(forward, turn). Pilot must recover the same
+        # forward and turn the in-Pilot mission applies, or ROS-driven runs steer with a different gain.
+        from roboat.autonomy.allocation import AllocationModel, default_model
+
+        tuned = AllocationModel(default_model().thrust, yaw_rate_per_turn_radps=0.9)
+        for model in (None, tuned):
+            for forward, turn in ((0.3, 0.0), (0.5, 0.1), (0.22, -0.2), (0.6, 0.3), (-0.4, 0.05)):
+                velocity = (model or default_model()).velocity(forward, turn)
+                request = request_from_message(message(velocity.surge_mps, velocity.yaw_rate_radps))
+                with self.subTest(model=model, forward=forward, turn=turn):
+                    axes = drive_axes(request) if model is None else drive_axes(request, model)
+                    self.assertAlmostEqual(axes[0], forward)
+                    self.assertAlmostEqual(axes[1], turn)
         with self.assertRaises(ValueError):
             request_from_message(SimpleNamespace(**{**vars(message()), "header": SimpleNamespace(
                 stamp=SimpleNamespace(sec=-1, nanosec=0))}))
@@ -127,6 +142,22 @@ class ControlRosTests(unittest.TestCase):
         self.running()
         fields = pilot_state_fields(self.control.ros_pilot_state())
         self.assertGreater(thrust_fraction(fields, command, default_model()), 0.0)
+
+    def test_ros_drive_matches_the_manual_mix_of_the_same_allocation(self):
+        from roboat.autonomy.allocation import default_model
+
+        velocity = default_model().velocity(0.5, 0.1)
+        self.running()
+        self.now += 0.05
+        self.assertTrue(self.command(velocity.surge_mps, velocity.yaw_rate_radps))
+        ros_targets = self.control.target, self.control.u92_target
+        manual = server.Control(100, True, pilot_password="p", simulation_only=True)
+        manual.stop_pending = False
+        manual.serial_feedback(None, False, (0, 0))
+        lease = manual.arm()["lease"]
+        manual.serial_feedback(lease, True, (0, 0))
+        manual.drive({"seq": 1, "lease": lease, "forward": 0.5, "turn": 0.1, "power": 50})
+        self.assertEqual(ros_targets, (manual.target, manual.u92_target))
 
     def test_run_is_locked_to_its_first_publisher(self):
         self.running()
@@ -342,6 +373,59 @@ class RosHttpTests(unittest.TestCase):
         for method, body in (("GET", None), ("POST", {})):
             route = "/api/gcs/automation/" + ("state" if method == "GET" else "plan")
             self.assertIn(self.request(method, route, body)[0], (404, 503))
+
+
+def _ros_available():
+    try:
+        import rclpy  # noqa: F401
+        import roboat_msgs.msg  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@unittest.skipUnless(_ros_available(), "needs ROS 2 Jazzy and the roboat_msgs overlay")
+class RosShutdownTests(unittest.TestCase):
+    def test_sigterm_with_the_ros_bridge_exits_cleanly(self):
+        # systemd stops roboat-live with SIGTERM. Pilot used to exit while the bridge thread was still in
+        # rclpy, and the process aborted ("terminate called without an active exception", status 134).
+        import os
+        import signal
+        import socket
+        import subprocess
+        import sys
+        import tempfile
+        import time
+
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp, socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+            probe.close()
+            password = Path(temp) / "password"
+            password.write_text("test-password\n", encoding="utf-8")
+            env = {**os.environ, "ROS_DOMAIN_ID": str(100 + port % 100), "ROS_AUTOMATIC_DISCOVERY_RANGE": "LOCALHOST"}
+            process = subprocess.Popen(
+                [sys.executable, "-B", str(root / "server.py"), "--simulate", "--simulation-only", "--gazebo", "off",
+                 "--ros-bridge", "on", "--pilot-password-file", str(password), "--bind", "127.0.0.1",
+                 "--port", str(port), "--gazebo-output-dir", temp],
+                cwd=temp, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            try:
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    with socket.socket() as client:
+                        if client.connect_ex(("127.0.0.1", port)) == 0:
+                            break
+                    time.sleep(0.2)
+                time.sleep(1.0)  # Let the bridge thread enter its spin loop.
+                process.send_signal(signal.SIGTERM)
+                output, _ = process.communicate(timeout=15)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
+        self.assertEqual(process.returncode, 0, output[-2000:])
+        self.assertNotIn("terminate called", output)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@
           <izz>69.78050560000001</izz>
         </inertia>
       </inertial>
-      <collision name="body">
+      <collision name="body_collision">
         <pose>0 0 -0.18 0 0 0</pose>
         <geometry>
           <box>
@@ -19,7 +19,7 @@
           </box>
         </geometry>
       </collision>
-      <visual name="body">
+      <visual name="body_visual">
         <pose>0 0 -0.18 0 0 0</pose>
         <geometry>
           <box>
@@ -163,7 +163,7 @@
       <sensor name="hull_contact" type="contact">
         <topic>/roboat/sim/contacts</topic>
         <contact>
-          <collision>body</collision>
+          <collision>body_collision</collision>
           <topic>/roboat/sim/contacts</topic>
         </contact>
       </sensor>
@@ -283,8 +283,8 @@
     <plugin name="vrx::PolyhedraBuoyancyDrag" filename="libPolyhedraBuoyancyDrag.so">
       <fluid_density>1000</fluid_density>
       <fluid_level>0</fluid_level>
-      <linear_drag>80</linear_drag>
-      <angular_drag>25</angular_drag>
+      <linear_drag>8.1</linear_drag>
+      <angular_drag>2.05</angular_drag>
       <buoyancy name="hull_displacement">
         <link_name>base_link</link_name>
         <pose>0 0 -0.18 0 0 0</pose>

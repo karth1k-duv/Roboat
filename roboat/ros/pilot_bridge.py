@@ -16,10 +16,6 @@ import time
 
 CMD_TOPIC = "/roboat/cmd_vel"
 STATE_TOPIC = "/roboat/pilot_state"
-# Provisional scales from a body-frame request to Pilot's normalized drive axes.
-# Replace with the measured thrust-to-speed and turn-rate tables before water runs.
-MAX_SURGE_MPS = 1.5
-MAX_YAW_RATE_RPS = 0.8
 MAX_COMMAND_AGE_S = 0.3
 FUTURE_TOLERANCE_S = 0.25
 STATE_PERIOD_S = 0.2
@@ -91,11 +87,16 @@ def request_problem(request, now, last=None):
     return None
 
 
-def drive_axes(request, max_surge_mps=MAX_SURGE_MPS, max_yaw_rate_rps=MAX_YAW_RATE_RPS):
-    """Map surge and CCW-positive yaw rate to Pilot's forward and starboard-positive turn axes."""
-    forward = max(-1.0, min(1.0, request.surge_mps / max_surge_mps))
-    turn = max(-1.0, min(1.0, -request.yaw_rate_rps / max_yaw_rate_rps))
-    return forward, turn
+def drive_axes(request, model=None):
+    """Map surge and CCW-positive yaw rate to Pilot's forward and starboard-positive turn axes.
+
+    Uses the same allocation model (thrust-to-speed table and yaw rate per unit turn) that
+    the mission planner used to express its output as a velocity, so a ROS-driven run gets
+    the thrust the in-Pilot mission would apply. ``model`` defaults to the repository model.
+    """
+    from roboat.autonomy.allocation import BodyVelocity, default_model
+
+    return (model or default_model()).fractions(BodyVelocity(request.surge_mps, request.yaw_rate_rps))
 
 
 def pilot_state_fields(state):
