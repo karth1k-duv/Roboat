@@ -17,6 +17,10 @@ FREEZE_SIGHTINGS = 10
 ASSOCIATION_GATE_M = 1.15
 # A sighting joins a track within this many range sigmas when that is wider than the base gate.
 GATE_SIGMAS = 3.0
+# Stereo range errors stay correlated for about this long (Gazebo, 8-12 m: 0.34 after 2 s), so a
+# track counts the precision of sightings of one buoy at most once per this interval. Frames in
+# between still average into the position, with a time share of that weight.
+SIGHTING_CORRELATION_S = 1.0
 
 
 @dataclass
@@ -29,6 +33,7 @@ class Buoy:
     sightings: int = 1
     pose_variance: float = 0.0  # Precision-weighted mean estimator position variance over the sightings.
     precision: float = 0.0  # Sum of the sightings' inverse observation variances while averaging.
+    averaged: float = 0.0  # Capture time of the last sighting averaged in.
 
     @property
     def confidence(self):
@@ -113,7 +118,9 @@ class CourseMemory:
 
         candidates = []
         for index, (color, x, y, side, ahead, *_rest) in enumerate(observations):
-            gate = max(self.gate_m, GATE_SIGMAS * config.buoy_range_sigma(hypot(side, ahead)))
+            # A far sighting joins a track only within the gate at the map's range limit.
+            gate = max(self.gate_m, GATE_SIGMAS * config.buoy_range_sigma(min(hypot(side, ahead),
+                                                                           config.max_buoy_range_m)))
             for buoy in self.buoys.values():
                 if buoy.color == color and (d := hypot(buoy.x - x, buoy.y - y)) <= gate:
                     candidates.append((d, index, buoy.id))
@@ -135,22 +142,26 @@ class CourseMemory:
             corrected = state.pose_at(capture)
             if corrected is not None:
                 x, y = corrected.project(side, ahead)
-            precision = 1 / config.buoy_range_sigma(hypot(side, ahead)) ** 2
+            distance = hypot(side, ahead)
+            far = distance > config.max_buoy_range_m
+            precision = 1 / config.buoy_range_sigma(distance) ** 2
             if index in matched:
                 buoy = matched[index]
                 weight = 0.0
-                if buoy.precision < freeze_precision:
-                    buoy.precision += precision
-                    weight = precision / buoy.precision
+                if buoy.precision < freeze_precision and not far:
+                    share = min(1.0, max(0.0, capture - buoy.averaged) / SIGHTING_CORRELATION_S)
+                    buoy.precision += share * precision
+                    weight = share * precision / buoy.precision
+                    buoy.averaged = max(buoy.averaged, capture)
                 buoy.x += weight * (x - buoy.x)
                 buoy.y += weight * (y - buoy.y)
                 buoy.pose_variance += weight * (pose_variance - buoy.pose_variance)
                 buoy.sightings += 1
                 buoy.last_seen = record.capture_seconds
-            else:
+            elif not far:
                 self.next_id += 1
                 self.buoys[self.next_id] = Buoy(self.next_id, color, x, y, record.capture_seconds,
-                                                pose_variance=pose_variance, precision=precision)
+                                                pose_variance=pose_variance, precision=precision, averaged=capture)
 
         self.buoys = {ident: buoy for ident, buoy in self.buoys.items()
                       if buoy.confirmed or now - buoy.last_seen <= 2.0}

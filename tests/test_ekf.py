@@ -154,6 +154,18 @@ class EkfTests(unittest.TestCase):
         self.assertLess(abs(estimate.state[3] - truth[3]), 0.13)
         self.assertLess(abs(estimate.state[4] - truth[4]), 0.012)
 
+    def test_far_buoys_correct_only_the_bearing(self):
+        for bad in (0.1, float("nan")):
+            with self.assertRaises(ValueError):
+                replace(CONFIG, max_buoy_range_m=bad)
+        far, near = LocalEKF(replace(CONFIG, max_buoy_range_m=12.), THRUST), LocalEKF(CONFIG, THRUST)
+        for ekf in (far, near):
+            ekf.initialize(0.)
+            # Dead ahead at the mapped bearing but a meter long.
+            self.assertTrue(ekf.update_buoy(0., starboard_m=0., ahead_m=16., landmark_m=(15., 0.)))
+        self.assertEqual(far.estimate(0.).state[0], 0.)
+        self.assertLess(near.estimate(0.).state[0], -0.05)
+
     def test_outliers_and_degenerate_buoys_leave_state_unchanged(self):
         ekf = LocalEKF(CONFIG, THRUST)
         ekf.initialize(10.)

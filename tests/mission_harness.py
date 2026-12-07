@@ -28,6 +28,14 @@ GYRO_BIAS_MAX_DPS = 0.1
 # Stereo range 1-sigma per square meter of range, measured from Gazebo's ZED buoy maps against truth
 # on 2026-12-07 (0.24 m at 9-12 m, 0.98 m at 15-18 m).
 STEREO_DEPTH_NOISE_PER_M2 = 0.004
+# Focal length times baseline (about 6 px of disparity at 10 m). A range error is a disparity error,
+# and part of it follows the buoy's disparity, so it persists while the range changes slowly and
+# averaging frames does not remove it. In Gazebo (seed 1, 2026-12-07) errors at 8-12 m kept a
+# correlation of 0.45 for 0.1 s and 0.34 for 2 s: a share of 0.65 of the deviation.
+STEREO_FOCAL_BASELINE_PX_M = 60.0
+STEREO_CORRELATED_SHARE = 0.65
+# Gazebo's cameras range buoys out to about 30 m.
+CAMERA_RANGE_M = 30.0
 
 
 @dataclass(frozen=True)
@@ -96,10 +104,11 @@ class Marker:
 
 
 class SimPerception:
-    def __init__(self, seed, markers, *, revision, fov_deg=130, range_m=10.5, noise_m=0.045,
+    def __init__(self, seed, markers, *, revision, fov_deg=130, range_m=CAMERA_RANGE_M, noise_m=0.045,
                  depth_noise_per_m2=STEREO_DEPTH_NOISE_PER_M2, dropout=0.11, false_positive=0.07, frame_dropout=0.05):
         self.rng = Random(seed)
         self.markers = markers
+        self.phases = [self.rng.uniform(0, 2 * math.pi) for _ in markers]
         self.revision = revision
         self.fov_deg, self.range_m, self.noise_m = fov_deg, range_m, noise_m
         self.depth_noise_per_m2 = depth_noise_per_m2
@@ -111,16 +120,24 @@ class SimPerception:
         if self.rng.random() < self.frame_dropout:
             return None
         objects = []
-        for marker in self.markers:
+        for marker, phase in zip(self.markers, self.phases):
             observation = marker.relative_to(pose)
             x, y = observation["starboard_m"], observation["ahead_m"]
             bearing = math.degrees(math.atan2(x, y))
             # Forward camera and a narrower aft view. Both use the same map format.
             if (min(abs(bearing), 180 - abs(bearing) + 20) <= self.fov_deg / 2
                     and math.hypot(x, y) <= self.range_m and self.rng.random() >= self.dropout):
-                # Stereo depth error grows with the square of range; it acts along the line of sight.
+                # Stereo depth error is disparity error, so it grows with the square of range and acts
+                # along the line of sight. Most of it is set by the disparity itself.
                 distance = math.hypot(x, y)
-                stretch = 1 + self.rng.gauss(0, self.depth_noise_per_m2 * distance)
+                disparity = STEREO_FOCAL_BASELINE_PX_M / distance
+                correlated = math.sqrt(2) * math.sin(2 * math.pi * disparity + phase)
+                white = self.rng.gauss(0, 1)
+                error = self.depth_noise_per_m2 * STEREO_FOCAL_BASELINE_PX_M * (
+                    STEREO_CORRELATED_SHARE * correlated + math.sqrt(1 - STEREO_CORRELATED_SHARE ** 2) * white)
+                if disparity + error <= 0.5:
+                    continue
+                stretch = disparity / (disparity + error)
                 x = x * stretch + self.rng.gauss(0, self.noise_m)
                 y = y * stretch + self.rng.gauss(0, self.noise_m)
                 objects.append({**observation, "color": marker.label, "range_source": "simulated",

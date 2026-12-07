@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, fields
 import json
-from math import atan2, cos, exp, expm1, hypot, isfinite, sin, sqrt
+from math import atan2, cos, exp, expm1, hypot, inf, isfinite, isnan, sin, sqrt
 from pathlib import Path
 
 from roboat.core.records import Record
@@ -65,12 +65,20 @@ class EkfConfig:
     # Stereo depth error grows with the square of range: 1-sigma added per square meter. Zero keeps
     # the fixed buoy_range_sigma_m.
     buoy_range_sigma_per_m2: float = 0.0
+    # Beyond this range a buoy corrects only the bearing, and it neither starts nor moves a course map
+    # track: far stereo ranges are off by meters for seconds at a time, so their errors do not
+    # average out, while far bearings stay within a fraction of a degree.
+    max_buoy_range_m: float = inf
 
     def __post_init__(self) -> None:
         for field in fields(self):
             if field.name == "buoy_range_sigma_per_m2":
                 if finite(self.buoy_range_sigma_per_m2, field.name) < 0:
                     raise ValueError(f"{field.name} must be nonnegative.")
+                continue
+            if field.name == "max_buoy_range_m":
+                if isnan(self.max_buoy_range_m) or self.max_buoy_range_m <= self.min_buoy_range_m:
+                    raise ValueError(f"{field.name} must exceed min_buoy_range_m.")
                 continue
             value = _positive(getattr(self, field.name), field.name)
             if "_sigma_" in field.name or field.name.endswith("_per_sqrt_s"):
@@ -325,11 +333,13 @@ class LocalEKF:
             return False
         (expected_range, expected_bearing), jacobian = expected
         innovation = [distance - expected_range, wrap_angle(atan2(-starboard, ahead) - expected_bearing)]
+        sigmas = [config.buoy_range_sigma(distance), config.buoy_bearing_sigma_rad]
+        if distance > config.max_buoy_range_m:
+            innovation, jacobian, sigmas = innovation[1:], jacobian[1:], sigmas[1:]
         # The landmark Jacobian is the negative position Jacobian; its sign cancels in J S J^T.
         position = [row[:2] for row in jacobian]
         extra = [[landmark_variance * (a[0] * b[0] + a[1] * b[1]) for b in position] for a in position]
-        accepted = self._correct(innovation, jacobian, [config.buoy_range_sigma(distance), config.buoy_bearing_sigma_rad],
-                                 config.buoy_gate_chi2, extra)
+        accepted = self._correct(innovation, jacobian, sigmas, config.buoy_gate_chi2, extra)
         if accepted:
             self._position_correction_seconds = capture_seconds
         return accepted
