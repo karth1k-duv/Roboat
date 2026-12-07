@@ -27,10 +27,13 @@ def _metadata_free(document):
 class MissionTuning:
     """Snapshots per section. With no store, every consumer uses repository defaults."""
 
-    def __init__(self, store=None, *, monotonic=None):
+    def __init__(self, store=None, *, monotonic=None, sections=SECTIONS, deferred=False):
+        """deferred: poll() never reads files; the caller runs prefetch() outside its locks first."""
         self.watchers = {}
+        self.deferred = deferred
+        self._prefetched = None
         if store is not None:
-            for section in SECTIONS:
+            for section in sections:
                 try:
                     kwargs = {} if monotonic is None else {"monotonic": monotonic}
                     self.watchers[section] = TuningWatcher(store, section, **kwargs)
@@ -53,11 +56,21 @@ class MissionTuning:
     def versions(self):
         return {section: snapshot["version"] for section, snapshot in self.current.items()}
 
+    def prefetch(self):
+        """Read and validate the tuning file (rate-limited) for the next poll(). Call outside any lock."""
+        self._prefetched = {section: watcher.poll(mission_start=self.start[section])
+                            for section, watcher in self.watchers.items()}
+
     def poll(self):
         """Refresh live fields. Returns the sections whose values changed."""
+        snapshots, self._prefetched = self._prefetched, None
+        if snapshots is None:
+            if self.deferred:
+                return set()
+            self.prefetch()
+            snapshots, self._prefetched = self._prefetched, None
         changed = set()
-        for section, watcher in self.watchers.items():
-            snapshot = watcher.poll(mission_start=self.start[section])
+        for section, snapshot in snapshots.items():
             if snapshot["values"] != self.current[section]["values"]:
                 self.current[section] = snapshot
                 changed.add(section)

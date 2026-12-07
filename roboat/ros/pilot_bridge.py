@@ -23,6 +23,8 @@ MAX_YAW_RATE_RPS = 0.8
 MAX_COMMAND_AGE_S = 0.3
 FUTURE_TOLERANCE_S = 0.25
 STATE_PERIOD_S = 0.2
+# PilotState.drive_source while Pilot applies /roboat/cmd_vel. ROS consumers compare against this.
+ROS_DRIVE_SOURCE = "ros"
 LOG = logging.getLogger(__name__)
 
 
@@ -52,20 +54,40 @@ def request_from_message(message):
                            float(message.surge_mps), float(message.yaw_rate_rps))
 
 
-def request_problem(request, now, last=None):
-    """Return why Pilot must ignore a request, or None. ``last`` is the previous accepted request."""
-    if not request.valid:
-        return "The ROS command is marked invalid."
+def wall_stamp(time_ns=time.time_ns):
+    """(sec, nanosec) of Unix wall time. VelocityCommand stamps use it because Pilot checks age
+    against time.time(), even when the sender runs on simulation time."""
+    return divmod(time_ns(), 1_000_000_000)
+
+
+def admission_problem(request, now, last=None):
+    """Why a request cannot count as this run's next command, or None.
+
+    ``last`` is the run's previously admitted request. The first admitted request locks the run
+    to its (run_id, source); any other publisher is ignored until a new run starts.
+    """
     if not all(s.strip() for s in (request.run_id, request.source, request.revision)):
         return "The ROS command needs a run ID, source and revision."
-    if not finite(request.surge_mps) or not finite(request.yaw_rate_rps):
-        return "The ROS command is not finite."
+    if not finite(request.capture_seconds):
+        return "The ROS command timestamp is not finite."
     age = now - request.capture_seconds
     if not -FUTURE_TOLERANCE_S <= age < MAX_COMMAND_AGE_S:
         return "The ROS command is stale or from the future."
-    if (last is not None and (last.run_id, last.source) == (request.run_id, request.source)
-            and request.sequence <= last.sequence):
+    if last is not None and (last.run_id, last.source) != (request.run_id, request.source):
+        return "The ROS command is from a different run or source than this drive run."
+    if last is not None and request.sequence <= last.sequence:
         return "The ROS command repeats an older sequence."
+    return None
+
+
+def request_problem(request, now, last=None):
+    """Return why Pilot must not drive with a request, or None. ``last`` is the previous admitted request."""
+    if not request.valid:
+        return "The ROS command is marked invalid."
+    if problem := admission_problem(request, now, last):
+        return problem
+    if not finite(request.surge_mps) or not finite(request.yaw_rate_rps):
+        return "The ROS command is not finite."
     return None
 
 
@@ -122,7 +144,7 @@ class PilotRosBridge:
             self.sequence += 1
             message = PilotState(run_id=self.run_id, source="pilot", sequence=self.sequence, valid=True,
                                  revision=self.revision, **fields)
-            message.header.stamp.sec, message.header.stamp.nanosec = divmod(time.time_ns(), 1_000_000_000)
+            message.header.stamp.sec, message.header.stamp.nanosec = wall_stamp()
             message.header.frame_id = "base_link"
             publisher.publish(message)
 

@@ -2,6 +2,7 @@
 
 from http.client import HTTPConnection
 import json
+from pathlib import Path
 import threading
 from types import SimpleNamespace
 import unittest
@@ -39,7 +40,25 @@ class ConversionTests(unittest.TestCase):
         self.assertIn("future", request_problem(good, 999.7))
         self.assertIn("finite", request_problem(request_from_message(message(float("nan"))), 1000.1))
         self.assertIn("older sequence", request_problem(good, 1000.1, good))
-        self.assertIsNone(request_problem(good, 1000.1, request_from_message(message(run_id="other", sequence=9))))
+        # The first admitted command locks the run to its (run_id, source).
+        self.assertIn("different run", request_problem(good, 1000.1,
+                                                       request_from_message(message(run_id="other", sequence=0))))
+        later = request_from_message(message(sequence=2))
+        self.assertIsNone(request_problem(later, 1000.1, good))
+        self.assertIn("different run", request_problem(later, 1000.1, SimpleNamespace(**{
+            **vars(good), "source": "rogue"})))
+        self.assertIsNone(ros_bridge.admission_problem(request_from_message(message(valid=False, sequence=2)),
+                                                       1000.1, good))
+
+    def test_command_stamps_use_wall_time_even_on_simulation_time(self):
+        sec, nanosec = ros_bridge.wall_stamp(lambda: 1_700_000_000_250_000_000)
+        self.assertEqual((sec, nanosec), (1_700_000_000, 250_000_000))
+        stamp = SimpleNamespace(sec=sec, nanosec=nanosec)
+        request = request_from_message(SimpleNamespace(**{**vars(message()), "header": SimpleNamespace(stamp=stamp)}))
+        self.assertIsNone(request_problem(request, 1_700_000_000.3))
+        node = (Path(server.__file__).parent / "ros2_ws/src/roboat_autonomy/roboat_autonomy/node.py").read_text(
+            encoding="utf-8")
+        self.assertIn("command.header.stamp.sec, command.header.stamp.nanosec = wall_stamp()", node)
 
     def test_pilot_state_fields(self):
         fields = pilot_state_fields({"mode": "simulation", "armed": 1, "lease_active": True, "heartbeat_ok": False,
@@ -91,12 +110,58 @@ class ControlRosTests(unittest.TestCase):
         self.control.ros_heartbeat(token)
         self.assertTrue(self.command())
         self.assertGreater(sum(self.control.target), 0)
-        self.assertEqual(self.control.status()["drive_source"], "ros")
+        self.assertEqual(self.control.status()["drive_source"], ros_bridge.ROS_DRIVE_SOURCE)
         return token
 
     def assert_neutral(self):
         self.assertEqual(self.control.target, (0, 0))
         self.assertEqual(self.control.u92_target, (0, 0))
+
+    def test_pilot_state_gives_ros_localization_thrust_feedback(self):
+        from roboat.autonomy.allocation import default_model
+        from roboat.ros.localization import thrust_fraction
+
+        command = {"valid": True, "surge_mps": 0.9, "yaw_rate_rps": 0.0}
+        idle = pilot_state_fields(self.control.ros_pilot_state())
+        self.assertEqual(thrust_fraction(idle, command, default_model()), 0.0)
+        self.running()
+        fields = pilot_state_fields(self.control.ros_pilot_state())
+        self.assertGreater(thrust_fraction(fields, command, default_model()), 0.0)
+
+    def test_run_is_locked_to_its_first_publisher(self):
+        self.running()
+        target = self.control.target
+        self.now += 0.05
+        self.assertFalse(self.control.ros_command(request_from_message(
+            message(-1.0, 0.8, seconds=self.now, sequence=99, run_id="intruder"))))
+        intruder = request_from_message(message(-1.0, 0.8, seconds=self.now, sequence=99))
+        self.assertFalse(self.control.ros_command(VelocityRequest(**{**vars(intruder), "source": "rogue"})))
+        self.assertEqual(self.control.target, target)
+        self.assertTrue(self.command(0.3))
+        # A new run admits a new publisher.
+        self.control.stop()
+        self.arm()
+        token = self.control.ros_start({}, self.lease)["heartbeat_token"]
+        self.control.ros_heartbeat(token)
+        self.assertTrue(self.control.ros_command(request_from_message(
+            message(0.5, seconds=self.now, sequence=1, run_id="next"))))
+
+    def test_fresh_invalid_command_neutralizes_immediately(self):
+        self.running()
+        self.now += 0.05
+        self.assertFalse(self.command(valid=False))
+        self.assert_neutral()
+        self.assertTrue(self.control.ros_state()["active"])
+        self.assertIn("invalid", self.control.ros_state()["reason"])
+        stale = request_from_message(message(0.75, sequence=1, seconds=self.now))  # Replays an older sequence.
+        self.assertFalse(self.control.ros_command(stale))
+        self.assert_neutral()
+        self.assertTrue(self.command())
+        self.assertGreater(sum(self.control.target), 0)
+        # An invalid command from a different publisher cannot touch the run.
+        self.assertFalse(self.control.ros_command(request_from_message(
+            message(seconds=self.now, sequence=500, valid=False, run_id="intruder"))))
+        self.assertGreater(sum(self.control.target), 0)
 
     def test_commands_are_ignored_without_an_operator_started_run(self):
         self.assertFalse(self.command())

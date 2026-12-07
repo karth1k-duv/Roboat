@@ -3,7 +3,7 @@
   "course_id": "gazebo-gate-slalom-practice",
   "origin_wgs84": [40.0, -86.0, 0],
   "spawn_enu": [0, 0, 0],
-  "buoy_radius_m": 0.25,
+  "buoy_radius_m": 0.18,
   "buoy_height_m": 0.75,
   "buoy_jitter_m": 0.15,
   "wave_gain": 0.0,
@@ -16,12 +16,13 @@
   "run_timeout_s": 180,
   "max_pose_gap_s": 0.2,
   "gate": {
-    "port": {"id": "gate_green", "color": "green", "east_m": 8, "north_m": 1.75},
-    "starboard": {"id": "gate_red", "color": "red", "east_m": 8, "north_m": -1.75}
+    "port": {"id": "gate_green", "color": "green", "east_m": 9, "north_m": 2},
+    "starboard": {"id": "gate_red", "color": "red", "east_m": 9, "north_m": -2}
   },
   "slalom": [
-    {"id": "slalom_1", "color": "yellow", "east_m": 16, "north_m": 0, "pass_side": "port"},
-    {"id": "slalom_2", "color": "yellow", "east_m": 23, "north_m": 0, "pass_side": "starboard"},
-    {"id": "slalom_3", "color": "yellow", "east_m": 30, "north_m": 0, "pass_side": "port"}
+    {"id": "slalom_1", "color": "blue", "east_m": 24, "north_m": 0, "pass_side": "starboard"},
+    {"id": "slalom_2", "color": "blue", "east_m": 32, "north_m": 0, "pass_side": "port"},
+    {"id": "slalom_3", "color": "blue", "east_m": 40, "north_m": 0, "pass_side": "starboard"},
+    {"id": "slalom_4", "color": "blue", "east_m": 48, "north_m": 0, "pass_side": "port"}
   ]
 }

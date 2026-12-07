@@ -22,6 +22,7 @@ from roboat.missions.mission_config import CONFIG, load_course
 from roboat.ros.autonomy import DEFAULT_RATE_HZ, AutonomyCore
 from roboat.ros.bag_records import record_from_message
 from roboat.ros.localization import NANOSECONDS, REAL_IMU_TOPIC, SIM_IMU_TOPIC, stamp_parts, stamp_seconds
+from roboat.ros.pilot_bridge import wall_stamp
 
 LOG_INTERVAL_S = 5.0
 
@@ -109,7 +110,8 @@ class AutonomyNode(Node):
                                   valid=velocity.valid, revision=self.revision,
                                   surge_mps=velocity.surge_mps, yaw_rate_rps=velocity.yaw_rate_rps)
         command.header.frame_id = "base_link"
-        command.header.stamp.sec, command.header.stamp.nanosec = sec, nanosec
+        # Pilot checks command age against wall time, so this stamp is wall time even on sim time.
+        command.header.stamp.sec, command.header.stamp.nanosec = wall_stamp()
         self.command_sequence += 1
         self.commands.publish(command)
         message = MissionStatus(run_id=run_id, source="autonomy", sequence=self.status_sequence, valid=status.valid,

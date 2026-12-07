@@ -69,6 +69,41 @@ class GazeboLinkTests(unittest.TestCase):
         self.assertEqual(self.vessel.published[-1], DrivePwm())
         self.assertEqual(self.link.exchange_u92((60, 70)), (0, 0))
 
+    def test_drive_exchange_updates_all_four_thrusters_together(self):
+        self.link.exchange(ARM)
+        self.assertEqual(self.link.send_drive(DRIVE, (40, -40), (60, 70))(), (True, (40, -40)))
+        self.assertEqual(self.vessel.published[-1], DrivePwm(40, -40, 60, 70))
+        self.link.send_drive(DRIVE, (0, 0), (0, 0))()
+        self.assertEqual(self.vessel.published[-1], DrivePwm())
+
+    def test_link_worker_never_pairs_neutral_minn_kotas_with_stale_u92(self):
+        now = [1000.0]
+        vessel = FakeGazebo(clock=lambda: now[0])
+        control = Control(100, simulated=True, pilot_password="test-Password", simulator=vessel)
+        done = threading.Event()
+        lease = None
+        sequence = 0
+
+        def next_frame(delay):
+            nonlocal lease, sequence
+            now[0] += max(delay, 0.05)
+            if lease is None and control.last_ack is not None and not control.stop_pending:
+                lease = control.arm()["lease"]
+            if lease is not None:
+                sequence += 1
+                forward = 1 if sequence % 10 < 5 else 0
+                control.drive({"lease": lease, "seq": sequence, "forward": forward, "turn": 0, "power": 60})
+            if sequence >= 40:
+                done.set()
+
+        with (patch.object(server.time, "monotonic", lambda: now[0]), patch.object(server.time, "time", lambda: now[0]),
+              patch.object(control.poll_link, "wait", next_frame)):
+            server.run_link(control, done, None, None)
+        self.assertTrue(any(drive.u92_left > 0 for drive in vessel.published))
+        for drive in vessel.published:
+            if (drive.minn_left, drive.minn_right) == (0, 0):
+                self.assertEqual((drive.u92_left, drive.u92_right), (0, 0))
+
     def test_no_simulator_connected_acknowledges_controls_with_zero_output(self):
         self.vessel.disconnect()
         self.assertEqual(self.link.exchange(ARM), (True, (0, 0)))

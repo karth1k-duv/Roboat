@@ -75,14 +75,14 @@ class MissionTuningTests(unittest.TestCase):
         self.save("autonomy", **{"/buoy_radius_m": 0.25})
         mission = self.mission()
         self.assertEqual(mission.course.raw["buoy_radius_m"], 0.25)
-        self.save("autonomy", **{"/cruise_thrust": 0.3, "/buoy_radius_m": 0.3, "/estimator_hold_position_sigma_m": 2.5})
+        self.save("autonomy", **{"/cruise_thrust": 0.3, "/buoy_radius_m": 0.3, "/estimator_hold_position_sigma_m": 1.5})
         self.save("guidance", **{"/heading_kp": 1.5, "/yaw_rate_per_turn_radps": 1.2})
         self.save("ekf", **{"/position_walk_m_per_sqrt_s": 0.05})
         self.clock = 2.0
         mission.step(0.1)
         self.assertEqual(mission.course.raw["cruise_thrust"], 0.3)
         self.assertEqual(mission.course.raw["buoy_radius_m"], 0.25)
-        self.assertEqual(mission.state.limits.hold_position_sigma_m, 2.5)
+        self.assertEqual(mission.state.limits.hold_position_sigma_m, 1.5)
         self.assertEqual(mission.guide.gains.heading_kp, 1.5)
         self.assertEqual(mission.allocation.yaw_rate_per_turn_radps, 1.6)
         self.assertEqual(mission.state.ekf.config.position_walk_m_per_sqrt_s, 0.035)
@@ -106,6 +106,53 @@ class MissionTuningTests(unittest.TestCase):
         self.clock = 2.0
         mission.step(0.1)
         self.assertEqual(mission.course.raw["cruise_thrust"], 0.33)
+
+    def test_live_safety_limits_only_tighten_during_a_mission(self):
+        self.save("autonomy", **{"/estimator_hold_position_sigma_m": 1.0, "/estimator_hold_heading_sigma_rad": 0.3,
+                                 "/estimator_slow_thrust": 0.15})
+        mission = self.mission()
+        self.assertEqual((mission.state.limits.hold_position_sigma_m, mission.state.limits.hold_heading_sigma_rad),
+                         (1.0, 0.3))
+        # Looser values (here a reset to the defaults) wait for the next mission.
+        self.store.save("autonomy", {"version": 1, "schema_version": 1}, reset=True)
+        self.clock = 2.0
+        mission.step(0.1)
+        raw = mission.course.raw
+        self.assertEqual((raw["estimator_hold_position_sigma_m"], raw["estimator_hold_heading_sigma_rad"],
+                          raw["estimator_slow_thrust"]), (1.0, 0.3, 0.15))
+        self.assertEqual(mission.state.limits.hold_position_sigma_m, 1.0)
+        # Tighter values still apply live.
+        self.save("autonomy", **{"/estimator_hold_position_sigma_m": 0.5, "/estimator_slow_thrust": 0.1})
+        self.clock = 4.0
+        mission.step(0.2)
+        self.assertEqual((mission.state.limits.hold_position_sigma_m, raw["estimator_slow_thrust"]), (0.5, 0.1))
+        following = self.mission()
+        self.assertEqual(following.state.limits.hold_heading_sigma_rad, 0.5)
+
+    def test_deferred_tuning_reads_files_only_in_prefetch(self):
+        tuning = MissionTuning(self.store, monotonic=lambda: self.clock, deferred=True)
+        mission = Mission(self.course, "deferred", "test", 0, simulated=True, tuning=tuning)
+        self.save("guidance", **{"/heading_kp": 1.5})
+        self.clock = 2.0
+        with patch("roboat.core.tuning.TuningWatcher.poll", side_effect=AssertionError("file read in tick")):
+            mission.step(0.1)
+        self.assertEqual(mission.guide.gains.heading_kp, DEFAULT_GAINS.heading_kp)
+        tuning.prefetch()
+        mission.step(0.2)
+        self.assertEqual(mission.guide.gains.heading_kp, 1.5)
+
+    def test_hold_limits_never_exceed_the_ekf_validity_limits(self):
+        for key, (low, high) in (("/estimator_hold_position_sigma_m", (0.1, 2)),
+                                 ("/estimator_hold_heading_sigma_rad", (0.01, 0.5))):
+            field = self.store.section("autonomy").fields[key]
+            self.assertEqual((field["min"], field["max"]), (low, high))
+        raw = {**self.course.raw, "estimator_hold_position_sigma_m": 40.0, "estimator_hold_heading_sigma_rad": 3.0}
+        mission = Mission(replace(self.course, raw=raw), "file", "test", 0, simulated=True, tuning=None)
+        config = mission.state.ekf.config
+        self.assertEqual((mission.state.limits.hold_position_sigma_m, mission.state.limits.hold_heading_sigma_rad),
+                         (config.max_position_sigma_m, config.max_heading_sigma_rad))
+        self.save("ekf", **{"/max_position_sigma_m": 1.2})
+        self.assertEqual(self.mission().state.limits.hold_position_sigma_m, 1.2)
 
     def test_without_a_store_missions_use_repository_defaults(self):
         mission = Mission(self.course, "plain", "test", 0, simulated=True, tuning=None)

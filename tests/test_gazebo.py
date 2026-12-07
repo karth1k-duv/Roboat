@@ -246,7 +246,8 @@ class CourseTests(unittest.TestCase):
         evidence.observe(100_000_000, 8, 0, 0)
         result = evidence.result(1, mission, (), 0.2)
         self.assertTrue(result.passed)
-        self.assertAlmostEqual(result.minimum_clearance_m, 0.992)
+        # Abeam the gate: half-width 2 m, minus half the 1.016 m beam and the 0.18 m buoy radius.
+        self.assertAlmostEqual(result.minimum_clearance_m, 1.312)
         self.assertEqual(result.sim_seconds, 0.1)
         self.assertFalse(evidence.result(1, mission, (("roboat", "buoy"),), 1).passed)
         x, y = self.course.gate[0].east_m, self.course.gate[0].north_m

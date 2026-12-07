@@ -29,6 +29,7 @@ from roboat.autonomy.goto import (
     COURSE_MIN_SPEED_MPS, FORWARD_CONFIRMATION_S, MAX_FIX_AGE_S,
     Fix, Guidance, HeadingEstimate, Point, distance_bearing, fix_problem, inside_polygon,
 )
+from roboat.autonomy.allocation import MOTOR_SETS, allocate
 import roboat.autonomy.compass as compass
 from roboat.autonomy.navigation import read_geofence, read_gps, read_imu_sample, read_yaw
 from roboat.autonomy.pilot_mission import MISSION_MAX_RUN, MissionRun, run_local_mission
@@ -47,6 +48,7 @@ from roboat.core.tuning import (
 from roboat.sensors.oak_imu import IMU_STALE_SECONDS
 from roboat.missions.mission_config import CONFIG as MISSION_CONFIG, load_course as load_mission_course
 from roboat.missions.runner import Mission, thrust_record
+from roboat.missions.tuning import MissionTuning
 import roboat.ros.pilot_bridge as ros_bridge
 from roboat.simulation.gazebo_bridge import DrivePwm
 from roboat.simulation.gazebo_vessel import GazeboVessel
@@ -106,7 +108,6 @@ STOP, ARM, DRIVE = range(3)
 ACTUATOR_REST_POSITION = "B"
 REPLY = re.compile(rb"OK1 ([0-9]{1,6}) ([01]) (-?[0-9]{1,3}) (-?[0-9]{1,3})( S1)?( U1)?\r?\n")
 U92_REPLY = re.compile(rb"OKU ([0-9]{1,6}) (-?[0-9]{1,3}) (-?[0-9]{1,3})\r?\n")
-MOTOR_SETS = ("all", "minn_kota", "u92", "split")
 ACTUATOR_REPLY = re.compile(rb"OKS ([0-9]{1,6}) ([AB]) ([01])\r?\n")
 GOTO_PERIOD = 0.1
 COMPASS_CALIBRATION_SECONDS = 60.0
@@ -131,6 +132,8 @@ class GoToRun:
     last_tick: float
     polygon: tuple
     estimator: HeadingEstimate = field(default_factory=lambda: HeadingEstimate(use_magnetometer=True))
+    # Guidance section of the shared tuning: live gains apply during the run, others at the next start.
+    tuning: MissionTuning | None = None
     status: str = "starting"
     reason: str | None = None
     heading: float | None = None
@@ -200,6 +203,8 @@ class Control:
         self.mission_speed_path = MISSION_CONFIG / "autonomy-speed.json"
         self.mission_evidence_dir = None
         self.mission_evidence = deque()
+        # Ground Control's TuningStore (server --tuning). None reads ROBOAT_TUNING, STATE_DIRECTORY or home.
+        self.tuning_store = None
         self.mission_power = 0
         self.nav_fix = None
         self.sim_heading = None
@@ -354,7 +359,7 @@ class Control:
 
     def _drive_source(self):
         return ("mission" if self._mission_active else "goto" if self._goto_active
-                else "ros" if self._ros_active else "manual")
+                else ros_bridge.ROS_DRIVE_SOURCE if self._ros_active else "manual")
 
     def status(self):
         with self.lock:
@@ -476,14 +481,11 @@ class Control:
     def _apply_drive(self, forward, turn, power):
         total_pwm, budget_amps, trim, u92_trim, motors = self.drive_limits
         self.budget_amps = min(budget_amps, self.max_budget_amps)
-        limits = (min(power, self.max_power), min(total_pwm, self.max_total_pwm), self.budget_amps)
-        if motors == "split":
-            # U92s drive forward and back only; the Minn Kotas only turn (opposite thrust).
-            target = mix(0, turn, *limits, trim)
-            u92_target = mix(forward, 0, *limits, u92_trim)
-        else:
-            target = mix(forward, turn, *limits, trim) if motors != "u92" else (0, 0)
-            u92_target = mix(forward, turn, *limits, u92_trim) if motors != "minn_kota" else (0, 0)
+        # One allocation module for every drive source (split: U92s drive, Minn Kotas turn).
+        allocation = allocate(forward, turn, min(power, self.max_power), motors=motors,
+                              max_total_pwm=min(total_pwm, self.max_total_pwm), budget_amps=self.budget_amps,
+                              trim=trim, u92_trim=u92_trim)
+        target, u92_target = allocation.minn_kota, allocation.u92
         self.last_forward = forward
         if forward <= 0.1 or sum(target) + sum(u92_target) <= 0:
             self._reset_forward()
@@ -524,6 +526,29 @@ class Control:
     def _goto_active(self):
         return self.autopilot is not None and self.autopilot.ended is None
 
+    def _tuning(self, sections=None):
+        """Snapshot the server's tuning store at a run start. Call outside Pilot's lock.
+
+        The run's worker thread prefetches live changes outside the lock, so a tick never reads files.
+        """
+        options = {"deferred": True} if sections is None else {"deferred": True, "sections": sections}
+        if self.tuning_store is not None:
+            return MissionTuning(self.tuning_store, **options)
+        try:
+            return MissionTuning(TuningStore(tuning_path()), **options)
+        except (OSError, ValueError) as error:
+            logging.warning("Using repository tuning (%s)", error)
+            return MissionTuning(None)
+
+    def _poll_goto_tuning(self, run):
+        """Apply live Guidance fields; the allocation fields stay latched from the start."""
+        if run.tuning is None or "guidance" not in run.tuning.poll():
+            return
+        try:
+            run.guidance.gains = run.tuning.gains()
+        except ValueError as error:
+            logging.warning("Live guidance tuning rejected: %s", error)
+
     def _end_goto(self, reason, status="stopped"):
         if self._goto_active:
             self.autopilot.ended = time.monotonic()
@@ -545,6 +570,11 @@ class Control:
             polygon = read_geofence(self.geofence_path)
         except (OSError, ValueError, RecursionError) as error:
             raise Rejected(409, "Go-to-point geofence could not be read or is invalid.") from error
+        tuning = self._tuning(("guidance",))
+        try:
+            gains = tuning.gains()
+        except ValueError as error:
+            raise Rejected(409, f"Guidance tuning is invalid: {error}") from error
         with self.lock:
             self._check_deadlines()
             if self.mode_request is not None:
@@ -563,7 +593,8 @@ class Control:
                 raise Rejected(409, reason)
             now = time.monotonic()
             self._cancel_compass()
-            run = GoToRun(Guidance(target, speed, radius), secrets.token_urlsafe(18), now, None, now, polygon)
+            run = GoToRun(Guidance(target, speed, radius, gains=gains), secrets.token_urlsafe(18), now, None, now,
+                          polygon, tuning=tuning)
             self.autopilot = run
             return {**self._goto_state(), "heartbeat_token": run.token}
 
@@ -644,6 +675,7 @@ class Control:
             course = load_mission_course(self.mission_course_path, self.mission_speed_path)
         except (OSError, ValueError, RecursionError) as error:
             raise Rejected(409, str(error)) from error
+        tuning = self._tuning()
         with self.lock:
             self._check_deadlines()
             if self.mode_request is not None:
@@ -665,7 +697,7 @@ class Control:
             evidence = self.mission_evidence.append if self.mission_evidence_dir is not None else None
             now = time.monotonic()
             self.local_mission = MissionRun(Mission(course, run_id, revision, time.time(), simulated=self.simulated,
-                                                   emit=evidence),
+                                                   emit=evidence, tuning=tuning),
                                             secrets.token_urlsafe(18), now, now,
                                             evidence_ready=evidence is None)
             return {**self._mission_state(), "heartbeat_token": self.local_mission.token}
@@ -792,7 +824,16 @@ class Control:
             run = self.ros_run
             if not self._ros_active or self.mode_request is not None:
                 return False
-            if ros_bridge.request_problem(request, time.time(), run.request) is not None:
+            wall = time.time()
+            if ros_bridge.admission_problem(request, wall, run.request) is not None:
+                return False
+            if problem := ros_bridge.request_problem(request, wall, run.request):
+                # A fresh, in-sequence command from this run's publisher that is invalid (or not
+                # finite) means neutral now, not after the 0.3 s command lapse.
+                if run.request is not None:
+                    run.request = request
+                run.status, run.reason = "holding", problem
+                self._neutral_mission()
                 return False
             run.request, run.commands, run.last_command = request, run.commands + 1, time.monotonic()
             if run.heartbeat is None or self.link_paused or not self.firmware_armed or self.drive_limits is None:
@@ -991,6 +1032,7 @@ class Control:
                 run.heading, run.heading_source = run.estimator.update(
                     wall_time, self.nav_fix, yaw, heading,
                     forward_confirmed=self._forward_course(self.nav_fix, now, wall_time) is not None)
+            self._poll_goto_tuning(run)
             command = run.guidance.step(now, self.nav_fix, run.heading, fix_time=wall_time)
             if command.status in ("stopped", "arrived"):
                 self._end_goto(command.reason, command.status)
@@ -1252,12 +1294,15 @@ class GazeboLink:
 
     supports_actuator = True
     supports_u92 = True
+    # The drive exchange carries the U92 pair too, so Gazebo gets all four thrusters in one update.
+    drive_includes_u92 = True
 
     def __init__(self, simulator):
         self.simulator = simulator
         self.enabled = False
         self.session = None
         self.minn = self.u92 = (0, 0)
+        self.next_u92 = None
         self.disarm_reason = None
         self.position = ACTUATOR_REST_POSITION
         self.actuator_armed = False
@@ -1272,6 +1317,8 @@ class GazeboLink:
         return delivered and armed_session and not link.needs_neutral
 
     def exchange(self, mode, outputs=(0, 0)):
+        # send_drive's U92 pair for this update; None keeps the last pair (DRIVE only).
+        u92, self.next_u92 = self.next_u92, None
         link = self.simulator.link()
         current = link.session if link.online else None
         self.disarm_reason = None
@@ -1283,12 +1330,16 @@ class GazeboLink:
                                   else "Gazebo session changed. Arm again to drive it.")
             self.enabled, self.session = False, None
         self.minn = outputs if self.enabled and mode == DRIVE else (0, 0)
-        if mode != DRIVE:
+        if mode != DRIVE or not self.enabled:
             self.u92 = (0, 0)
+        elif u92 is not None:
+            self.u92 = u92
         live = self._forward(link)
         return self.enabled, self.minn if live else (0, 0)
 
-    def send_drive(self, mode, outputs):
+    def send_drive(self, mode, outputs, u92=None):
+        """u92: publish this U92 pair with the Minn Kota pair in the same update."""
+        self.next_u92 = u92
         return partial(self.exchange, mode, outputs)
 
     def close(self):
@@ -1432,6 +1483,8 @@ def run_autopilot(control, done, gateway, imu_directory):
         if gps_free_active:
             done.wait(GOTO_PERIOD)
             continue
+        if run is not None and run.tuning is not None:
+            run.tuning.prefetch()  # Tuning file reads stay outside Pilot's lock.
         fix = yaw = heading = None
         if simulated:
             # Gazebo GPS and pose stand in for the receiver and heading, read outside Pilot's lock.
@@ -1490,7 +1543,13 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
                     u92 = control.u92_target if mode == DRIVE else (0, 0)
                     generation = control.propulsion_generation
                     servo_generation = control.servo_generation
-                    read_reply = send_stop(link) if stopping else link.send_drive(mode, outputs)
+                    if stopping:
+                        read_reply = send_stop(link)
+                    elif getattr(link, "drive_includes_u92", False):
+                        # Never publish this period's Minn Kota pair beside last period's U92 pair.
+                        read_reply = link.send_drive(mode, outputs, u92 if not control.link_paused else (0, 0))
+                    else:
+                        read_reply = link.send_drive(mode, outputs)
                 if stopping:
                     enabled, applied, position = read_reply()
                     with control.lock:
@@ -2430,7 +2489,9 @@ def main():
     parser.add_argument("--gazebo", default=os.environ.get("ROBOAT_GAZEBO_HOST") or "auto", metavar="auto|off|HOST",
                         help="Simulation vessel: auto reads the local Gazebo bridge, HOST adds a remote Gazebo ROS "
                              "peer, off leaves Simulation with no simulator (also ROBOAT_GAZEBO_HOST)")
-    parser.add_argument("--gazebo-output-dir", type=Path, default=None, metavar="DIR",
+    # Read at startup so an empty ROBOAT_GAZEBO_OUTPUT (the Jetson default) keeps the bridge default.
+    parser.add_argument("--gazebo-output-dir", type=Path, default=os.environ.get("ROBOAT_GAZEBO_OUTPUT") or None,
+                        metavar="DIR",
                         help="Gazebo file bridge output (default ROBOAT_GAZEBO_OUTPUT or the system temp roboat-gazebo)")
     parser.add_argument("--ros-bridge", choices=("auto", "on", "off"),
                         default=os.environ.get("ROBOAT_ROS_BRIDGE") or "auto",
@@ -2574,6 +2635,8 @@ def main():
     control.mission_course_path = args.mission_course
     control.mission_speed_path = args.mission_speed_table
     control.mission_evidence_dir = args.mission_evidence_dir or mounts_path.parent / "mission-evidence"
+    # One store for the Settings routes, missions and Go to point, so --tuning reaches all three.
+    control.tuning_store = TuningStore(args.tuning)
     control.load_compass(mounts_path.parent / "compass-calibration.json")
     done = threading.Event()
     sensor_settings = SensorSettingsStore(args.sensor_settings)
@@ -2619,7 +2682,7 @@ def main():
         zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
                "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir,
-               "sensor_settings": sensor_settings, "tuning": TuningStore(args.tuning)}
+               "sensor_settings": sensor_settings, "tuning": control.tuning_store}
     if args.oak_preview is not None:
         options["oak_color_status_path"] = args.oak_preview.with_suffix(".json")
         options["oak_imu_path"] = args.oak_preview.with_name("oak-imu.json")

@@ -16,6 +16,7 @@ from roboat.autonomy.navigation import read_zed_yaw_batch
 from roboat.autonomy.pilot_mission import flush_evidence, run_local_mission
 from roboat.competition.scoring import score_records
 from roboat.core.records import Record, read_records, write_record
+from roboat.core.tuning import TuningStore
 from roboat.localization.course_memory import CourseMemory
 from roboat.localization.local_state import EstimatorLimits, LocalPose, LocalState
 from roboat.missions.behaviors import Gate, Search, Slalom
@@ -376,6 +377,36 @@ class PilotMissionTests(unittest.TestCase):
     def assert_neutral(self):
         self.assertEqual(self.control.target, (0, 0))
         self.assertEqual(self.control.u92_target, (0, 0))
+
+    def test_mission_reads_the_server_tuning_store_outside_the_lock(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = TuningStore(directory / "custom-tuning.json")
+        current = store.load("guidance")
+        current["values"]["/heading_kp"] = 1.5
+        store.save("guidance", current)
+        self.control.tuning_store = store
+        lock_free = []
+        original = server.MissionTuning
+
+        def probe(*args, **kwargs):
+            def try_lock():
+                acquired = self.control.lock.acquire(blocking=False)
+                if acquired:
+                    self.control.lock.release()
+                lock_free.append(acquired)
+            thread = threading.Thread(target=try_lock)
+            thread.start()
+            thread.join()
+            return original(*args, **kwargs)
+
+        with (patch.dict(os.environ, {"ROBOAT_TUNING": str(directory / "elsewhere.json")}),
+              patch.object(server, "MissionTuning", probe)):
+            self.running()
+        mission = self.run.mission
+        self.assertEqual(lock_free, [True])
+        self.assertEqual(mission.gains.heading_kp, 1.5)
+        self.assertEqual(mission.tuning.watchers["guidance"].path, store.path)
+        self.assertTrue(mission.tuning.deferred)
 
     def test_stop_mid_mission_invalidates_output_and_late_ticks(self):
         self.running()

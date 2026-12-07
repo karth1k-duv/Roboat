@@ -76,6 +76,7 @@ def run_local_mission(control, done, imu_directory, map_path):
                 calibration = (control.compass if run.mission.course.raw["magnetometer"]
                                and not control.simulated else None)
         if run is not None:
+            run.mission.tuning.prefetch()  # Tuning file reads stay outside Pilot's lock.
             imus, chart_path = directories
             chart = read_map_record(chart_path)
             records, magnetometer = read_zed_yaw_batch(

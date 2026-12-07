@@ -155,6 +155,29 @@ class DeployUnitsTest(unittest.TestCase):
         self.assertIn("StateDirectory=roboat-gcs", live)
         self.assertEqual(flag(perception, "--mounts"), "/var/lib/roboat-gcs/sensor-mounts.json")
 
+    def test_pilot_gets_a_shared_gazebo_directory_that_stays_off_until_configured(self):
+        live = (SYSTEMD / "roboat-live.service").read_text(encoding="utf-8").splitlines()
+        pilot = (SYSTEMD / "roboat-live.service.d" / "99-gcs-current.conf").read_text(encoding="utf-8").splitlines()
+        drop_in = (SYSTEMD / "roboat-live.service.d" / "60-gazebo.conf").read_text(encoding="utf-8")
+        hardware = dict(re.findall(r"^(ROBOAT_\w+)=(.*)$",
+                                   (SYSTEMD / "roboat-hardware.env").read_text(encoding="utf-8"), re.M))
+        # PrivateTmp hides the bridge's default /tmp/roboat-gazebo from Pilot, so the drop-in
+        # provides /run/roboat-gazebo; a failure to create it never blocks Pilot ("-").
+        self.assertIn("PrivateTmp=yes", live)
+        self.assertIn("User=aimmvip", live)
+        settings = [line for line in drop_in.splitlines() if line and not line.startswith("#")]
+        self.assertEqual(settings, [
+            "[Service]",
+            "ExecStartPre=-+/usr/bin/install -d -o aimmvip -g aimmvip -m 0750 /run/roboat-gazebo",
+        ])
+        # Pilot reads both settings from hardware.env; empty keeps the earlier behavior.
+        self.assertIn("EnvironmentFile=/etc/roboat/hardware.env", pilot)
+        self.assertEqual((hardware["ROBOAT_GAZEBO_HOST"], hardware["ROBOAT_GAZEBO_OUTPUT"]), ("", ""))
+        self.assertNotIn("--gazebo", "".join(line for line in pilot if line.startswith("ExecStart=/")))
+        self.assertIn("ROBOAT_GAZEBO_OUTPUT=/run/roboat-gazebo", drop_in)
+        managed = re.search(r"^managed_paths\(\) \{\n(.*?)^\}", INSTALLER, re.M | re.S)[1]
+        self.assertIn("roboat-live.service.d/60-gazebo.conf", managed)
+
     def test_installer_manages_and_checks_perception_like_other_units(self):
         self.assertRegex(INSTALLER, r"enabled_services=\([^)]*\broboat-perception\b")
         self.assertRegex(INSTALLER, r"systemctl enable [^\n]*\broboat-perception\b")

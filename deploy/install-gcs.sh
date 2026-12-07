@@ -116,7 +116,8 @@ activation_failed() {
 
 managed_paths() {
     local path
-    for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/99-gcs-current.conf \
+    for path in roboat-live.service roboat-live.service.d/40-pilot-password.conf roboat-live.service.d/60-gazebo.conf \
+                roboat-live.service.d/99-gcs-current.conf \
                 roboat-propulsion-lab.service roboat-propulsion-lab.service.d/99-gcs-current.conf \
                 roboat-oak-preview.service roboat-oak-preview.service.d/50-rotate-180.conf roboat-zed-imu.service \
                 roboat-perception.service \

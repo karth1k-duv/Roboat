@@ -11,6 +11,7 @@ from roboat.autonomy.allocation import BodyVelocity
 from roboat.core.records import Record
 from roboat.localization.course_memory import CourseMemory
 from roboat.localization.local_state import GYRO_MAX_AGE_S, LocalState
+from roboat.ros.pilot_bridge import ROS_DRIVE_SOURCE
 
 
 NANOSECONDS = 1_000_000_000
@@ -46,7 +47,7 @@ def thrust_fraction(pilot, command, allocation):
     PilotState does not yet carry applied PWM, so this is the best available feedback.
     """
     if pilot is None or command is None or not pilot.get("armed") or pilot.get("stop_latched") \
-            or pilot.get("drive_source") != "autonomy" or not command.get("valid"):
+            or pilot.get("drive_source") != ROS_DRIVE_SOURCE or not command.get("valid"):
         return 0.0
     forward, _ = allocation.fractions(BodyVelocity(command["surge_mps"], command["yaw_rate_rps"]))
     return forward

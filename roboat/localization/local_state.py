@@ -82,8 +82,8 @@ class SpeedTable:
 class EstimatorLimits:
     """Mission limits on the EKF's reported 1-sigma uncertainty."""
 
-    hold_position_sigma_m: float = 3.0
-    hold_heading_sigma_rad: float = 0.8
+    hold_position_sigma_m: float = 2.0
+    hold_heading_sigma_rad: float = 0.5
 
 
 @dataclass(frozen=True)

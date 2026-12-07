@@ -11,6 +11,7 @@ from roboat.core.records import Record
 from roboat.missions.mission_config import load_course
 from roboat.ros.autonomy import NEUTRAL, AutonomyCore
 from roboat.ros.localization import LocalizationCore, stamp_parts, stamp_seconds, thrust_fraction, yaw_record
+from roboat.ros.pilot_bridge import ROS_DRIVE_SOURCE
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ class AdapterTests(unittest.TestCase):
     def test_thrust_feedback_only_while_pilot_applies_autonomy(self):
         command = {"valid": True, "surge_mps": 0.9, "yaw_rate_rps": 0.0}
         model = default_model()
-        applying = {"armed": True, "stop_latched": False, "drive_source": "autonomy"}
+        applying = {"armed": True, "stop_latched": False, "drive_source": ROS_DRIVE_SOURCE}
         self.assertAlmostEqual(thrust_fraction(applying, command, model), 0.5)
         for pilot in (None, {**applying, "armed": False}, {**applying, "stop_latched": True},
                       {**applying, "drive_source": "manual"}):
@@ -72,7 +73,7 @@ class AdapterTests(unittest.TestCase):
 class AutonomyCoreTests(unittest.TestCase):
     def setUp(self):
         self.core = AutonomyCore(load_course, "test", simulated=True, tuning=None)
-        self.pilot = {"armed": True, "stop_latched": False, "drive_source": "autonomy", "capture_seconds": 0}
+        self.pilot = {"armed": True, "stop_latched": False, "drive_source": ROS_DRIVE_SOURCE, "capture_seconds": 0}
 
     def feed(self, start, ticks, *, imu=True, maps=True):
         results = []

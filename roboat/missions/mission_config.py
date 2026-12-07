@@ -18,8 +18,8 @@ OPTIONAL = {
     "mission_timeout_s": (600, 10, 3600),
     "input_hold_timeout_s": (10, 0.5, 120),
     "search_timeout_s": (120, 1, 300),
-    "estimator_hold_position_sigma_m": (3.0, 0.1, 50),
-    "estimator_hold_heading_sigma_rad": (0.8, 0.01, 3.15),
+    "estimator_hold_position_sigma_m": (2.0, 0.1, 50),
+    "estimator_hold_heading_sigma_rad": (0.5, 0.01, 3.15),
     "estimator_slow_thrust": (0.22, 0.05, 1),
 }
 

@@ -135,6 +135,28 @@ class ServerMainTest(unittest.TestCase):
         with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
             self.run_main(None, "--gazebo", "tcp://bad:80")
 
+    def test_empty_jetson_gazebo_settings_keep_the_defaults(self):
+        from roboat.simulation.gazebo_bridge import DEFAULT_OUTPUT
+
+        self.run_main({"ROBOAT_GAZEBO_HOST": "", "ROBOAT_GAZEBO_OUTPUT": ""})
+        simulator = self.components.Control.call_args.kwargs["simulator"]
+        self.assertEqual((simulator.setting, simulator.output_dir), ("local", DEFAULT_OUTPUT))
+        self.run_main({"ROBOAT_GAZEBO_HOST": "192.0.2.7", "ROBOAT_GAZEBO_OUTPUT": "/run/roboat-gazebo"})
+        simulator = self.components.Control.call_args.kwargs["simulator"]
+        self.assertEqual((simulator.setting, simulator.output_dir), ("192.0.2.7", Path("/run/roboat-gazebo")))
+
+    def test_one_tuning_store_serves_settings_missions_and_go_to_point(self):
+        for environment, flags, expected in (
+            (None, ("--tuning", str(self.directory / "flag.json")), self.directory / "flag.json"),
+            ({"ROBOAT_TUNING": str(self.directory / "env.json")}, (), self.directory / "env.json"),
+            (self.service_environment, (), self.directory / "state/tuning.json"),
+        ):
+            with self.subTest(expected=expected):
+                self.run_main(environment, *flags)
+                store = self.components.PilotServer.call_args.kwargs["tuning"]
+                self.assertIs(self.components.Control.return_value.tuning_store, store)
+                self.assertEqual(store.path, expected)
+
     def test_flags_override_environment_paths(self):
         mounts, tiles = self.directory / "mounts.json", self.directory / "satellite"
         environment = {**self.service_environment, "ROBOAT_MOUNTS": "custom.json", "ROBOAT_TILE_CACHE": "custom"}

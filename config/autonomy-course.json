@@ -13,8 +13,8 @@
   "mission_timeout_s": 600,
   "input_hold_timeout_s": 10,
   "search_timeout_s": 120,
-  "estimator_hold_position_sigma_m": 3.0,
-  "estimator_hold_heading_sigma_rad": 0.8,
+  "estimator_hold_position_sigma_m": 2.0,
+  "estimator_hold_heading_sigma_rad": 0.5,
   "estimator_slow_thrust": 0.22,
   "tasks": [
     {"task": "gate", "timeout_s": 45, "fallback": "abort", "colors": ["green", "red"],

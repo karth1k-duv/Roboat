@@ -1,6 +1,7 @@
 from dataclasses import asdict, replace
 from http.client import HTTPConnection
 import json
+import math
 from pathlib import Path
 import threading
 from tempfile import TemporaryDirectory
@@ -8,8 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from roboat.autonomy.goto import (
-    ACQUIRE_DISTANCE_M, ACQUIRE_TIME_S, NO_PROGRESS_S, Fix, Guidance, HeadingEstimate, Point, Yaw, distance_bearing,
+    ACQUIRE_DISTANCE_M, ACQUIRE_TIME_S, DEFAULT_GAINS, NO_PROGRESS_S, Fix, Guidance, HeadingEstimate, Point, Yaw,
+    distance_bearing,
 )
+from roboat.core.tuning import TuningStore
 from roboat.autonomy.navigation import read_gps, read_yaw
 from fake_gazebo import FakeGazebo, point
 import server
@@ -353,6 +356,46 @@ class ControlTests(unittest.TestCase):
         self.control.autopilot.started -= server.GOTO_MAX_RUN
         self.control.autopilot.heartbeat = self.now
         self.assert_stopped("Maximum run time")
+
+    def test_tuned_guidance_gains_apply_live_and_allocation_waits_for_the_next_run(self):
+        store = TuningStore(Path(self.enterContext(TemporaryDirectory())) / "custom-tuning.json")
+        clock = [0.0]
+
+        def save(**values):
+            current = store.load("guidance")
+            current["values"].update(values)
+            store.save("guidance", current)
+
+        save(**{"/heading_kp": 1.5, "/yaw_rate_per_turn_radps": 1.2, "/no_progress_s": 40})
+        self.control.tuning_store = store
+        self.running()
+        run = self.control.autopilot
+        self.assertEqual((run.guidance.gains.heading_kp, run.guidance.gains.no_progress_s), (1.5, 40))
+        self.assertEqual(run.guidance.allocation.yaw_rate_per_turn_radps, 1.2)
+        self.assertNotEqual(DEFAULT_GAINS.heading_kp, 1.5)
+        run.tuning.watchers["guidance"]._monotonic = lambda: clock[0]
+        save(**{"/heading_kp": 3.25, "/yaw_rate_per_turn_radps": 2.0})
+        clock[0] = math.inf  # Past the watcher's 1 s poll interval.
+        self.now += 0.1
+        self.tick_armed()
+        # The tick never reads the file under Pilot's lock; run_autopilot prefetches outside it.
+        self.assertEqual(run.guidance.gains.heading_kp, 1.5)
+        run.tuning.prefetch()
+        self.now += 0.1
+        self.tick_armed()
+        self.assertTrue(self.control.goto_state()["active"])
+        self.assertEqual(run.guidance.gains.heading_kp, 3.25)  # Live field.
+        self.assertEqual(run.guidance.gains.yaw_rate_per_turn_radps, 1.2)  # Latched until the next run.
+        self.assertEqual(run.guidance.allocation.yaw_rate_per_turn_radps, 1.2)
+        self.now += 0.15
+        self.control.serial_feedback(self.lease, True, (0, 0))
+        self.now += 0.16
+        self.drive()
+        self.assert_stopped("guidance timed out")
+        self.start()
+        following = self.control.autopilot
+        self.assertEqual(following.guidance.gains.heading_kp, 3.25)
+        self.assertEqual(following.guidance.allocation.yaw_rate_per_turn_radps, 2.0)
 
     def test_stop_manual_override_disarm_and_mode_cancel(self):
         for action, reason in (

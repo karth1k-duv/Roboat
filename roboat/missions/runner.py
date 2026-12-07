@@ -24,6 +24,8 @@ from roboat.missions.tuning import MissionTuning, apply_course_overrides
 LOG = logging.getLogger(__name__)
 LOG_INTERVAL_S = 5.0
 ENVIRONMENT = "environment"
+# Safety limits a live Settings save may only tighten (lower). Looser values wait for the next mission.
+TIGHTEN_ONLY = ("estimator_hold_position_sigma_m", "estimator_hold_heading_sigma_rad", "estimator_slow_thrust")
 
 
 def thrust_record(run_id, revision, sequence, now, pair, *, source):
@@ -49,7 +51,8 @@ class Mission:
         self.gains = self.tuning.gains()
         self.allocation = self.gains.allocation(course.thrust)
         self.state = LocalState(course.speed, started, ekf_config=self.tuning.ekf_config(),
-                                thrust_model=course.thrust, limits=self._limits())
+                                thrust_model=course.thrust)
+        self.state.limits = self._limits()
         self.memory = CourseMemory(raw["association_gate_m"])
         self.guide = self._guidance()
         self.last_tick = started
@@ -93,8 +96,10 @@ class Mission:
         return replace(course, raw=validate_raw(raw, course.length, course.beam)), error
 
     def _limits(self):
-        raw = self.course.raw
-        return EstimatorLimits(raw["estimator_hold_position_sigma_m"], raw["estimator_hold_heading_sigma_rad"])
+        """Hold limits, never looser than the EKF's own validity limits for this run."""
+        raw, config = self.course.raw, self.state.ekf.config
+        return EstimatorLimits(min(raw["estimator_hold_position_sigma_m"], config.max_position_sigma_m),
+                               min(raw["estimator_hold_heading_sigma_rad"], config.max_heading_sigma_rad))
 
     def _guidance(self):
         return Guidance(None, self.course.raw["thrust_limit"], 0.25, gains=self.gains, allocation=self.allocation)
@@ -108,6 +113,10 @@ class Mission:
             # Without an override, a live field returns to the loaded course file's value.
             values = {key[1:]: overrides.get(key, self.untuned[key[1:]]) for key in live
                       if key.count("/") == 1 and key[1:] in self.untuned}
+            for key in TIGHTEN_ONLY:
+                if key in values and values[key] > self.course.raw[key]:
+                    self._log("tuning-loosen", now, "Looser %s waits for the next mission.", key)
+                    values[key] = self.course.raw[key]
             try:
                 candidate = validate_raw({**self.course.raw, **values}, self.course.length, self.course.beam)
             except ValueError as error:
