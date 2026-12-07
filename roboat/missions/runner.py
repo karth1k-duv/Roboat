@@ -63,6 +63,7 @@ class Mission:
         self.index = 0
         self.task = None
         self.behavior = None
+        self.slalom_passed = ()
         self.search = None
         self.leg = None
         self.phase = "ready"
@@ -251,7 +252,7 @@ class Mission:
             self._finish(now, "skipped", "Behavior is a Phase 5 stub.")
             return
         if name == "return":
-            self.behavior = Return(self.task, self.memory)
+            self.behavior = Return(self.task, self.memory, self.slalom_passed)
         else:
             self.behavior = (Gate if name == "gate" else Slalom)(self.task, self.course)
         self.leg = self.task.get("transition")
@@ -266,6 +267,8 @@ class Mission:
             self._judge(now, "gps_agnostic")
         elif outcome == "failed_skipped":
             self.task_failed = True
+        if isinstance(self.behavior, Slalom) and outcome == "complete":
+            self.slalom_passed = tuple(self.behavior.passed)
         self.index += 1
         self.task = self.behavior = None
         self.task_started = now

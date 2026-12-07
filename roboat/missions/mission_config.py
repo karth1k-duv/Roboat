@@ -109,6 +109,11 @@ def validate_raw(raw, length, beam):
             require(isinstance(waypoints, list) and len(waypoints) <= 20 and all(
                 isinstance(p, list) and len(p) == 2 and all(number(v, -200, 200) for v in p) for p in waypoints
             ) and number(task.get("dock_radius_m"), 0.2, 3), "return")
+            lane = task.get("lane")
+            require(lane is None or (isinstance(lane, dict) and set(lane) == {"side", "offset_m", "beyond_m"}
+                                     and lane["side"] in ("port", "starboard")
+                                     and number(lane["offset_m"], beam, 50)
+                                     and number(lane["beyond_m"], length, 20)), "return lane")
     return raw
 
 

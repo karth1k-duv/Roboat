@@ -19,7 +19,7 @@ from roboat.core.records import Record, read_records, write_record
 from roboat.core.tuning import TuningStore
 from roboat.localization.course_memory import SIGHTING_CORRELATION_S, Buoy, CourseMemory
 from roboat.localization.local_state import EstimatorLimits, LocalPose, LocalState
-from roboat.missions.behaviors import Gate, Search, Slalom
+from roboat.missions.behaviors import Gate, Return, Search, Slalom, segment_distance
 from roboat.missions.mission_config import CONFIG, load_course
 from roboat.missions.runner import Mission
 from fake_gazebo import FakeGazebo, FakeGazeboFiles
@@ -302,6 +302,29 @@ class MissionTests(unittest.TestCase):
         self.assertEqual(slalom.index, 0)
         slalom.step(LocalPose(1.5, 2.2))
         self.assertEqual(slalom.index, 1)
+
+    def test_return_lane_follows_the_mapped_slalom_line(self):
+        task = next(task for task in self.course.tasks if task["task"] == "return")
+        lane = task["lane"]
+        memory = SimpleNamespace(dock=(0.0, 0.0))
+        # Slalom mapped 6 degrees to starboard of the start heading, as after a start a few degrees off.
+        along = math.sin(math.radians(6)), math.cos(math.radians(6))
+        passed = [(24 * along[0], 24 * along[1]), (32 * along[0] + 0.1, 32 * along[1]),
+                  (48 * along[0], 48 * along[1])]
+        route = Return(task, memory, passed).route
+        self.assertEqual(route[-1], (0.0, 0.0))
+        side = 1 if lane["side"] == "starboard" else -1
+        last = passed[-1]
+        for point, station in zip(route[:2], (48 + lane["beyond_m"], 0)):
+            # Offset to the configured side of the mapped line, not of the start heading.
+            across = (point[0] * along[1] - point[1] * along[0]) * side
+            self.assertAlmostEqual(across, lane["offset_m"], places=1)
+            self.assertAlmostEqual(point[0] * along[0] + point[1] * along[1], station, places=1)
+        # Every leg keeps the lane offset less the hull from the last buoy.
+        self.assertGreater(segment_distance(last, (route[0][0], route[0][1]), route[1]), lane["offset_m"] - 0.5)
+        # Without two passed slalom buoys the fixed dock-frame waypoints remain.
+        fallback = Return(task, memory, passed[:1]).route
+        self.assertEqual(fallback, [*(tuple(point) for point in task["waypoints_m"]), (0.0, 0.0)])
 
     def test_search_spiral_expands_and_timeout_fallback_is_logged(self):
         search = Search((0, 0), 0, 2)

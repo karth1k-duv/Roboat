@@ -28,6 +28,7 @@
     {"task": "launch", "timeout_s": 1, "fallback": "skip"},
     {"task": "recover", "timeout_s": 1, "fallback": "skip"},
     {"task": "return", "timeout_s": 160, "fallback": "abort",
-     "dock_radius_m": 0.45, "waypoints_m": [[6, 50], [6, 0]]}
+     "dock_radius_m": 0.45, "waypoints_m": [[-6, 50], [-6, 0]],
+     "lane": {"side": "port", "offset_m": 6, "beyond_m": 3}}
   ]
 }

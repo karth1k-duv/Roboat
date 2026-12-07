@@ -23,6 +23,15 @@ def project(point, origin, direction):
     return (point[0] - origin[0]) * direction[0] + (point[1] - origin[1]) * direction[1]
 
 
+def segment_distance(point, start, end):
+    """Distance from a point to the segment from start to end."""
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    length2 = dx * dx + dy * dy
+    share = 0.0 if not length2 else max(0.0, min(1.0, ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy)
+                                                  / length2))
+    return distance(point, (start[0] + share * dx, start[1] + share * dy))
+
+
 def hull_radius(pose, direction, course):
     forward = vector(pose.heading_deg)
     right = forward[1], -forward[0]
@@ -99,6 +108,7 @@ class Slalom:
         self.right = self.forward[1], -self.forward[0]
         self.last_station = None
         self.last_target = None
+        self.passed = []
         self.index = 0
         self.target = None
         self.approached = False
@@ -140,6 +150,7 @@ class Slalom:
         if self.crossed and along >= length / 2 + close + 0.32:
             self.last_station = project(self.target, (0, 0), self.forward)
             self.last_target = self.target
+            self.passed.append(self.target)
             self.index += 1
             self.target = None
             self.approached = self.crossed = False
@@ -148,19 +159,44 @@ class Slalom:
 
 
 class Return:
-    def __init__(self, task, memory):
+    """Waypoints back to the dock.
+
+    With a configured lane and at least two passed slalom buoys, the route runs beside the mapped
+    slalom line: past the last buoy, then abeam of the dock, then the dock. Fixed dock-frame waypoints
+    follow the start heading instead, so a start a few degrees off the course line turns them toward
+    the last slalom buoy (3 of 300 seeded runs touched it).
+    """
+
+    def __init__(self, task, memory, slalom=()):
         self.dock_radius = task["dock_radius_m"]
-        self.points = iter([*(tuple(point) for point in task["waypoints_m"]), memory.dock])
-        self.target = next(self.points)
         self.dock = memory.dock
+        lane = task.get("lane")
+        if lane and len(slalom) >= 2 and distance(slalom[0], slalom[-1]) > 1.0:
+            first, last = slalom[0], slalom[-1]
+            length = distance(first, last)
+            forward = (last[0] - first[0]) / length, (last[1] - first[1]) / length
+            right = forward[1], -forward[0]
+            offset = lane["offset_m"] * (1 if lane["side"] == "starboard" else -1)
+            entry = shift(shift(last, forward, lane["beyond_m"]), right, offset)
+            abeam = shift(shift(last, forward, project(self.dock, last, forward)), right, offset)
+            points = [entry, abeam]
+        else:
+            points = [tuple(point) for point in task["waypoints_m"]]
+        self.route = [*points, self.dock]
+        self.index = 0
+
+    @property
+    def target(self):
+        return self.route[self.index]
 
     def step(self, pose):
-        radius = self.dock_radius if self.target == self.dock else 0.70
-        if distance(pose.xy, self.target) <= radius:
-            self.target = next(self.points, None)
-            if self.target is None:
+        last = self.index == len(self.route) - 1
+        if distance(pose.xy, self.target) <= (self.dock_radius if last else 0.70):
+            if last:
                 return Demand(complete=True)
-        return Demand(target=self.target, slow=self.target == self.dock)
+            self.index += 1
+            last = self.index == len(self.route) - 1
+        return Demand(target=self.target, slow=last)
 
 
 class Search:
