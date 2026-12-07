@@ -8,10 +8,15 @@ from roboat.localization.local_state import MAP_MAX_AGE_S
 
 
 MIN_SIGHTINGS = 3
-# A track averages its first sightings, then freezes. Re-estimating a landmark from the
-# current pose lets map and pose drift together, so later sightings only correct the pose.
+# A track averages its sightings, each weighted by the inverse of its range variance, until it
+# holds the precision of FREEZE_SIGHTINGS sightings at the base range sigma; then it freezes.
+# Re-estimating a landmark from the current pose lets map and pose drift together, so later
+# sightings only correct the pose. Far sightings are noisy (stereo error grows with range
+# squared), so they move the track a little and do not freeze it.
 FREEZE_SIGHTINGS = 10
 ASSOCIATION_GATE_M = 1.15
+# A sighting joins a track within this many range sigmas when that is wider than the base gate.
+GATE_SIGMAS = 3.0
 
 
 @dataclass
@@ -22,7 +27,8 @@ class Buoy:
     y: float
     last_seen: float
     sightings: int = 1
-    pose_variance: float = 0.0  # Mean estimator position variance over the sightings.
+    pose_variance: float = 0.0  # Precision-weighted mean estimator position variance over the sightings.
+    precision: float = 0.0  # Sum of the sightings' inverse observation variances while averaging.
 
     @property
     def confidence(self):
@@ -36,9 +42,9 @@ class Buoy:
     def xy(self):
         return self.x, self.y
 
-    def sigma(self, observation_variance):
+    def sigma(self):
         """1-sigma of the mapped position: pose error when seen plus averaged observation noise."""
-        return (self.pose_variance + observation_variance / min(self.sightings, FREEZE_SIGHTINGS)) ** 0.5
+        return (self.pose_variance + 1 / self.precision) ** 0.5
 
 
 def _provenance(item, record, inputs):
@@ -84,7 +90,8 @@ class CourseMemory:
         self.last_map = record
         estimate = state.estimate(now)
         pose_variance = 0.0 if estimate is None else estimate.position_sigma_m ** 2
-        observation_variance = state.ekf.config.buoy_range_sigma_m ** 2
+        config = state.ekf.config
+        freeze_precision = FREEZE_SIGHTINGS / config.buoy_range_sigma_m ** 2
         inputs = {}
         for item in record.data.get("inputs") or ():
             if (isinstance(item, dict) and isinstance(item.get("source"), str)
@@ -105,9 +112,10 @@ class CourseMemory:
             observations.append((color, *seen_from.project(side, ahead), side, ahead, capture, identity))
 
         candidates = []
-        for index, (color, x, y, *_rest) in enumerate(observations):
+        for index, (color, x, y, side, ahead, *_rest) in enumerate(observations):
+            gate = max(self.gate_m, GATE_SIGMAS * config.buoy_range_sigma(hypot(side, ahead)))
             for buoy in self.buoys.values():
-                if buoy.color == color and (d := hypot(buoy.x - x, buoy.y - y)) <= self.gate_m:
+                if buoy.color == color and (d := hypot(buoy.x - x, buoy.y - y)) <= gate:
                     candidates.append((d, index, buoy.id))
         matched, claimed = {}, set()
         for _, index, ident in sorted(candidates):
@@ -120,16 +128,20 @@ class CourseMemory:
             if buoy.confirmed:
                 _, _, _, side, ahead, capture, identity = observations[index]
                 state.observe_buoy(capture, side, ahead, buoy.xy, key=(buoy.id, identity),
-                                   landmark_sigma_m=buoy.sigma(observation_variance))
+                                   landmark_sigma_m=buoy.sigma())
 
         for index, (color, x, y, side, ahead, capture, _) in enumerate(observations):
             # Re-project with the corrected pose so the map follows the estimate.
             corrected = state.pose_at(capture)
             if corrected is not None:
                 x, y = corrected.project(side, ahead)
+            precision = 1 / config.buoy_range_sigma(hypot(side, ahead)) ** 2
             if index in matched:
                 buoy = matched[index]
-                weight = 1 / (buoy.sightings + 1) if buoy.sightings < FREEZE_SIGHTINGS else 0.0
+                weight = 0.0
+                if buoy.precision < freeze_precision:
+                    buoy.precision += precision
+                    weight = precision / buoy.precision
                 buoy.x += weight * (x - buoy.x)
                 buoy.y += weight * (y - buoy.y)
                 buoy.pose_variance += weight * (pose_variance - buoy.pose_variance)
@@ -138,11 +150,31 @@ class CourseMemory:
             else:
                 self.next_id += 1
                 self.buoys[self.next_id] = Buoy(self.next_id, color, x, y, record.capture_seconds,
-                                                pose_variance=pose_variance)
+                                                pose_variance=pose_variance, precision=precision)
 
         self.buoys = {ident: buoy for ident, buoy in self.buoys.items()
                       if buoy.confirmed or now - buoy.last_seen <= 2.0}
+        self._merge(freeze_precision)
         return True
+
+    def _merge(self, freeze_precision):
+        """Fold same-color tracks that drifted within the base gate into the better-measured one."""
+        tracks = sorted(self.buoys.values(), key=lambda buoy: (-buoy.precision, buoy.id))
+        for index, keep in enumerate(tracks):
+            if keep.id not in self.buoys:
+                continue
+            for other in tracks[index + 1:]:
+                if (other.id in self.buoys and other.color == keep.color
+                        and hypot(other.x - keep.x, other.y - keep.y) <= self.gate_m):
+                    if keep.precision < freeze_precision:
+                        weight = other.precision / (keep.precision + other.precision)
+                        keep.x += weight * (other.x - keep.x)
+                        keep.y += weight * (other.y - keep.y)
+                        keep.pose_variance += weight * (other.pose_variance - keep.pose_variance)
+                        keep.precision = min(freeze_precision, keep.precision + other.precision)
+                    keep.sightings += other.sightings
+                    keep.last_seen = max(keep.last_seen, other.last_seen)
+                    del self.buoys[other.id]
 
     def seen(self, color, now):
         return [buoy for buoy in self.buoys.values()

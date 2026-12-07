@@ -5,6 +5,11 @@ import math
 
 from roboat.localization.local_state import vector
 
+# A slalom target needs this many sightings, so a few false detections cannot become one.
+SLALOM_TARGET_SIGHTINGS = 5
+# Later slalom buoys must sit within this distance of the line through the previous one.
+SLALOM_LINE_TOLERANCE_M = 2.5
+
 
 def distance(a, b):
     return math.hypot(a[0] - b[0], a[1] - b[1])
@@ -93,6 +98,7 @@ class Slalom:
         self.forward = vector(task["heading_deg"])
         self.right = self.forward[1], -self.forward[0]
         self.last_station = None
+        self.last_target = None
         self.index = 0
         self.target = None
         self.approached = False
@@ -102,8 +108,10 @@ class Slalom:
         candidates = []
         for buoy in memory.seen(self.task["color"], now):
             station = project(buoy.xy, (0, 0), self.forward)
-            if (project(buoy.xy, pose.xy, self.forward) > 1.5
-                    and (self.last_station is None or station >= self.last_station + self.task["min_spacing_m"])):
+            if (buoy.sightings >= SLALOM_TARGET_SIGHTINGS and project(buoy.xy, pose.xy, self.forward) > 1.5
+                    and (self.last_station is None or station >= self.last_station + self.task["min_spacing_m"])
+                    and (self.last_target is None
+                         or abs(project(buoy.xy, self.last_target, self.right)) <= SLALOM_LINE_TOLERANCE_M)):
                 candidates.append((station, buoy.id, buoy.xy))
         if candidates:
             self.target = min(candidates)[-1]
@@ -131,6 +139,7 @@ class Slalom:
             self.crossed = True
         if self.crossed and along >= length / 2 + close + 0.32:
             self.last_station = project(self.target, (0, 0), self.forward)
+            self.last_target = self.target
             self.index += 1
             self.target = None
             self.approached = self.crossed = False

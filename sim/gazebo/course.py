@@ -157,6 +157,8 @@ class Vehicle:
     view_pose: tuple[float, ...]
     camera_clip_m: tuple[float, float]
     imu_rate_hz: float
+    gyro_noise_dps: float
+    gyro_bias_sigma_dps: float
     pose_rate_hz: float
     gps_rate_hz: float
     physics_step_s: float
@@ -169,6 +171,24 @@ class Vehicle:
     @property
     def deck_height_m(self):
         return self.hull_depth_m - self.hull_mass_kg / (self.fluid_density_kg_m3 * self.length_m * self.beam_m)
+
+    @property
+    def partial_mass_kg(self):
+        """The mass VRX's PolyhedraBuoyancyDrag scales its drag by: hull mass times the submerged fraction."""
+        volume = self.length_m * self.beam_m * self.hull_depth_m
+        return self.hull_mass_kg * (self.hull_mass_kg / self.fluid_density_kg_m3) / volume
+
+    @property
+    def surge_time_constant_s(self):
+        """How fast the hull settles to a new speed: mass over the linear drag coefficient."""
+        return self.hull_mass_kg / (self.linear_drag * self.partial_mass_kg)
+
+    @property
+    def yaw_time_constant_s(self):
+        """How fast the hull settles to a new turn rate: yaw inertia over the angular drag coefficient."""
+        izz = self.hull_mass_kg * (self.length_m ** 2 + self.beam_m ** 2) / 12
+        mean_side = (self.length_m + self.beam_m + self.hull_depth_m) / 3
+        return izz / (self.partial_mass_kg * self.angular_drag * mean_side ** 2)
 
 
 def load_vehicle(path=DEFAULT_VEHICLE):
@@ -184,7 +204,8 @@ def load_vehicle(path=DEFAULT_VEHICLE):
     ranges = {"hull_mass_kg": (1, 500), "hull_depth_m": (0.1, 1), "fluid_density_kg_m3": (900, 1200),
               "linear_drag": (0, 1000), "angular_drag": (0, 1000), "stereo_baseline_m": (0.01, 0.5),
               "camera_rate_hz": (1, 60), "zed_horizontal_fov_deg": (10, 155), "oak_horizontal_fov_deg": (10, 155),
-              "view_horizontal_fov_deg": (10, 155), "imu_rate_hz": (1, 1000), "pose_rate_hz": (1, 250),
+              "view_horizontal_fov_deg": (10, 155), "imu_rate_hz": (1, 1000), "gyro_noise_dps": (0, 5), "gyro_bias_sigma_dps": (0, 2),
+              "pose_rate_hz": (1, 250),
               "gps_rate_hz": (1, 100), "physics_step_s": (0.001, 0.02), "command_timeout_s": (0.05, 0.35),
               "link_timeout_s": (0.1, 2), "max_command_age_s": (0.01, 0.35), "clock_tolerance_s": (0, 0.1),
               "watchdog_hz": (10, 100)}
@@ -302,7 +323,12 @@ def make_model(vehicle: Vehicle, mounts_path=REPO_DEFAULT):
                (0, -vehicle.stereo_baseline_m, 0, 0, 0, 0), relative_to=frame_name)
         imu = sensor(link, f"{name}_imu", "imu", zero, imu_topic(name), vehicle.imu_rate_hz,
                      relative_to=frame_name)
-        tag(imu, "imu")
+        # Yaw-rate noise and a constant bias drawn at start, so the estimator meets a real gyro's errors.
+        noise = tag(tag(tag(tag(imu, "imu"), "angular_velocity"), "z"), "noise", type="gaussian")
+        tag(noise, "mean", 0)
+        tag(noise, "stddev", math.radians(vehicle.gyro_noise_dps))
+        tag(noise, "bias_mean", 0)
+        tag(noise, "bias_stddev", math.radians(vehicle.gyro_bias_sigma_dps))
     camera(link, "oak", image_topic("oak"), vehicle, vehicle.oak_horizontal_fov_deg, zero,
            relative_to="oak_mount")
     camera(link, "gazebo_view", image_topic("gazebo_view"), vehicle, vehicle.view_horizontal_fov_deg, vehicle.view_pose)

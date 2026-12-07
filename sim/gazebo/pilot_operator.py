@@ -15,12 +15,18 @@ import argparse
 from contextlib import contextmanager
 import http.client
 import json
+import os
 from pathlib import Path
 import sys
 import time
 
 from roboat.core.map_snapshot import read_map_record
 from roboat.simulation.gazebo_bridge import DEFAULT_OUTPUT
+
+# Where deploy/sim-session.sh points the bridge: ROBOAT_GAZEBO_OUTPUT, else the user runtime directory.
+SESSION_OUTPUT = (Path(os.environ["ROBOAT_GAZEBO_OUTPUT"]) if os.environ.get("ROBOAT_GAZEBO_OUTPUT")
+                  else Path(os.environ["XDG_RUNTIME_DIR"]) / "roboat-gazebo" if os.environ.get("XDG_RUNTIME_DIR")
+                  else DEFAULT_OUTPUT)
 
 DRIVE_PERIOD_S = 0.1  # The browser sends drive packets well inside Pilot's 0.35 s lapse.
 HEARTBEAT_PERIOD_S = 0.25
@@ -149,7 +155,8 @@ def parse_args(argv=None):
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--password-file", type=Path, required=True)
-    parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT, help="the Gazebo bridge output directory")
+    parser.add_argument("--output-dir", type=Path, default=SESSION_OUTPUT,
+                        help="the Gazebo bridge output directory (default: where sim-session.sh writes it)")
     parser.add_argument("--connect-timeout", type=float, default=60)
     modes = parser.add_subparsers(dest="mode", required=True)
     drive = modes.add_parser("drive", help="hold one manual drive command")

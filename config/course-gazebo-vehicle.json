@@ -16,6 +16,8 @@
   "view_pose": [-4, 0, 2.5, 0, 0.46, 0],
   "camera_clip_m": [0.05, 150],
   "imu_rate_hz": 400,
+  "gyro_noise_dps": 0.16,
+  "gyro_bias_sigma_dps": 0.05,
   "pose_rate_hz": 30,
   "gps_rate_hz": 10,
   "physics_step_s": 0.0025,

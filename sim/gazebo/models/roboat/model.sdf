@@ -72,7 +72,18 @@
         <topic>/roboat/sim/zed_front/imu</topic>
         <always_on>true</always_on>
         <update_rate>400</update_rate>
-        <imu />
+        <imu>
+          <angular_velocity>
+            <z>
+              <noise type="gaussian">
+                <mean>0</mean>
+                <stddev>0.0027925268031909274</stddev>
+                <bias_mean>0</bias_mean>
+                <bias_stddev>0.0008726646259971648</bias_stddev>
+              </noise>
+            </z>
+          </angular_velocity>
+        </imu>
       </sensor>
       <sensor name="zed_rear_left" type="camera">
         <pose relative_to="zed_rear_mount">0 0 0 0 0 0</pose>
@@ -115,7 +126,18 @@
         <topic>/roboat/sim/zed_rear/imu</topic>
         <always_on>true</always_on>
         <update_rate>400</update_rate>
-        <imu />
+        <imu>
+          <angular_velocity>
+            <z>
+              <noise type="gaussian">
+                <mean>0</mean>
+                <stddev>0.0027925268031909274</stddev>
+                <bias_mean>0</bias_mean>
+                <bias_stddev>0.0008726646259971648</bias_stddev>
+              </noise>
+            </z>
+          </angular_velocity>
+        </imu>
       </sensor>
       <sensor name="oak" type="camera">
         <pose relative_to="oak_mount">0 0 0 0 0 0</pose>

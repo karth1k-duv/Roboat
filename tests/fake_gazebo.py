@@ -110,8 +110,9 @@ class FakeGazeboFiles:
     """
 
     def __init__(self, directory, camera, *, pose=None):
-        from mission_harness import GatePose
+        from mission_harness import GAZEBO_LAGS_S, GatePose, LaggedHull
 
+        self.hull = LaggedHull(*GAZEBO_LAGS_S)
         self.imu_dir = Path(directory) / "imu"
         self.imu_dir.mkdir(parents=True, exist_ok=True)
         self.map_path = Path(directory) / "boat-map.jsonl"
@@ -122,11 +123,11 @@ class FakeGazeboFiles:
         self.updated = None
 
     def step(self, now, applied):
-        from mission_harness import advance_pose, yaw_error
+        from mission_harness import yaw_error
 
         dt = 0 if self.updated is None else min(0.1, now - self.updated)
         self.updated = now
-        previous, self.pose = self.pose, advance_pose(self.pose, applied, dt, current=0.0)
+        previous, self.pose = self.pose, self.hull.advance(self.pose, applied, dt, current=0.0)
         rate = math.degrees(yaw_error(self.pose.heading - previous.heading)) / dt if dt else 0.0
         self.sequence += 1
         # The yaw window stores rotation about up (counterclockwise); the hull heading is clockwise.

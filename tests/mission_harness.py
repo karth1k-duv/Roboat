@@ -1,4 +1,4 @@
-"""Deterministic mission test double: a kinematic hull, synthetic boat maps and ZED-style yaw.
+"""Deterministic mission test double: a hull with Gazebo's lags, synthetic boat maps and ZED-style yaw.
 
 This is not a simulator product. Gazebo is Roboat's simulator. These fakes keep the
 mission behavior regressions fast and repeatable on machines without Gazebo.
@@ -15,8 +15,19 @@ from roboat.autonomy.allocation import allocate
 from roboat.core.records import Record
 from roboat.localization.local_state import world_offset
 from roboat.missions.runner import Mission, thrust_record
+from sim.gazebo.course import load_vehicle
 
 STEP = 0.05
+_VEHICLE = load_vehicle()
+# The Gazebo hull's speed and turn lags, so seeded runs see the same inertia as Gazebo runs.
+GAZEBO_LAGS_S = (_VEHICLE.surge_time_constant_s, _VEHICLE.yaw_time_constant_s)
+# ZED 2i datasheet gyro noise, read as the per-sample deviation at the 400 Hz rate, and the
+# largest constant gyro bias a run draws. The estimator has to learn the bias from buoys.
+GYRO_NOISE_DPS = 0.16
+GYRO_BIAS_MAX_DPS = 0.1
+# Stereo range 1-sigma per square meter of range, measured from Gazebo's ZED buoy maps against truth
+# on 2026-12-07 (0.24 m at 9-12 m, 0.98 m at 15-18 m).
+STEREO_DEPTH_NOISE_PER_M2 = 0.004
 
 
 @dataclass(frozen=True)
@@ -38,6 +49,28 @@ def advance_pose(pose, applied, dt, current=0.05):
     heading = yaw_error(pose.heading + 0.8 * (left - right) * dt)
     speed = 0.9 * (left + right)
     return GatePose(pose.x + (speed * sin(heading) + current) * dt, pose.y + speed * cos(heading) * dt, heading)
+
+
+class LaggedHull:
+    """The kinematic hull's thrust and turn scales with mass and drag, like the Gazebo hull.
+
+    Thrust pushes along the heading and drag acts on the whole velocity, so after a turn the hull
+    keeps sliding in its old direction while it reaches the new one. Speed and turn rate settle
+    with first-order lags (Gazebo hull: about 0.92 s and 1.3 s, from config/course-gazebo-vehicle.json).
+    """
+
+    def __init__(self, speed_lag_s, turn_lag_s):
+        self.speed_lag_s, self.turn_lag_s = speed_lag_s, turn_lag_s
+        self.vx = self.vy = self.rate = 0.0
+
+    def advance(self, pose, applied, dt, current=0.05):
+        left, right = (pwm / 255 for pwm in applied)
+        self.rate += (0.8 * (left - right) - self.rate) * min(1.0, dt / self.turn_lag_s)
+        heading = yaw_error(pose.heading + self.rate * dt)
+        thrust_speed, blend = 0.9 * (left + right), min(1.0, dt / self.speed_lag_s)
+        self.vx += (thrust_speed * sin(heading) - self.vx) * blend
+        self.vy += (thrust_speed * cos(heading) - self.vy) * blend
+        return GatePose(pose.x + (self.vx + current) * dt, pose.y + self.vy * dt, heading)
 
 
 @dataclass(frozen=True)
@@ -64,11 +97,12 @@ class Marker:
 
 class SimPerception:
     def __init__(self, seed, markers, *, revision, fov_deg=130, range_m=10.5, noise_m=0.045,
-                 dropout=0.11, false_positive=0.07, frame_dropout=0.05):
+                 depth_noise_per_m2=STEREO_DEPTH_NOISE_PER_M2, dropout=0.11, false_positive=0.07, frame_dropout=0.05):
         self.rng = Random(seed)
         self.markers = markers
         self.revision = revision
         self.fov_deg, self.range_m, self.noise_m = fov_deg, range_m, noise_m
+        self.depth_noise_per_m2 = depth_noise_per_m2
         self.dropout, self.false_positive, self.frame_dropout = dropout, false_positive, frame_dropout
         self.sequence = 0
 
@@ -84,8 +118,11 @@ class SimPerception:
             # Forward camera and a narrower aft view. Both use the same map format.
             if (min(abs(bearing), 180 - abs(bearing) + 20) <= self.fov_deg / 2
                     and math.hypot(x, y) <= self.range_m and self.rng.random() >= self.dropout):
-                x += self.rng.gauss(0, self.noise_m)
-                y += self.rng.gauss(0, self.noise_m)
+                # Stereo depth error grows with the square of range; it acts along the line of sight.
+                distance = math.hypot(x, y)
+                stretch = 1 + self.rng.gauss(0, self.depth_noise_per_m2 * distance)
+                x = x * stretch + self.rng.gauss(0, self.noise_m)
+                y = y * stretch + self.rng.gauss(0, self.noise_m)
                 objects.append({**observation, "color": marker.label, "range_source": "simulated",
                                 "starboard_m": x, "ahead_m": y, "range_m": math.hypot(x, y),
                                 "bearing_deg": math.degrees(math.atan2(x, y)), "cameras": ["course-camera"]})
@@ -113,7 +150,12 @@ def yaw_record(run_id, revision, sequence, now, rate):
     return Record(run_id, "virtual-zed", sequence, now, revision, "zed_yaw", True, {"yaw_rate_dps": rate})
 
 
-def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", tuning=None):
+def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", tuning=None,
+          lags_s=GAZEBO_LAGS_S, trace=False):
+    """One seeded run. lags_s=None uses the kinematic hull, which reaches a new speed at once.
+
+    trace=True adds the estimate and the truth in the dock frame every tick, for estimator studies.
+    """
     if scenario != "full":
         raw = {**course.raw, "tasks": [{k: v for k, v in task.items() if k != "transition"}
                                         for task in course.tasks if task["task"] == scenario]}
@@ -138,24 +180,39 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
     contact_ticks = 0
     at_dock = False
     current = rng.uniform(-0.026, 0.026)
+    hull = LaggedHull(*lags_s) if lags_s else None
+    gyro_bias = Random(seed + 7919).uniform(-GYRO_BIAS_MAX_DPS, GYRO_BIAS_MAX_DPS)
+    errors, heading_errors, rows = [], [], []
     sequence = 0
     for tick in range(9001):
         now = tick * STEP
         if tick:
             previous = pose
-            # The minimal kinematic hull above.
-            pose = advance_pose(pose, applied, STEP, current)
+            # The minimal kinematic hull above, or with mass and drag when lags_s is set.
+            pose = hull.advance(pose, applied, STEP, current) if hull else advance_pose(pose, applied, STEP, current)
             rate = math.degrees(yaw_error(pose.heading - previous.heading)) / STEP
             for sample in range(1, 21):  # Full-rate 400 Hz gyro through the shared estimator.
                 sequence += 1
                 record = yaw_record(run_id, revision, sequence, now - STEP + sample * STEP / 20,
-                                    rate + rng.gauss(0.0, 0.035))
+                                    rate + gyro_bias + rng.gauss(0.0, GYRO_NOISE_DPS))
                 mission.ingest(record, now + 1e-9)
         else:
             mission.ingest(yaw_record(run_id, revision, sequence, now, 0.0), now)
         if tick % 2 == 0:
             if record := camera.capture(pose, now, run_id):
                 mission.ingest(record, now)
+        if tick and mission.active:
+            # Estimate against truth, both in the dock frame (origin and axes at the start pose).
+            estimate, dx, dy = mission.state.pose, pose.x - start.x, pose.y - start.y
+            c, s = math.cos(start.heading), math.sin(start.heading)
+            true_x, true_y = dx * c - dy * s, dx * s + dy * c
+            true_heading = math.degrees(yaw_error(pose.heading - start.heading))
+            errors.append(hypot(estimate.x - true_x, estimate.y - true_y))
+            heading_errors.append(abs(math.degrees(yaw_error(math.radians(estimate.heading_deg - true_heading)))))
+            if trace:
+                rows.append((round(now, 2), mission.task_name, mission.phase, round(estimate.x, 3), round(estimate.y, 3),
+                             round(estimate.heading_deg, 2), round(true_x, 3), round(true_y, 3),
+                             round(true_heading % 360, 2), dict(mission.state.stats)))
         for index, marker in enumerate(markers):
             clearance = marker.clearance(pose, course.length, course.beam)
             minimum = min(minimum, clearance)
@@ -206,24 +263,31 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
               "contacts": len(contacts), "contact_ticks": contact_ticks, "minimum_clearance_m": round(minimum, 3),
               "hull_clear": not (missing or bad_crossings or contacts), "missing_passages": sorted(missing),
               "wrong_crossings": sorted(bad_crossings), "returned_to_dock": at_dock if scenario == "full" else None,
-              "duration_s": round(now, 2), "final_pwm": list(applied)}
+              "duration_s": round(now, 2), "final_pwm": list(applied),
+              "max_position_error_m": round(max(errors, default=0.0), 3),
+              "rms_position_error_m": round(math.sqrt(sum(e * e for e in errors) / max(1, len(errors))), 3),
+              "max_heading_error_deg": round(max(heading_errors, default=0.0), 2)}
+    if trace:
+        result["trace"] = rows
     result["passed"] = (mission.status == "complete" and result["hull_clear"] and applied == (0, 0)
                         and (scenario != "full" or at_dock))
     return result
 
 
 def _quiet_trial(arguments):
-    course, seed, scenario, revision = arguments
-    return trial(course, seed, scenario, emit=lambda _: None, revision=revision)
+    course, seed, scenario, revision, lags_s = arguments
+    return trial(course, seed, scenario, emit=lambda _: None, revision=revision, lags_s=lags_s)
 
 
-def suite(course, scenario, count, seed, revision, *, workers=1):
+def suite(course, scenario, count, seed, revision, *, workers=1, lags_s=GAZEBO_LAGS_S):
     """Run seeds seed..seed+count-1. Seeds are independent, so workers > 1 gives the same results."""
     outcomes = Counter()
     failures = []
     worst = math.inf
     contacts = 0
-    jobs = [(course, i, scenario, revision) for i in range(seed, seed + count)]
+    position_error = heading_error = 0.0
+    durations, rms_errors = [], []
+    jobs = [(course, i, scenario, revision, lags_s) for i in range(seed, seed + count)]
     if workers > 1:
         with ProcessPoolExecutor(max_workers=workers) as pool:
             results = list(pool.map(_quiet_trial, jobs, chunksize=max(1, count // (4 * workers))))
@@ -233,7 +297,15 @@ def suite(course, scenario, count, seed, revision, *, workers=1):
         outcomes["passed" if result["passed"] else "failed"] += 1
         contacts += result["contacts"]
         worst = min(worst, result["minimum_clearance_m"])
+        position_error = max(position_error, result["max_position_error_m"])
+        heading_error = max(heading_error, result["max_heading_error_deg"])
+        rms_errors.append(result["rms_position_error_m"])
+        if result["passed"]:
+            durations.append(result["duration_s"])
         if not result["passed"]:
             failures.append(result)
     return {"scenario": scenario, "seed_start": seed, "trials": count, "outcomes": dict(outcomes),
-            "contacts": contacts, "minimum_clearance_m": worst, "failures": failures}
+            "contacts": contacts, "minimum_clearance_m": worst, "failures": failures,
+            "max_position_error_m": position_error, "max_heading_error_deg": heading_error,
+            "mean_rms_position_error_m": round(sum(rms_errors) / len(rms_errors), 3) if rms_errors else None,
+            "mean_passed_duration_s": round(sum(durations) / len(durations), 1) if durations else None}

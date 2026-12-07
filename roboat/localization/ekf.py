@@ -62,14 +62,25 @@ class EkfConfig:
     max_position_correction_age_s: float
     max_position_sigma_m: float
     max_heading_sigma_rad: float
+    # Stereo depth error grows with the square of range: 1-sigma added per square meter. Zero keeps
+    # the fixed buoy_range_sigma_m.
+    buoy_range_sigma_per_m2: float = 0.0
 
     def __post_init__(self) -> None:
         for field in fields(self):
+            if field.name == "buoy_range_sigma_per_m2":
+                if finite(self.buoy_range_sigma_per_m2, field.name) < 0:
+                    raise ValueError(f"{field.name} must be nonnegative.")
+                continue
             value = _positive(getattr(self, field.name), field.name)
             if "_sigma_" in field.name or field.name.endswith("_per_sqrt_s"):
                 variance = value * value
                 if not isfinite(variance) or variance == 0:
                     raise ValueError(f"{field.name} must have a representable positive variance.")
+
+    def buoy_range_sigma(self, range_m: float) -> float:
+        """Range 1-sigma for a buoy seen at range_m."""
+        return hypot(self.buoy_range_sigma_m, self.buoy_range_sigma_per_m2 * range_m * range_m)
 
     @classmethod
     def load(cls, path: str | Path = _CONFIG_DIR / "ekf.json") -> "EkfConfig":
@@ -317,7 +328,7 @@ class LocalEKF:
         # The landmark Jacobian is the negative position Jacobian; its sign cancels in J S J^T.
         position = [row[:2] for row in jacobian]
         extra = [[landmark_variance * (a[0] * b[0] + a[1] * b[1]) for b in position] for a in position]
-        accepted = self._correct(innovation, jacobian, [config.buoy_range_sigma_m, config.buoy_bearing_sigma_rad],
+        accepted = self._correct(innovation, jacobian, [config.buoy_range_sigma(distance), config.buoy_bearing_sigma_rad],
                                  config.buoy_gate_chi2, extra)
         if accepted:
             self._position_correction_seconds = capture_seconds

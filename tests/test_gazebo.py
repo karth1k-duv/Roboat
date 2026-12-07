@@ -227,6 +227,14 @@ class CourseTests(unittest.TestCase):
                          round(layout.gate[0].east_m, 11))
         self.assertEqual(world.findtext("plugin[@name='vrx::USVWind']/random_seed"), "51")
 
+    def test_estimator_speed_lag_matches_the_hull(self):
+        # The estimator predicts speed from thrust with a first-order lag. A lag far shorter than the
+        # hull's made the GPS-free estimate run ahead of the boat in every speed change.
+        from roboat.localization.ekf import ThrustSpeedConfig
+        self.assertAlmostEqual(self.vehicle.surge_time_constant_s, 0.9176, places=3)
+        self.assertAlmostEqual(ThrustSpeedConfig.load().speed_time_constant_s / self.vehicle.surge_time_constant_s,
+                               1.0, delta=0.05)
+
     def test_hull_dynamics_match_the_mission_thrust_and_turn_models(self):
         # VRX PolyhedraBuoyancyDrag applies linear_drag * partial_mass * velocity, where partial_mass is the
         # link mass times the submerged volume fraction, and angular drag scaled by the box's mean side

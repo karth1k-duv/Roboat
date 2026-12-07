@@ -60,7 +60,8 @@ class EstimatorTests(unittest.TestCase):
             y += speed * math.cos(heading) / 40000
         self.assertAlmostEqual(self.state.pose.x, x, delta=0.01)
         self.assertAlmostEqual(self.state.pose.y, y, delta=0.01)
-        self.assertAlmostEqual(self.state.speed_mps, 0.9, places=3)
+        self.assertAlmostEqual(self.state.speed_mps,
+                               thrust.target_surge_mps(0.5) * -math.expm1(-1 / thrust.speed_time_constant_s), places=3)
         self.assertFalse(self.state.valid(1.251))
 
     def test_bad_gyro_gap_or_restart_requires_a_new_origin(self):
@@ -157,8 +158,8 @@ class EstimatorTests(unittest.TestCase):
             twin.gyro(yaw_record("imu", "test", i, now, 0))
             memory.observe(chart(i, now, ("red", 1, 6)), self.state, now)
         self.assertGreater(self.state.stats["buoy_updates"], 8)
-        self.assertGreater(twin.pose.y, 0.8)
-        self.assertLess(abs(self.state.pose.y), twin.pose.y - 0.25)
+        self.assertGreater(twin.pose.y, 0.4)
+        self.assertLess(abs(self.state.pose.y), 0.7 * twin.pose.y)
         frozen = red.xy
         memory.observe(chart(15, 1.5, ("red", 1, 3)), self.state, 1.5)
         self.assertEqual(red.xy, frozen)  # Established tracks no longer follow the pose.
@@ -168,6 +169,42 @@ class EstimatorTests(unittest.TestCase):
         self.assertEqual(memory.seen("red", 3), [])
         self.assertIn(red.id, memory.buoys)
         self.assertEqual(memory.dock, (0, 0))
+
+    def test_far_sightings_weigh_less_and_duplicate_tracks_merge(self):
+        config = self.state.ekf.config
+        self.assertGreater(config.buoy_range_sigma(15), 3 * config.buoy_range_sigma(5))
+        with self.assertRaises(ValueError):
+            replace(config, buoy_range_sigma_per_m2=-0.001)
+        memory = CourseMemory()
+        # A buoy at 14 m maps less precisely than one at 4 m, and sightings 1.5 m apart at 14 m,
+        # beyond the 1.15 m base gate but within three range sigmas, stay on one track.
+        for i in range(9):
+            self.gyro(i, i / 10)
+            far = 14 if i % 2 else 15.5
+            memory.observe(chart(i, i / 10, ("red", 0, far), ("green", -1, 4)), self.state, i / 10)
+        red, green = sorted(memory.buoys.values(), key=lambda buoy: buoy.color != "red")
+        self.assertEqual((red.sightings, green.sightings), (9, 9))
+        self.assertLess(red.precision, green.precision / 10)
+        self.assertGreater(red.sigma(), green.sigma())
+        # A second track that drifts within the base gate folds into the better-measured one.
+        memory.buoys[99] = replace(red, id=99, x=red.x + 0.5, sightings=4, precision=red.precision / 10)
+        self.gyro(9, 0.9)
+        memory.observe(chart(9, 0.9, ("red", 0, 14)), self.state, 0.9)
+        self.assertEqual(sorted(memory.buoys), [red.id, green.id])
+        self.assertEqual(red.sightings, 10 + 4)
+
+    def test_slalom_targets_need_sightings_and_the_buoy_line(self):
+        def seen(*buoys):
+            return SimpleNamespace(seen=lambda color, now: [SimpleNamespace(id=i, xy=xy, sightings=n)
+                                                            for i, (xy, n) in enumerate(buoys)])
+        slalom = Slalom(self.course.tasks[1], self.course)
+        pose = LocalPose(0, 0)
+        self.assertFalse(slalom.acquire(seen(((0, 8), 4)), pose, 0))
+        self.assertTrue(slalom.acquire(seen(((0, 8), 5)), pose, 0))
+        slalom.last_station, slalom.last_target, slalom.target = 8, (0, 8), None
+        # A false detection 3.6 m off the line is nearer along the course than the real next buoy.
+        self.assertTrue(slalom.acquire(seen(((-3.6, 14), 9), ((0.3, 16), 9)), pose, 0))
+        self.assertEqual(slalom.target, (0.3, 16))
 
     def test_republished_camera_frame_is_fused_once(self):
         memory = CourseMemory()
@@ -302,6 +339,14 @@ class MissionTests(unittest.TestCase):
                          ["complete", "complete", *["skipped"] * 5, "complete"])
         phases = {r.data.get("event") for r in records if r.kind == "mission_task" and r.data["task"] == "slalom"}
         self.assertTrue({"transition", "search", "execute"} <= phases)
+        # Each commitment names its mapped target, and the end record keeps the buoy map for replay.
+        targets = [r.data for r in records if r.kind == "mission_task" and r.data.get("event") == "execute"
+                   and r.data["task"] in ("gate", "slalom")]
+        self.assertEqual([t.get("buoy_index") for t in targets], [None, 0, 1, 2, 3])
+        self.assertTrue(all(len(t["target_m"]) == 2 for t in targets))
+        end = next(r.data for r in records if r.data.get("event") == "mission_end")
+        self.assertEqual(sorted(b["color"] for b in end["buoys"])[:3], ["blue"] * 3)
+        self.assertTrue({"green", "red"} <= {b["color"] for b in end["buoys"]})
         commands = [r for r in records if r.kind == "mission_command" and r.valid]
         self.assertTrue(commands)
         for command in commands:
@@ -324,6 +369,11 @@ class MissionTests(unittest.TestCase):
                 self.assertEqual(result["outcomes"], {"passed": 100}, result["failures"])
                 self.assertEqual(result["contacts"], 0)
                 self.assertGreater(result["minimum_clearance_m"], 0)
+                # Estimate against truth. With fixed buoy range noise and the 2026-12-06 filter
+                # settings the full course reached 4.8 m and 9.5° here and failed 7 of 100 runs.
+                self.assertLess(result["max_position_error_m"], 3.5)
+                self.assertLess(result["max_heading_error_deg"], 6.5)
+                self.assertLess(result["mean_rms_position_error_m"], 0.75)
 
     def test_same_seed_gives_the_same_run(self):
         first, second = (trial(self.course, 17, "slalom", emit=lambda _: None) for _ in range(2))

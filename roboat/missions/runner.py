@@ -176,7 +176,7 @@ class Mission:
             if self.task is not None:
                 self._record(now, "mission_task", event="task_end", task=self.task_name, outcome=status, reason=reason)
             self._record(now, "mission_event", event="mission_end", outcome=status, reason=reason,
-                         estimator=dict(self.state.stats))
+                         estimator=dict(self.state.stats), buoys=self._map())
             self.status, self.reason, self.phase = status, reason, status
         return Command(status=self.status, reason=self.reason)
 
@@ -222,10 +222,24 @@ class Mission:
         if accepted:
             self._used(record)
 
-    def _phase(self, now, phase):
+    def _phase(self, now, phase, **details):
         if self.phase != phase:
             self.phase = phase
-            self._record(now, "mission_task", event=phase, task=self.task_name)
+            self._record(now, "mission_task", event=phase, task=self.task_name, **details)
+
+    def _target(self):
+        """The mapped point a behavior just committed to, for replay of its decisions."""
+        if isinstance(self.behavior, Slalom) and self.behavior.target is not None:
+            return {"target_m": [round(value, 3) for value in self.behavior.target],
+                    "buoy_index": self.behavior.index}
+        if isinstance(self.behavior, Gate) and self.behavior.geometry is not None:
+            center, _, _, width = self.behavior.geometry
+            return {"target_m": [round(value, 3) for value in center], "width_m": round(width, 3)}
+        return {}
+
+    def _map(self):
+        return [{"id": buoy.id, "color": buoy.color, "xy_m": [round(buoy.x, 3), round(buoy.y, 3)],
+                 "sightings": buoy.sightings} for buoy in self.memory.buoys.values() if buoy.confirmed]
 
     def _begin(self, now):
         self.task = self.course.tasks[self.index]
@@ -298,7 +312,7 @@ class Mission:
                 self._phase(now, "search")
                 return self.search.step(pose)
             self.search = None
-            self._phase(now, "execute")
+            self._phase(now, "execute", **self._target())
             if "transition" in self.task and not getattr(self.behavior, "index", 0):
                 self._judge(now, "autonomous_transition")
         demand = self.behavior.step(pose)
