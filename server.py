@@ -25,7 +25,6 @@ from camera_preview import (
     CameraPreview, DEFAULT_EXPORT_ENCODING, DEFAULT_EXPORT_FPS, DEFAULT_PREVIEW_FPS, EXPORT_ENCODINGS,
     SharedJpegPreview, ZED_PROFILES, export_rate, frame_rate, preview_rate,
 )
-from gate import GateSimulation
 from roboat.autonomy.goto import (
     COURSE_MIN_SPEED_MPS, FORWARD_CONFIRMATION_S, MAX_FIX_AGE_S,
     Fix, Guidance, HeadingEstimate, Point, distance_bearing, fix_problem, inside_polygon,
@@ -48,8 +47,9 @@ from roboat.core.tuning import (
 from roboat.sensors.oak_imu import IMU_STALE_SECONDS
 from roboat.missions.mission_config import CONFIG as MISSION_CONFIG, load_course as load_mission_course
 from roboat.missions.runner import Mission, thrust_record
-from roboat.simulation.autonomy import SimPerception, practice_markers
-from roboat.simulation.virtual_vessel import AutomationRunner, to_geo
+import roboat.ros.pilot_bridge as ros_bridge
+from roboat.simulation.gazebo_bridge import DrivePwm
+from roboat.simulation.gazebo_vessel import GazeboVessel
 from roboat.core.tile_cache import DEFAULT_URL, PREFETCH_ROUTE, SATELLITE_ROUTE, TileCache, parse_tile_path, tile_url_host
 from roboat.telemetry.gcs_sources import CAMERA_FIELDS, zed_imu_status
 
@@ -138,10 +138,25 @@ class GoToRun:
     ended: float | None = None
 
 
+@dataclass
+class RosRun:
+    """An operator-started run that lets ROS 2 /roboat/cmd_vel request Pilot drive."""
+
+    token: str
+    started: float
+    last_command: float
+    heartbeat: float | None = None
+    request: ros_bridge.VelocityRequest | None = None
+    commands: int = 0
+    status: str = "waiting"
+    reason: str | None = None
+    ended: float | None = None
+
+
 class Control:
     def __init__(
         self, max_power, simulated, max_total_pwm=None, budget_amps=MAX_BUDGET_AMPS,
-        *, pilot_password, simulation_only=False,
+        *, pilot_password, simulation_only=False, simulator=None,
     ):
         self.max_power = max_power
         self.max_total_pwm = 2 * max_power if max_total_pwm is None else max_total_pwm
@@ -149,6 +164,8 @@ class Control:
         self.budget_amps = budget_amps
         self.simulated = simulated
         self.simulation_only = simulation_only
+        # Simulation drives only Gazebo. With no fresh Gazebo link every output is zero.
+        self.simulator = simulator if simulator is not None else GazeboVessel("off")
         self.actuator = ActuatorInterlock()
         self.pilot_password = pilot_password
         self.lock = threading.RLock()
@@ -173,13 +190,12 @@ class Control:
         self.u92_applied = (0, 0)
         self.u92_available = False
         self._clear_uno("Uno not connected: no Arduino port configured.")
-        self.gate = None
-        # Manual driving in Simulation moves this boat around the practice buoys.
-        self.free_drive = None
         self.drive_neutral = False
         self.drive_limits = None
         self.autopilot = None
         self.local_mission = None
+        self.ros_run = None
+        self.ros_bridge_ready = False
         self.mission_course_path = MISSION_CONFIG / "autonomy-course.json"
         self.mission_speed_path = MISSION_CONFIG / "autonomy-speed.json"
         self.mission_evidence_dir = None
@@ -222,12 +238,11 @@ class Control:
         self.poll_link.set()
         self._end_goto(reason)
         self._end_mission(reason, operator=operator)
+        self._end_ros(reason)
         self.lease = None
         self.link_paused = False
         self._set_targets((0, 0), (0, 0))
         self.actuator.reset()
-        if self.gate is not None:
-            self.gate.navigator.abort(reason)
 
     def _check_deadlines(self):
         now = time.monotonic()
@@ -238,13 +253,12 @@ class Control:
             self.applied = (0, 0)
             self._disarm("Motor link timed out.")
         if self.lease is not None and now >= self.last_drive + BROWSER_TIMEOUT:
-            if self.gate is not None:
-                self._disarm("Pilot link timed out. Run stopped.")
-            elif now >= self.last_drive + ARMED_IDLE_TIMEOUT:
+            if now >= self.last_drive + ARMED_IDLE_TIMEOUT:
                 self._disarm("Pilot link lost for 60 s. Disarmed.")
             else:
                 self._end_goto("Pilot link timed out.")
                 self._end_mission("Pilot link timed out.")
+                self._end_ros("Pilot link timed out.")
                 self._set_targets((0, 0), (0, 0))
                 self.link_paused = True
         if self._goto_active:
@@ -278,6 +292,20 @@ class Control:
                 wall = time.time()
                 if not run.mission.state.valid(wall) or not run.mission.memory.current(wall):
                     self._neutral_mission()
+        if self._ros_active:
+            run = self.ros_run
+            heartbeat = run.started if run.heartbeat is None else run.heartbeat
+            if self.lease is None or not self.firmware_armed:
+                self._end_ros("Pilot drive is disarmed.")
+            elif now >= heartbeat + GOTO_HEARTBEAT_TIMEOUT:
+                self._end_ros("ROS drive heartbeat timed out.")
+            elif now >= run.started + MISSION_MAX_RUN:
+                self._end_ros("Maximum ROS drive time reached.")
+            elif now >= run.last_command + GOTO_COMMAND_TIMEOUT and (self.target != (0, 0)
+                                                                    or self.u92_target != (0, 0)):
+                # A lapse in /roboat/cmd_vel holds neutral; the run continues for a fresh command.
+                run.status, run.reason = "holding", "Waiting for a fresh ROS command."
+                self._neutral_mission()
         servo_lease = self.actuator.lease
         self.actuator.expire(now)
         if servo_lease != self.actuator.lease:
@@ -317,13 +345,16 @@ class Control:
             "estimated_amps_total": round(estimated_left + estimated_right, 2) if online else None,
             "simulated": self.simulated,
             "mode_transition": self.mode_request is not None,
-            "drive_source": ("mission" if self._mission_active else "goto" if self._goto_active
-                             else "gate" if self.gate and self.lease else "manual"),
+            "drive_source": self._drive_source(),
             "uno": uno,
             "actuator": self.actuator.status(),
             "servo_epoch": self.servo_epoch,
-            "gate": (self.gate or self.free_drive).status() if self.gate or self.free_drive else None,
+            "simulator": self.simulator.status() if self.simulated else None,
         }
+
+    def _drive_source(self):
+        return ("mission" if self._mission_active else "goto" if self._goto_active
+                else "ros" if self._ros_active else "manual")
 
     def status(self):
         with self.lock:
@@ -342,8 +373,6 @@ class Control:
                     raise Rejected(409, "Wait for the current mode change.")
             elif requested != self.simulated:
                 self.serial_lost("Pilot mode changed.")
-                self.gate = None
-                self.free_drive = None
                 self.nav_fix = None
                 self.sim_heading = None
                 self.sim_track.clear()
@@ -361,11 +390,9 @@ class Control:
             self.wake_link.clear()
             return self.simulated
 
-    def arm(self, gate=False):
+    def arm(self):
         with self.lock:
             self._check_deadlines()
-            if gate and not self.simulated:
-                raise Rejected(409, "Gate practice requires simulation mode.")
             if self.last_ack is None:
                 raise Rejected(503, "Waiting for the Arduino.")
             if self.lease is not None or self.firmware_armed or self.stop_pending or self.mode_request is not None:
@@ -377,9 +404,6 @@ class Control:
             self.link_paused = False
             self.sequence = 0
             self.drive_neutral = False
-            self.gate = GateSimulation() if gate else None
-            if not gate and self.simulated and self.free_drive is None:
-                self.free_drive = GateSimulation.manual()
             return {**self._status(), "lease": self.lease}
 
     def drive(self, body):
@@ -424,21 +448,20 @@ class Control:
             if self._goto_active and not self.drive_neutral:
                 self._disarm("Manual input canceled Go to point. Arm again to drive.")
                 return self._status()
+            if self._ros_active and not self.drive_neutral:
+                self._disarm("Manual input canceled the ROS drive. Arm again to drive.")
+                return self._status()
             if self.link_paused and (forward or turn):
                 # After a lapse, thrust resumes only after one neutral packet, so a stale
                 # or still-held command cannot restart the motors on its own.
                 self._set_targets((0, 0), (0, 0))
                 return self._status()
             self.link_paused = False
-            if self.gate is not None:
-                if forward or turn:
-                    self._disarm("Manual input stopped the gate run. Arm again to steer.")
-                return self._status()
             self.drive_limits = total_pwm, budget_amps, trim, u92_trim, motors
             self.mission_power = power
-            if self._mission_active and power == 0:
+            if (self._mission_active or self._ros_active) and power == 0:
                 self._set_targets((0, 0), (0, 0))
-            if not (self._goto_active or self._mission_active):
+            if not (self._goto_active or self._mission_active or self._ros_active):
                 self._apply_drive(forward, turn, power)
             return self._status()
 
@@ -526,12 +549,12 @@ class Control:
             self._check_deadlines()
             if self.mode_request is not None:
                 raise Rejected(409, "Wait for Pilot to finish changing mode.")
-            if self.lease is None or self.lease != lease or self.gate is not None:
+            if self.lease is None or self.lease != lease:
                 raise Rejected(409, "Arm drive on the Pilot tab in this browser first.")
             if self._goto_active:
                 raise Rejected(409, "Stop the current Go-to-point run first.")
-            if self._mission_active:
-                raise Rejected(409, "Stop the current mission first.")
+            if self._mission_active or self._ros_active:
+                raise Rejected(409, "Stop the current autonomous drive first.")
             if not self.firmware_armed or self.link_paused or not self.drive_neutral:
                 raise Rejected(409, "Wait for an armed motor link and a neutral Pilot drive packet.")
             if not self.simulated and (self.simulation_only or body.get("confirm_real_time") is not True):
@@ -625,9 +648,9 @@ class Control:
             self._check_deadlines()
             if self.mode_request is not None:
                 raise Rejected(409, "Wait for Pilot to finish changing mode.")
-            if self.lease is None or self.lease != lease or self.gate is not None:
+            if self.lease is None or self.lease != lease:
                 raise Rejected(409, "Arm drive on the Pilot tab in this browser first.")
-            if self._mission_active or self._goto_active:
+            if self._mission_active or self._goto_active or self._ros_active:
                 raise Rejected(409, "Stop the current autonomous drive first.")
             if not self.firmware_armed or self.link_paused or not self.drive_neutral or self.drive_limits is None:
                 raise Rejected(409, "Wait for an armed motor link and a neutral Pilot drive packet.")
@@ -639,15 +662,11 @@ class Control:
             run_id = "mission-" + secrets.token_hex(12)
             revision = os.environ.get("ROBOAT_RELEASE", "working-tree")
             self._cancel_compass()
-            camera = None
-            if self.simulated:
-                markers = practice_markers(self.free_drive.pose, radius=course.raw["buoy_radius_m"])
-                camera = SimPerception(0, markers, revision=revision)
             evidence = self.mission_evidence.append if self.mission_evidence_dir is not None else None
             now = time.monotonic()
             self.local_mission = MissionRun(Mission(course, run_id, revision, time.time(), simulated=self.simulated,
                                                    emit=evidence),
-                                            secrets.token_urlsafe(18), now, now, camera=camera,
+                                            secrets.token_urlsafe(18), now, now,
                                             evidence_ready=evidence is None)
             return {**self._mission_state(), "heartbeat_token": self.local_mission.token}
 
@@ -704,8 +723,96 @@ class Control:
                 run.last_thrust_capture = capture
                 run.thrust_sequence += 1
                 mission.ingest(thrust_record(mission.run_id, mission.revision, run.thrust_sequence, capture, applied,
-                                             source="virtual-mixer" if self.simulated else "pilot-mixer-feedback"),
+                                             source="gazebo-mixer" if self.simulated else "pilot-mixer-feedback"),
                                now)
+
+    @property
+    def _ros_active(self):
+        return self.ros_run is not None and self.ros_run.ended is None
+
+    def _end_ros(self, reason, status="stopped"):
+        if self._ros_active:
+            self.ros_run.ended = time.monotonic()
+            self.ros_run.status, self.ros_run.reason = status, reason
+            self._neutral_mission()
+
+    def ros_start(self, body, lease):
+        if set(body) - {"confirm_real_time"}:
+            raise Rejected(400, "ROS drive starts accept the props-clear confirmation only.")
+        with self.lock:
+            self._check_deadlines()
+            if not self.ros_bridge_ready:
+                raise Rejected(409, "The ROS 2 command bridge is not running.")
+            if self.mode_request is not None:
+                raise Rejected(409, "Wait for Pilot to finish changing mode.")
+            if self.lease is None or self.lease != lease:
+                raise Rejected(409, "Arm drive on the Pilot tab in this browser first.")
+            if self._mission_active or self._goto_active or self._ros_active:
+                raise Rejected(409, "Stop the current autonomous drive first.")
+            if not self.firmware_armed or self.link_paused or not self.drive_neutral or self.drive_limits is None:
+                raise Rejected(409, "Wait for an armed motor link and a neutral Pilot drive packet.")
+            if not self.simulated and (self.simulation_only or body.get("confirm_real_time") is not True):
+                raise Rejected(409, "Real time requires an explicit props-clear and kill-switch confirmation.")
+            now = time.monotonic()
+            self._cancel_compass()
+            self.ros_run = RosRun(secrets.token_urlsafe(18), now, now)
+            return {**self._ros_state(), "heartbeat_token": self.ros_run.token}
+
+    def ros_heartbeat(self, token):
+        with self.lock:
+            self._check_deadlines()
+            if (self.ros_run is None or not isinstance(token, str) or not token.isascii()
+                    or not secrets.compare_digest(token, self.ros_run.token)):
+                raise Rejected(409, "ROS drive heartbeat belongs to a different run.")
+            if self._ros_active:
+                self.ros_run.heartbeat = time.monotonic()
+            return self._ros_state()
+
+    def ros_state(self):
+        with self.lock:
+            self._check_deadlines()
+            return self._ros_state()
+
+    def _ros_state(self):
+        run = self.ros_run
+        return {
+            "mode": "simulation" if self.simulated else "realtime", "armed": self.lease is not None,
+            "bridge": self.ros_bridge_ready, "active": self._ros_active,
+            "status": run.status if run else "idle", "reason": run.reason if run else None,
+            "commands_received": run.commands if run else 0,
+            "commands": {"minn_kota": self.target if self._ros_active else (0, 0),
+                         "u92": self.u92_target if self._ros_active else (0, 0)},
+            "elapsed_s": (time.monotonic() if run.ended is None else run.ended) - run.started if run else 0,
+        }
+
+    def ros_command(self, request):
+        """Apply one /roboat/cmd_vel request only inside an active, heartbeated ROS drive run."""
+        with self.lock:
+            self._check_deadlines()
+            run = self.ros_run
+            if not self._ros_active or self.mode_request is not None:
+                return False
+            if ros_bridge.request_problem(request, time.time(), run.request) is not None:
+                return False
+            run.request, run.commands, run.last_command = request, run.commands + 1, time.monotonic()
+            if run.heartbeat is None or self.link_paused or not self.firmware_armed or self.drive_limits is None:
+                run.status, run.reason = "waiting", "Waiting for the browser heartbeat and an armed link."
+                self._set_targets((0, 0), (0, 0))
+                return False
+            run.status, run.reason = "driving", None
+            self._apply_drive(*ros_bridge.drive_axes(request), self.mission_power)
+            return True
+
+    def ros_pilot_state(self):
+        with self.lock:
+            self._check_deadlines()
+            run = self.ros_run
+            heartbeat_ok = (self._ros_active and run.heartbeat is not None
+                            and time.monotonic() < run.heartbeat + GOTO_HEARTBEAT_TIMEOUT)
+            return {"mode": "simulation" if self.simulated else "realtime",
+                    "armed": self.lease is not None and self.firmware_armed, "lease_active": self.lease is not None,
+                    "heartbeat_ok": heartbeat_ok, "stop_latched": self.stop_pending,
+                    "drive_source": self._drive_source(), "reason": run.reason if run else None}
 
     def load_compass(self, path):
         self.compass_path = path
@@ -854,12 +961,15 @@ class Control:
             "alignment_updates": None if calibration is None else calibration.alignment_updates,
         }
 
-    def goto_tick(self, *, simulated, fix=None, yaw=None):
+    def goto_tick(self, *, simulated, fix=None, yaw=None, heading=None):
+        """Real time passes the receiver fix. Simulation passes Gazebo's GPS fix and pose heading."""
         with self.lock:
             if simulated != self.simulated or self.mode_request is not None or self._mission_active:
                 return
-            if not simulated:
-                self.nav_fix = fix
+            self.nav_fix = fix
+            if simulated:
+                self.sim_heading = heading if fix is not None and finite(heading) else None
+                self._record_sim_track(fix)
             self._check_deadlines()
             if not self._goto_active:
                 return
@@ -894,7 +1004,7 @@ class Control:
                 return None, None
             point = self.sim_track[-1]
             record = {
-                "source": "pilot-simulation", "revision": os.environ.get("ROBOAT_RELEASE", "working-tree"),
+                "source": "gazebo/gps", "revision": os.environ.get("ROBOAT_RELEASE", "working-tree"),
                 "capture_seconds": point["timestamp"], "sequence": self.sim_sequence,
                 "valid": True, "data": {
                     "fix": True, "provenance": "simulated", "latitude_deg": point["lat"], "longitude_deg": point["lon"],
@@ -904,18 +1014,14 @@ class Control:
             }
             return record, list(self.sim_track)
 
-    def _update_sim_fix(self, applied):
-        pose = self.free_drive.pose
-        position = Point(*to_geo(pose.x, pose.y))
-        heading = math.degrees(pose.heading) % 360
-        forward = 0.9 * sum(applied) / 255
-        now = time.time()
-        self.nav_fix = Fix(position, now, 0.1, abs(forward), (heading + (180 if forward < 0 else 0)) % 360)
-        self.sim_heading = heading
-        if not self.sim_track or now - self.sim_track[-1]["timestamp"] >= GOTO_PERIOD * 0.95:
-            self.sim_sequence += 1
-            self.sim_track.append({**asdict(position), "timestamp": now, "simulated": True,
-                                   "heading": heading, "speed": abs(forward)})
+    def _record_sim_track(self, fix):
+        if fix is None or not fix.valid or not fix.position.valid or self.sim_heading is None:
+            return
+        if self.sim_track and fix.capture - self.sim_track[-1]["timestamp"] < GOTO_PERIOD * 0.95:
+            return
+        self.sim_sequence += 1
+        self.sim_track.append({**asdict(fix.position), "timestamp": fix.capture, "simulated": True,
+                               "heading": self.sim_heading, "speed": fix.speed_mps})
 
     def stop(self):
         with self.lock:
@@ -992,23 +1098,9 @@ class Control:
     def serial_target(self):
         with self.lock:
             self._check_deadlines()
-            if self.gate is not None and self.firmware_armed and self.lease and self.sequence:
-                forward, turn = self.gate.update(time.monotonic(), self.applied)
-                if not self.gate.navigator.active:
-                    self._disarm()
-                else:
-                    self.budget_amps = self.max_budget_amps
-                    target = mix(
-                        forward, turn, self.max_power, self.max_total_pwm, self.budget_amps,
-                    )
-                    self._set_targets(target, self.u92_target)
-            elif self.gate is None and self.free_drive is not None and self.simulated:
-                combined = tuple(max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
-                self.free_drive.coast(time.monotonic(), combined)
-                self._update_sim_fix(combined)
             return self.lease, self.target
 
-    def serial_feedback(self, lease, enabled, outputs):
+    def serial_feedback(self, lease, enabled, outputs, reason=None):
         with self.lock:
             self._check_deadlines()
             if self.mode_request is not None:
@@ -1018,7 +1110,7 @@ class Control:
             self.firmware_armed = enabled
             self.applied = outputs
             if lease is not None and not enabled and self.lease == lease:
-                self._disarm("Motor controller disarmed.")
+                self._disarm(reason or "Motor controller disarmed.")
 
     def u92_feedback(self, available, outputs):
         with self.lock:
@@ -1149,28 +1241,65 @@ class ArduinoLink:
         self.port.close()
 
 
-class SimulatedLink:
+class GazeboLink:
+    """Simulation's motor link. Pilot's approved PWM goes only to Gazebo, never to serial.
+
+    It acknowledges ARM and STOP like the Uno so the controls work with no simulator,
+    but every applied output is zero unless Gazebo accepted the update in the session
+    that was current at ARM. A dropped, restarted or newly connected Gazebo session
+    reports disarmed, so Pilot ends the lease and a fresh ARM is needed to drive it.
+    """
+
     supports_actuator = True
     supports_u92 = True
 
-    def __init__(self):
+    def __init__(self, simulator):
+        self.simulator = simulator
         self.enabled = False
+        self.session = None
+        self.minn = self.u92 = (0, 0)
+        self.disarm_reason = None
         self.position = ACTUATOR_REST_POSITION
         self.actuator_armed = False
 
+    def _forward(self, link):
+        """Publish the pair (neutral outside the armed session). Return True if Gazebo applies it."""
+        if not link.online:
+            return False
+        armed_session = self.enabled and self.session is not None and self.session == link.session
+        drive = DrivePwm.from_pairs(self.minn, self.u92) if armed_session else DrivePwm()
+        delivered = self.simulator.publish(drive, link)
+        return delivered and armed_session and not link.needs_neutral
+
     def exchange(self, mode, outputs=(0, 0)):
+        link = self.simulator.link()
+        current = link.session if link.online else None
+        self.disarm_reason = None
         if mode != DRIVE:
             self.enabled = mode == ARM
-        return self.enabled, outputs if self.enabled else (0, 0)
+            self.session = current if self.enabled else None
+        elif self.enabled and current != self.session:
+            self.disarm_reason = ("Gazebo disconnected. Arm again to drive." if current is None
+                                  else "Gazebo session changed. Arm again to drive it.")
+            self.enabled, self.session = False, None
+        self.minn = outputs if self.enabled and mode == DRIVE else (0, 0)
+        if mode != DRIVE:
+            self.u92 = (0, 0)
+        live = self._forward(link)
+        return self.enabled, self.minn if live else (0, 0)
 
     def send_drive(self, mode, outputs):
         return partial(self.exchange, mode, outputs)
 
     def close(self):
-        pass
+        self.enabled, self.session = False, None
+        self.minn = self.u92 = (0, 0)
+        self._forward(self.simulator.link())
 
     def exchange_u92(self, outputs):
-        return outputs if self.enabled else (0, 0)
+        self.u92 = outputs if self.enabled else (0, 0)
+        live = self._forward(self.simulator.link())
+        return self.u92 if live else (0, 0)
 
     def send_u92(self, outputs):
         return partial(self.exchange_u92, outputs)
@@ -1186,7 +1315,7 @@ class SimulatedLink:
             self.actuator_armed = True
         elif command in ("A", "B"):
             if not self.actuator_armed:
-                raise OSError("Simulated actuator requires an arm command.")
+                raise OSError("Simulation servo requires an arm command.")
             self.actuator_armed = False
             self.position = command
         return self.position
@@ -1303,12 +1432,15 @@ def run_autopilot(control, done, gateway, imu_directory):
         if gps_free_active:
             done.wait(GOTO_PERIOD)
             continue
-        fix = yaw = None
-        if not simulated:
+        fix = yaw = heading = None
+        if simulated:
+            # Gazebo GPS and pose stand in for the receiver and heading, read outside Pilot's lock.
+            fix, heading = control.simulator.navigation()
+        else:
             fix = read_gps(gateway.navigation())
             if run is not None:
                 yaw = read_yaw(imu_directory, time.time(), preferred)
-        control.goto_tick(simulated=simulated, fix=fix, yaw=yaw)
+        control.goto_tick(simulated=simulated, fix=fix, yaw=yaw, heading=heading)
         if not simulated or calibrating:
             control.compass_tick(read_imu_sample(imu_directory, time.time(), identity=identity), fix)
         done.wait(max(0, GOTO_PERIOD - (time.monotonic() - started)))
@@ -1327,7 +1459,8 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
         link = None
         try:
             if simulated:
-                link = SimulatedLink()
+                # Simulation drives Gazebo only. The Uno, if present, sees only STOP and neutral frames.
+                link = GazeboLink(control.simulator)
                 monitor = UnoMonitor(control, serial_module, port if not control.simulation_only else None)
             else:
                 drive_port = port or fallback_drive_port
@@ -1368,7 +1501,8 @@ def run_link(control, done, serial_module, port, *, fallback_drive_port=None):
                 else:
                     enabled, applied = read_reply()
                 hardware_lease = lease if enabled else None
-                control.serial_feedback(lease if mode != STOP else None, enabled, applied)
+                control.serial_feedback(lease if mode != STOP else None, enabled, applied,
+                                        reason=getattr(link, "disarm_reason", None))
                 u92_applied = None
                 with control.lock:
                     control._check_deadlines()
@@ -1470,21 +1604,18 @@ class PilotHandler(BaseHTTPRequestHandler):
                 else:
                     self.reply(404, {"error": "Unknown autopilot route."})
             return
-        if self.path.startswith("/api/gcs/automation/"):
-            if self.path != "/api/gcs/automation/state":
-                self.reply(404, {"error": "Unknown automation route."})
+        if self.path.startswith("/api/gcs/ros/"):
+            if self.path != "/api/gcs/ros/state":
+                self.reply(404, {"error": "Unknown ROS drive route."})
             elif self.gcs_host() is not None:
-                if self.server.automation is None:
-                    self.reply(503, {"error": "Automation is unavailable."})
-                else:
-                    self.reply(200, self.server.automation.state())
+                self.reply(200, self.server.control.ros_state())
             return
         if self.path.startswith(("/api/gcs/", "/tiles/")):
             self.gcs_get()
             return
         path = self.path.partition("?")[0]
         stream = path.endswith(".mjpg")
-        preview = self.server.camera_previews.get(path[:-5] + ".jpg" if stream else path)
+        preview = self.server.visible_previews().get(path[:-5] + ".jpg" if stream else path)
         if path in ("/api/status", "/api/map") or path.startswith("/api/camera/"):
             if self.gcs_host() is None:
                 return
@@ -1493,11 +1624,12 @@ class PilotHandler(BaseHTTPRequestHandler):
             https_port = getattr(self.server, "https_port", None)
             if https_port is not None:
                 status["https_port"] = https_port
-            if self.server.camera_previews:
-                status["camera_previews"] = list(self.server.camera_previews)
+            previews = self.server.visible_previews()
+            if previews:
+                status["camera_previews"] = list(previews)
             self.reply(200, status)
         elif self.path == "/api/map":
-            self.reply(200, read_map_snapshot(getattr(self.server, "map_path", None), time.time()))
+            self.reply(200, read_map_snapshot(self.server.current_map_path(), time.time()))
         elif path == OAK_DEPTH_JSON:
             metadata = read_depth_metadata(self.server.oak_depth_path)
             if metadata is None:
@@ -1570,7 +1702,10 @@ class PilotHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if self.path.startswith("/api/gcs/mission/"):
-            self.autopilot_post(self.path.removeprefix("/api/gcs/mission/"), mission=True)
+            self.autopilot_post(self.path.removeprefix("/api/gcs/mission/"), kind="mission")
+            return
+        if self.path.startswith("/api/gcs/ros/"):
+            self.autopilot_post(self.path.removeprefix("/api/gcs/ros/"), kind="ros")
             return
         if self.path.startswith(TUNING_ROUTE + "/"):
             self.gcs_tuning(write=True)
@@ -1580,9 +1715,6 @@ class PilotHandler(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/api/gcs/autopilot/"):
             self.autopilot_post(self.path.removeprefix("/api/gcs/autopilot/"))
-            return
-        if self.path.startswith("/api/gcs/automation/"):
-            self.automation_post(self.path.removeprefix("/api/gcs/automation/"))
             return
         if self.path == PREFETCH_ROUTE:
             self.gcs_prefetch(write=True)
@@ -1596,7 +1728,7 @@ class PilotHandler(BaseHTTPRequestHandler):
             "/api/actuator/heartbeat": "heartbeat",
             "/api/actuator/position": "position",
         }
-        if self.path not in ("/api/arm", "/api/drive", "/api/stop", "/api/gate", "/api/mode", *actuator_routes):
+        if self.path not in ("/api/arm", "/api/drive", "/api/stop", "/api/mode", *actuator_routes):
             self.reply(404, {"error": "Page not found."})
             return
         password = self.headers.get("X-Pilot-Password", "")
@@ -1610,8 +1742,8 @@ class PilotHandler(BaseHTTPRequestHandler):
                 result = control.stop()
             elif self.path == "/api/mode":
                 result = control.change_mode(self.read_body().get("mode"))
-            elif self.path in ("/api/arm", "/api/gate"):
-                result = control.arm(gate=self.path == "/api/gate")
+            elif self.path == "/api/arm":
+                result = control.arm()
             elif self.path in actuator_routes:
                 action = actuator_routes[self.path]
                 epoch = control.servo_epoch
@@ -1700,8 +1832,8 @@ class PilotHandler(BaseHTTPRequestHandler):
         else:
             self.reply(200, result)
 
-    def autopilot_post(self, action, *, mission=False):
-        start = "start" if mission else "goto"
+    def autopilot_post(self, action, *, kind="goto"):
+        start = "goto" if kind == "goto" else "start"
         if action not in (start, "heartbeat", "stop"):
             self.reply(404, {"error": "Unknown autopilot route."})
             return
@@ -1714,47 +1846,25 @@ class PilotHandler(BaseHTTPRequestHandler):
             return
         if not self.gcs_browser_write(stop=action == "stop"):
             return
+        state, begin, heartbeat = {
+            "goto": (control.goto_state, control.goto_start, control.goto_heartbeat),
+            "mission": (control.mission_state, control.mission_start, control.mission_heartbeat),
+            "ros": (control.ros_state, control.ros_start, control.ros_heartbeat),
+        }[kind]
         if action == "stop":
             control.stop()
-            self.reply(200, control.mission_state() if mission else control.goto_state())
+            self.reply(200, state())
             return
         if error is not None:
             self.reply(error.status, {"error": error.message})
             return
         try:
             if action == start:
-                begin = control.mission_start if mission else control.goto_start
                 result = begin(body, self.headers.get("X-Pilot-Lease"))
             else:
-                heartbeat = control.mission_heartbeat if mission else control.goto_heartbeat
                 result = heartbeat(body.get("heartbeat_token"))
         except Rejected as error:
             self.reply(error.status, {"error": error.message})
-        else:
-            self.reply(200, result)
-
-    def automation_post(self, action):
-        body, body_error = self.gcs_command_body(8192, required=action == "plan")
-        if action not in ("plan", "start", "pause", "stop"):
-            self.reply(404, {"error": "Unknown automation route."})
-            return
-        password = self.headers.get("X-Pilot-Password", "")
-        if not password.isascii() or not secrets.compare_digest(password, self.server.control.pilot_password):
-            self.reply(401, {"error": "Check the pilot password."})
-            return
-        if not self.gcs_browser_write():
-            return
-        runner = self.server.automation
-        if runner is None:
-            self.reply(503, {"error": "Automation is unavailable."})
-            return
-        if body_error is not None:
-            self.reply(body_error.status, {"error": body_error.message})
-            return
-        try:
-            result = runner.plan(body) if action == "plan" else getattr(runner, action)()
-        except ValueError as error:
-            self.reply(400, {"error": str(error)})
         else:
             self.reply(200, result)
 
@@ -1854,7 +1964,7 @@ class PilotHandler(BaseHTTPRequestHandler):
                 gps, track = self.server.control.sim_gps()
                 if gps is not None:
                     overview.update(pilot_gps=gps, track=track)
-                self.reply(200, {**overview, "zed_imus": zed_imu_status(self.server.zed_imu_dir)})
+                self.reply(200, {**overview, "zed_imus": zed_imu_status(self.server.current_imu_dir())})
         elif self.path.startswith("/tiles/"):
             data = gateway.tile(self.path)
             if data is None:
@@ -2066,11 +2176,43 @@ def read_depth_metadata(path):
         return None
 
 
+class GazeboPreview(SharedJpegPreview):
+    """A Gazebo camera JPEG from the file bridge, served only while Pilot is in Simulation."""
+
+    def __init__(self, path, name, active, **options):
+        super().__init__(path, name, **options)
+        self._active = active
+        self._status.provider = "gazebo"
+
+    def _refresh(self):
+        if not self._active():
+            self._status.online = False
+            self._status.last_error = "Gazebo images appear only in Simulation."
+            return
+        super()._refresh()
+
+
+GAZEBO_PREVIEWS = {
+    "zed_front": ("/api/camera/gazebo-zed-front.jpg", "Gazebo ZED front"),
+    "zed_rear": ("/api/camera/gazebo-zed-rear.jpg", "Gazebo ZED rear"),
+    "oak": ("/api/camera/gazebo-oak.jpg", "Gazebo OAK"),
+    "gazebo_view": ("/api/camera/gazebo-view.jpg", "Gazebo view"),
+}
+
+
+def gazebo_previews(simulator, active, *, preview_fps=DEFAULT_PREVIEW_FPS):
+    """Camera cards for Gazebo's ZED, OAK and third-person follow camera, live while active() is true."""
+    if not simulator.enabled:
+        return {}
+    return {url: GazeboPreview(simulator.frames_dir / f"{camera}.jpg", name, active, preview_fps=preview_fps)
+            for camera, (url, name) in GAZEBO_PREVIEWS.items()}
+
+
 class PilotServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, address, control, camera_previews, *, tls=None, https_port=None, map_path=None, gcs=None,
-                 oak_depth_path=None, oak_color_status_path=None, mounts=None, automation=None, host_aliases=(),
+                 oak_depth_path=None, oak_color_status_path=None, mounts=None, host_aliases=(),
                  zed_imu_dir=None, sensor_settings=None, oak_imu_path=None, tuning=None):
         self.control = control
         self.camera_previews = camera_previews
@@ -2087,12 +2229,32 @@ class PilotServer(ThreadingHTTPServer):
         self.map_path = map_path
         self.gcs = gcs
         self.mounts = mounts
-        self.automation = AutomationRunner() if automation is None else automation
         super().__init__(address, PilotHandler)
+
+    def visible_previews(self):
+        """Every configured preview, with Gazebo cameras only while Pilot is in Simulation."""
+        simulated = self.control.simulated
+        return {url: preview for url, preview in self.camera_previews.items()
+                if simulated or not isinstance(preview, GazeboPreview)}
+
+    def _simulator(self):
+        simulator = self.control.simulator
+        return simulator if self.control.simulated and simulator.enabled else None
+
+    def current_map_path(self):
+        """Simulation shows Gazebo's perception map; Real time shows the boat's."""
+        if self.control.simulated:
+            simulator = self._simulator()
+            return simulator.map_path if simulator else None
+        return self.map_path
+
+    def current_imu_dir(self):
+        simulator = self._simulator()
+        return simulator.imu_dir if simulator else self.zed_imu_dir
 
     def camera_status(self):
         cameras = []
-        for url, preview in self.camera_previews.items():
+        for url, preview in self.visible_previews().items():
             status = {key: value for key, value in preview.status().items() if key in CAMERA_FIELDS}
             status.update(url=url, stream_url=url.removesuffix(".jpg") + ".mjpg",
                           stream_fps=preview.stream_fps())
@@ -2265,6 +2427,15 @@ def main():
     parser.add_argument("--tile-url", default=DEFAULT_URL, help="HTTP(S) tile URL with {z}, {x}, and {y}")
     parser.add_argument("--no-satellite", action="store_true", help="disable satellite tile downloads")
     parser.add_argument("--simulation-only", action="store_true", help="prevent switching a preview to live hardware")
+    parser.add_argument("--gazebo", default=os.environ.get("ROBOAT_GAZEBO_HOST") or "auto", metavar="auto|off|HOST",
+                        help="Simulation vessel: auto reads the local Gazebo bridge, HOST adds a remote Gazebo ROS "
+                             "peer, off leaves Simulation with no simulator (also ROBOAT_GAZEBO_HOST)")
+    parser.add_argument("--gazebo-output-dir", type=Path, default=None, metavar="DIR",
+                        help="Gazebo file bridge output (default ROBOAT_GAZEBO_OUTPUT or the system temp roboat-gazebo)")
+    parser.add_argument("--ros-bridge", choices=("auto", "on", "off"),
+                        default=os.environ.get("ROBOAT_ROS_BRIDGE") or "auto",
+                        help="accept ROS 2 /roboat/cmd_vel as an operator-started drive source when rclpy "
+                             "and roboat_msgs import (also ROBOAT_ROS_BRIDGE)")
     parser.add_argument("--oak-preview", type=Path, help="latest JPEG from the shared OAK camera provider")
     parser.add_argument("--oak-depth-dir", type=Path, help="directory containing the OAK depth JPEG and JSON")
     parser.add_argument("--zed-imu-dir", type=Path, help="directory containing the ZED HID IMU JSON snapshots")
@@ -2319,6 +2490,12 @@ def main():
     if args.simulation_only and (not args.simulate or args.serial or args.live_port
                                  or args.camera or args.oak_preview or args.oak_depth_dir):
         parser.error("--simulation-only needs --simulate and cannot configure hardware sources")
+    if args.ros_bridge not in ("auto", "on", "off"):
+        parser.error("--ros-bridge must be auto, on or off")
+    try:
+        simulator = GazeboVessel(args.gazebo, args.gazebo_output_dir)
+    except ValueError as error:
+        parser.error(str(error))
     if args.oak_ip is not None:
         from roboat.sensors.oak_preview import parse_camera_ip
         if args.oak_preview is None:
@@ -2391,7 +2568,7 @@ def main():
 
     control = Control(
         args.max_power, args.simulate, args.max_total_pwm, args.budget_amps,
-        pilot_password=pilot_password, simulation_only=args.simulation_only,
+        pilot_password=pilot_password, simulation_only=args.simulation_only, simulator=simulator,
     )
     control.geofence_path = mounts_path.parent / "autopilot-geofence.json"
     control.mission_course_path = args.mission_course
@@ -2432,22 +2609,16 @@ def main():
             args.oak_depth_dir / "oak-depth.jpg", "OAK-D Pro W depth",
             preview_fps=args.camera_preview_fps,
         )
+    camera_previews.update(gazebo_previews(simulator, lambda: control.simulated, preview_fps=args.camera_preview_fps))
     satellite = None if args.no_satellite else TileCache(args.tile_cache, args.tile_url)
     gateway = GcsGateway(args.gcs_lab_port, done, args.offline_tiles, satellite=satellite)
-
-    def automation_anchor():
-        # Anchor at the last real GPS fix; a simulated Pilot track is not a fix.
-        fixes = [point for point in gateway.overview()["track"] if not point.get("simulated")]
-        return (fixes[-1]["lat"], fixes[-1]["lon"]) if fixes else None
-
-    automation = AutomationRunner(anchor_provider=automation_anchor)
     threading.Thread(target=gateway.watch, daemon=True, name="GCS recorder health").start()
     mounts = MountStore(args.mounts, REPO_DEFAULT)
     zed_imu_dir = args.zed_imu_dir
     if zed_imu_dir is None and not args.simulation_only:
         zed_imu_dir = Path.home() / "roboat-gcs" / "hardware"
     options = {"map_path": args.map_observations, "gcs": gateway, "oak_depth_path": depth_path, "mounts": mounts,
-               "automation": automation, "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir,
+               "host_aliases": host_aliases, "zed_imu_dir": zed_imu_dir,
                "sensor_settings": sensor_settings, "tuning": TuningStore(args.tuning)}
     if args.oak_preview is not None:
         options["oak_color_status_path"] = args.oak_preview.with_suffix(".json")
@@ -2494,6 +2665,7 @@ def main():
             worker.start()
             autopilot_worker.start()
             mission_worker.start()
+            ros_bridge.start(control, done, args.ros_bridge, revision=os.environ.get("ROBOAT_RELEASE", "working-tree"))
             server.serve_forever(poll_interval=0.1)
         except KeyboardInterrupt:
             pass
@@ -2502,7 +2674,6 @@ def main():
             done.set()
             control.wake_link.set()
             control.poll_link.set()
-            automation.close()
             if satellite is not None:
                 satellite.stop()
             if worker.ident is not None:

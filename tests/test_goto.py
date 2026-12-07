@@ -11,12 +11,8 @@ from roboat.autonomy.goto import (
     ACQUIRE_DISTANCE_M, ACQUIRE_TIME_S, NO_PROGRESS_S, Fix, Guidance, HeadingEstimate, Point, Yaw, distance_bearing,
 )
 from roboat.autonomy.navigation import read_gps, read_yaw
-from roboat.simulation.virtual_vessel import to_geo
+from fake_gazebo import FakeGazebo, point
 import server
-
-
-def point(east=0, north=0):
-    return Point(*to_geo(east, north))
 
 
 class GuidanceTests(unittest.TestCase):
@@ -113,18 +109,21 @@ class ControlTests(unittest.TestCase):
         self.now = 1000.0
         self.enterContext(patch.object(server.time, "monotonic", lambda: self.now))
         self.enterContext(patch.object(server.time, "time", lambda: self.now))
-        self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True)
+        self.vessel = FakeGazebo(clock=lambda: self.now)
+        self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True,
+                                      simulator=self.vessel)
         self.target = asdict(point(north=30))
         self.lease = None
         self.sequence = 0
 
-    def arm(self, *, gate=False):
+    def arm(self):
         self.control.stop_pending = False  # Model the worker's completed STOP exchange.
         self.control.serial_feedback(None, False, (0, 0))
-        self.lease = self.control.arm(gate=gate)["lease"]
+        self.lease = self.control.arm()["lease"]
         self.control.serial_feedback(self.lease, True, (0, 0))
         self.drive()
         self.control.serial_target()
+        self.tick()
 
     def drive(self, forward=0, turn=0, **settings):
         self.sequence += 1
@@ -135,6 +134,10 @@ class ControlTests(unittest.TestCase):
         return self.control.goto_start({**self.target, **settings}, self.lease)["heartbeat_token"]
 
     def tick(self, simulated=True, **inputs):
+        if simulated and not inputs:
+            # Simulation reads Gazebo's GPS and pose; the fake hull stands in for the file bridge.
+            fix, heading = self.vessel.navigation()
+            inputs = {"fix": fix, "heading": heading}
         self.control.goto_tick(simulated=simulated, **inputs)
 
     def tick_armed(self, *, browser=True):
@@ -174,10 +177,6 @@ class ControlTests(unittest.TestCase):
         self.control.firmware_armed = True
         self.drive(forward=1, power=0)
         with self.assertRaisesRegex(server.Rejected, "neutral"):
-            self.start()
-        self.control.stop()
-        self.arm(gate=True)
-        with self.assertRaisesRegex(server.Rejected, "Arm drive"):
             self.start()
 
     def test_gps_range_and_parameter_gates(self):
@@ -388,13 +387,13 @@ class ControlTests(unittest.TestCase):
         self.assertGreater(right, 0)
         self.assertLessEqual(abs(left) + abs(right), int(3 * 255 / 30))
 
-    def test_simulation_link_reaches_target_thirty_metres_east(self):
+    def test_gazebo_link_reaches_target_thirty_metres_east(self):
         control = self.control
         done = threading.Event()
         sent = []
         target = None
         token = None
-        link = server.SimulatedLink()
+        link = server.GazeboLink(self.vessel)
         apply = link.exchange
 
         def exchange(mode, outputs=(0, 0)):
@@ -407,9 +406,10 @@ class ControlTests(unittest.TestCase):
             if self.lease is None:
                 self.lease = control.arm()["lease"]
             self.drive()
+            if token is None:
+                self.tick()
             if token is None and control.firmware_armed and control.nav_fix:
-                pose = control.free_drive.pose
-                target = point(pose.x + 30, pose.y)
+                target = point(self.vessel.east + 30, self.vessel.north)
                 token = control.goto_start(asdict(target), self.lease)["heartbeat_token"]
             if token is not None and len(sent) % 2 == 0:
                 control.goto_heartbeat(token)
@@ -417,7 +417,7 @@ class ControlTests(unittest.TestCase):
             if control.goto_state()["status"] == "arrived" or len(sent) >= 2400:
                 done.set()
 
-        with (patch.object(server, "SimulatedLink", return_value=link), patch.object(link, "exchange", exchange),
+        with (patch.object(server, "GazeboLink", return_value=link), patch.object(link, "exchange", exchange),
               patch.object(control.poll_link, "wait", next_frame)):
             server.run_link(control, done, None, None)
         state = control.goto_state()
@@ -426,13 +426,16 @@ class ControlTests(unittest.TestCase):
         self.assertTrue(any(mode == server.DRIVE and left > right for mode, (left, right) in sent))
         self.assertEqual(sent[-1], (server.STOP, (0, 0)))
         record, track = control.sim_gps()
-        self.assertEqual(record["source"], "pilot-simulation")
+        self.assertEqual(record["source"], "gazebo/gps")
+        self.assertTrue(any(drive.minn_left > drive.minn_right for drive in self.vessel.published))
         self.assertGreater(distance_bearing(Point(track[0]["lat"], track[0]["lon"]), control.nav_fix.position)[0], 5)
 
 
 class AutopilotHttpTests(unittest.TestCase):
     def setUp(self):
-        self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True)
+        self.vessel = FakeGazebo()
+        self.control = server.Control(100, True, pilot_password="fake-password", simulation_only=True,
+                                      simulator=self.vessel)
         self.server = self.enterContext(server.PilotServer(("127.0.0.1", 0), self.control, {}))
         worker = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         worker.start()
@@ -469,6 +472,8 @@ class AutopilotHttpTests(unittest.TestCase):
         self.control.serial_feedback(lease, True, (0, 0))
         self.control.drive({"seq": 1, "lease": lease, "forward": 0, "turn": 0, "power": 15})
         self.control.serial_target()
+        fix, heading = self.vessel.navigation()
+        self.control.goto_tick(simulated=True, fix=fix, heading=heading)
         self.assertEqual(self.request("POST", "goto", asdict(point(north=10)))[0], 409)
         code, run = self.request("POST", "goto", asdict(point(north=10)), **{"X-Pilot-Lease": lease})
         self.assertEqual(code, 200, run)

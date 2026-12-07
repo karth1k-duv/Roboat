@@ -429,11 +429,11 @@ body.gcs-shell { height: 100vh; height: 100dvh; overflow: hidden; }
 [data-compact-monitor="true"] .gcs-header-right { grid-template-columns: minmax(0, 1fr); }
 [data-compact-monitor="true"] .gcs-shell .gcs-tabs button { min-height: 44px; }
 /* Phone held sideways: shorter tab rows, and the map drops its title strip (the Map tab already
-   names it) unless the Run gate button is showing, so the map keeps a usable height without scrolling. */
+   names it), so the map keeps a usable height without scrolling. */
 @media (max-height: 520px) {
   [data-compact-monitor="true"] .gcs-shell :is(.gcs-tabs, .dashboard-tabs) button { min-height: 36px; }
-  [data-compact-monitor="true"] .gcs-shell .map-view:has(#gate[hidden]) { grid-template-rows: minmax(120px, 1fr) auto auto; }
-  [data-compact-monitor="true"] .gcs-shell .map-view:has(#gate[hidden]) > .section-header { display: none; }
+  [data-compact-monitor="true"] .gcs-shell .map-view { grid-template-rows: minmax(120px, 1fr) auto auto; }
+  [data-compact-monitor="true"] .gcs-shell .map-view > .section-header { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

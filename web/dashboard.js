@@ -17,48 +17,10 @@ function pwmText(status, pwm) {
 }
 
 function mapObjects(status, liveMap) {
-  if (!status) return [];
-  if (!status.simulated) return liveMap?.objects ?? [];
-  const gate = status.gate;
-  if (!gate) return [];
-  const sin = Math.sin(gate.heading);
-  const cos = Math.cos(gate.heading);
-  return [
-    [-gate.buoy_half_spacing, "Green buoy", "#a9db79"],
-    [gate.buoy_half_spacing, "Red buoy", "#e98083"],
-  ].map(([x, label, color]) => ({
-    label, color, kind: "buoy",
-    starboard_m: (x - gate.x) * cos + gate.y * sin,
-    ahead_m: (x - gate.x) * sin - gate.y * cos,
-  }));
+  return status ? liveMap?.objects ?? [] : [];
 }
 
-// Squares fixed to the simulated water, so they slide and turn as the boat moves.
-function drawWaterCheckerboard(context, pose, origin, scale, cell, reach) {
-  const sin = Math.sin(pose.heading);
-  const cos = Math.cos(pose.heading);
-  const screen = (x, y) => {
-    const dx = x - pose.x;
-    const dy = y - pose.y;
-    return [origin.x + (dx * cos - dy * sin) * scale, origin.y - (dx * sin + dy * cos) * scale];
-  };
-  const first = value => Math.floor((value - reach) / cell);
-  const last = value => Math.ceil((value + reach) / cell);
-  for (let i = first(pose.x); i <= last(pose.x); i++) {
-    for (let j = first(pose.y); j <= last(pose.y); j++) {
-      context.fillStyle = (i + j) % 2 ? "#0b0b0b" : "#1c1c1c";
-      const corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]]
-        .map(([a, b]) => screen(a * cell, b * cell));
-      context.beginPath();
-      context.moveTo(...corners[0]);
-      for (const corner of corners.slice(1)) context.lineTo(...corner);
-      context.closePath();
-      context.fill();
-    }
-  }
-}
-
-function drawGate(canvas, mapItems, status, liveMap) {
+function drawBoatMap(canvas, mapItems, status, liveMap) {
   const width = canvas.clientWidth;
   const height = canvas.clientHeight;
   if (!width || !height) return;
@@ -80,22 +42,17 @@ function drawGate(canvas, mapItems, status, liveMap) {
   if (scale <= 0) return;
   const origin = { x: width / 2, y: 32 + (height - 64) * ahead / (ahead + astern) };
   const cell = Math.max(1, Math.ceil(28 / scale));
-  const pose = status?.simulated ? status.gate : null;
-  if (pose) {
-    drawWaterCheckerboard(context, pose, origin, scale, cell, Math.hypot(width, height) / scale);
-  } else {
-    context.strokeStyle = "#232323";
-    context.beginPath();
-    for (let x = origin.x % (cell * scale); x < width; x += cell * scale) {
-      context.moveTo(x, 0);
-      context.lineTo(x, height);
-    }
-    for (let y = origin.y % (cell * scale); y < height; y += cell * scale) {
-      context.moveTo(0, y);
-      context.lineTo(width, y);
-    }
-    context.stroke();
+  context.strokeStyle = "#232323";
+  context.beginPath();
+  for (let x = origin.x % (cell * scale); x < width; x += cell * scale) {
+    context.moveTo(x, 0);
+    context.lineTo(x, height);
   }
+  for (let y = origin.y % (cell * scale); y < height; y += cell * scale) {
+    context.moveTo(0, y);
+    context.lineTo(width, y);
+  }
+  context.stroke();
   context.font = canvasFont(14, "--font-ui");
   context.fillStyle = "#a39e93";
   context.textAlign = "left";
@@ -143,19 +100,15 @@ function drawGate(canvas, mapItems, status, liveMap) {
   }
 }
 
-export function renderMap(canvas, items, message, status, liveMap, idleMessage) {
-  const gate = status?.gate;
-  const phase = gate?.phase;
-  const tracking = phase === "approach" || phase === "crossing";
-  setText(message, gate ? gate.message + (tracking && !gate.pair_visible
-    ? " Using simulated position after the buoys leave view." : "")
-    : status?.simulated ? idleMessage
+export function renderMap(canvas, items, message, status, liveMap) {
+  const feed = status?.simulated ? "Gazebo" : "Live";
+  setText(message, status?.simulated && !status.simulator?.connected ? "Simulation · No simulator connected."
       : liveMap?.state === "current" ? (liveMap.objects.length
-        ? "Live detections · distances from the boat." : "Live feed · no mapped objects.")
+        ? `${feed} detections · distances from the boat.` : `${feed} feed · no mapped objects.`)
       : liveMap?.state === "stale" ? "Detection feed is stale. Waiting for a fresh snapshot."
       : liveMap?.state === "unavailable" ? "Waiting for a valid detection snapshot."
       : "No live detections. A calibrated detection feed is required.");
-  drawGate(canvas, items, status, liveMap);
+  drawBoatMap(canvas, items, status, liveMap);
 }
 
 export function renderTelemetry(ui, status) {

@@ -198,7 +198,7 @@ def run_acceptance(args, vehicle):
         options.seed = seed
         options.headless = True
         options.gazebo_host = "local"
-        options.host_only = options.oak_jpeg = False
+        options.host_only = options.oak_jpeg = options.preview_jpeg = False
         try:
             result = exercise(options, vehicle, layout(course, seed), factory)
         except (OSError, ValueError, RuntimeError) as exc:

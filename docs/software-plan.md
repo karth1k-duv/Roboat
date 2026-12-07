@@ -27,10 +27,9 @@ The [offline simulation guide](offline-simulation.md) documents the Gate and Sla
 | --- | --- |
 | `BoatController/` | Uno propulsion outputs, servo pulse limits, and serial watchdogs. |
 | `server.py`, `actuator.py`, `web/` | Pilot sessions, serial bridge, actuator authorization, input bindings, and dashboard. |
-| `gate.py` | Simulation entry point until a tested package migration preserves its callers. |
 | `roboat/sensors/`, `roboat/core/` | Device-specific readers publish timestamped, unit-labeled observations. Treat missing data as missing and track sensor health separately. |
 | `roboat/perception/`, `roboat/research/` | Recorded imagery, calibration, classification and offline AprilTag experiments. |
-| `roboat/simulation/`, `roboat/missions/` | Synthetic or replayed observations, challenge state, and test results. |
+| `roboat/simulation/`, `sim/gazebo/`, `roboat/missions/` | The Gazebo + VRX simulator bridge and launcher (the only simulator), dataset replay, challenge state, and test results. |
 | `roboat/competition/`, `roboat/telemetry/` | Rules, evidence, results, recording, and health. Replay consumes the same record format the recorder emits. |
 | `firmware/esp32_sensor/`, `config/`, `datasets/` | Environmental hardware code, versioned settings, and dataset manifests. Introduce each directory with its first working component. |
 
@@ -46,12 +45,7 @@ The live map reads the latest shared JSONL record with `kind` set to `boat_map`.
 
 Supported marker kinds are `buoy`, `drop_zone`, and `drop_off`. For a previously recorded sensor drop-off, reproject its position using a current boat pose and publish it in the current snapshot. The dashboard expires live snapshots after two seconds and clears their markers when the feed goes stale. This view is local to the boat. Course-scale history requires a shared world pose and recorded observations.
 
-Record and replay a deterministic gate trial without starting the pilot service. Use the checkout's Git revision for a reproducible record.
-
-```sh
-python -m roboat.simulation.gate_log record gate.jsonl --run-id gate-practice-01 --revision YOUR_GIT_SHA
-python -m roboat.simulation.gate_log replay gate.jsonl
-```
+Simulated Gate and Slalom runs use [Gazebo](gazebo.md), including its seeded headless acceptance runner. The built-in gate simulator and its record and replay commands were removed on 2026-12-06.
 
 ## Challenge modules
 

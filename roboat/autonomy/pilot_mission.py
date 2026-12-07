@@ -1,15 +1,17 @@
-"""Read mission input files and persist evidence outside the propulsion lock."""
+"""Read mission input files and persist evidence outside the propulsion lock.
+
+Real time reads the boat's ZED yaw windows and perception map. Simulation reads
+the same file formats from the Gazebo bridge, so the mission sees Gazebo exactly
+like real sensors.
+"""
 
 from dataclasses import dataclass
-import math
 import time
 
-from gate import GatePose, yaw_error
 from roboat.autonomy.navigation import read_zed_yaw_batch
 from roboat.core.map_snapshot import read_map_record
 from roboat.core.records import write_record
 from roboat.missions.runner import Mission
-from roboat.simulation.autonomy import SimPerception, yaw_record
 
 
 MISSION_PERIOD = 0.1
@@ -23,10 +25,6 @@ class MissionRun:
     started: float
     last_tick: float
     heartbeat: float | None = None
-    camera: SimPerception | None = None
-    last_pose: GatePose | None = None
-    last_capture: float | None = None
-    yaw_sequence: int = 0
     thrust_sequence: int = 0
     last_thrust_capture: float | None = None
     evidence_ready: bool = False
@@ -58,6 +56,14 @@ def flush_evidence(control):
             control._end_mission("Mission evidence could not be saved.", status="aborted")
 
 
+def mission_inputs(control, imu_directory, map_path):
+    """(IMU directory, boat-map path) for the current mode. Simulation never reads boat sensors."""
+    if not control.simulated:
+        return imu_directory, map_path
+    simulator = control.simulator
+    return (simulator.imu_dir, simulator.map_path) if simulator.enabled else (None, None)
+
+
 def run_local_mission(control, done, imu_directory, map_path):
     while not done.is_set():
         started = time.monotonic()
@@ -65,28 +71,16 @@ def run_local_mission(control, done, imu_directory, map_path):
         with control.lock:
             run = control.local_mission if control._mission_active else None
             if run is not None:
-                simulated = control.simulated
-                pose = control.free_drive.pose if simulated else None
+                directories = mission_inputs(control, imu_directory, map_path)
                 last = run.mission.state.last
-                calibration = control.compass if run.mission.course.raw["magnetometer"] else None
+                calibration = (control.compass if run.mission.course.raw["magnetometer"]
+                               and not control.simulated else None)
         if run is not None:
-            wall = time.time()
-            if simulated:
-                elapsed = wall - run.last_capture if run.last_capture is not None else 0
-                if elapsed > 0:
-                    yaw = math.degrees(yaw_error(pose.heading - run.last_pose.heading)) / elapsed
-                else:
-                    yaw = 0
-                run.last_pose, run.last_capture = pose, wall
-                run.yaw_sequence += 1
-                records = (yaw_record(run.mission.run_id, run.mission.revision, run.yaw_sequence, wall, yaw),)
-                chart = run.camera.capture(pose, wall, run.mission.run_id)
-                magnetometer = None
-            else:
-                chart = read_map_record(map_path)
-                records, magnetometer = read_zed_yaw_batch(
-                    imu_directory, time.time(), preferred=last.source if last else None,
-                    after=(last.run_id, last.sequence) if last else None, calibration=calibration)
+            imus, chart_path = directories
+            chart = read_map_record(chart_path)
+            records, magnetometer = read_zed_yaw_batch(
+                imus, time.time(), preferred=last.source if last else None,
+                after=(last.run_id, last.sequence) if last else None, calibration=calibration)
             control.mission_tick(run, records, chart, magnetometer, now=time.time())
         done.wait(max(0, MISSION_PERIOD - (time.monotonic() - started)))
     flush_evidence(control)

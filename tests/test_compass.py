@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from fake_gazebo import FakeGazebo
 import server
 from roboat.autonomy import compass
 from roboat.autonomy.goto import Fix, Point
@@ -139,7 +140,7 @@ class CompassControlTest(unittest.TestCase):
 
     def test_monitor_armed_feedback_and_servo_lease_block_calibration(self):
         control = server.Control(100, simulated=True, pilot_password="test-Password")
-        link = server.SimulatedLink()
+        link = server.GazeboLink(FakeGazebo())
         control.uno_feedback("monitor", link, True, (0, 0), (0, 0))
         with self.assertRaises(server.Rejected):
             control.compass_start()

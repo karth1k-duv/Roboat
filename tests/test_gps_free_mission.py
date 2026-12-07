@@ -21,9 +21,8 @@ from roboat.localization.local_state import EstimatorLimits, LocalPose, LocalSta
 from roboat.missions.behaviors import Gate, Search, Slalom
 from roboat.missions.mission_config import CONFIG, load_course
 from roboat.missions.runner import Mission
-from roboat.simulation.autonomy import SimPerception, practice_markers, suite, trial, yaw_record
-from roboat.simulation.course import Marker
-from gate import GatePose
+from fake_gazebo import FakeGazebo, FakeGazeboFiles
+from mission_harness import GatePose, Marker, SimPerception, practice_markers, suite, trial, yaw_record
 
 
 def chart(sequence, now, *positions, valid=True):
@@ -490,11 +489,17 @@ class PilotMissionTests(unittest.TestCase):
         self.assertEqual(self.control.mission_state()["status"], "aborted")
         self.assert_neutral()
 
-    def test_pilot_worker_completes_the_course_using_virtual_feedback(self):
+    def test_pilot_worker_completes_the_course_from_gazebo_files(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        course = load_course()
+        camera = SimPerception(0, practice_markers(radius=course.raw["buoy_radius_m"]), revision="test")
+        files = FakeGazeboFiles(directory, camera)
+        self.control.simulator = FakeGazebo(clock=lambda: self.now, imu_dir=files.imu_dir, map_path=files.map_path)
         self.arm_simulation()
-        start = self.control.free_drive.pose
+        start = files.pose
         token = self.control.mission_start({}, self.lease)["heartbeat_token"]
         self.control.mission_heartbeat(token)
+        files.step(self.now, (0, 0))
         elapsed = 0
 
         def advance(_delay):
@@ -506,14 +511,32 @@ class PilotMissionTests(unittest.TestCase):
                 self.control.mission_heartbeat(token)
                 lease, target = self.control.serial_target()
                 self.control.serial_feedback(lease, True, target)
+                self.control.u92_feedback(True, self.control.u92_target)
+                combined = tuple(max(-255, min(255, mk + u92))
+                                 for mk, u92 in zip(self.control.applied, self.control.u92_applied))
+                files.step(self.now, combined)
 
         done = SimpleNamespace(is_set=lambda: not self.control._mission_active or elapsed > 450, wait=advance)
         run_local_mission(self.control, done, None, None)
         state = self.control.mission_state()
         self.assertEqual(state["status"], "complete", state)
-        pose = self.control.free_drive.pose
+        pose = files.pose
         self.assertLess(((pose.x - start.x)**2 + (pose.y - start.y)**2)**0.5, 1.25)
         self.assert_neutral()
+        sources = {ref.get("source") for record in self.control.local_mission.mission.records
+                   if record.kind == "mission_command" for ref in record.data["inputs"]}
+        self.assertTrue({"gazebo-mixer", "zed1", "course-camera"} <= sources, sources)
+
+    def test_simulation_mission_never_reads_boat_sensors(self):
+        from roboat.autonomy.pilot_mission import mission_inputs
+        self.control.simulator = FakeGazebo(imu_dir=Path("gazebo-imu"), map_path=Path("gazebo-map.jsonl"))
+        self.assertEqual(mission_inputs(self.control, Path("boat-imu"), Path("boat-map.jsonl")),
+                         (Path("gazebo-imu"), Path("gazebo-map.jsonl")))
+        self.control.simulator = FakeGazebo(setting="off")
+        self.assertEqual(mission_inputs(self.control, Path("boat-imu"), Path("boat-map.jsonl")), (None, None))
+        self.control.simulated = False
+        self.assertEqual(mission_inputs(self.control, Path("boat-imu"), Path("boat-map.jsonl")),
+                         (Path("boat-imu"), Path("boat-map.jsonl")))
 
     def test_gps_practice_worker_does_not_read_navigation_during_mission(self):
         self.running()

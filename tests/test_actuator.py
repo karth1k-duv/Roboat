@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from server import ArduinoLink, BROWSER_TIMEOUT, Control, PilotHandler, Rejected, SimulatedLink
+from fake_gazebo import FakeGazebo
+from server import ArduinoLink, BROWSER_TIMEOUT, Control, PilotHandler, Rejected, GazeboLink
 
 
 class MemoryPilotHandler(PilotHandler):
@@ -24,7 +25,7 @@ class ActuatorTest(unittest.TestCase):
         clock.start()
         self.addCleanup(clock.stop)
         self.control = Control(100, simulated=True, pilot_password="test-Password")
-        self.link = SimulatedLink()
+        self.link = GazeboLink(FakeGazebo())
         self.tick()
 
     def tick(self):
@@ -65,7 +66,7 @@ class ActuatorTest(unittest.TestCase):
         for simulated in (True, False):
             with self.subTest(simulated=simulated):
                 self.control = Control(100, simulated=simulated, pilot_password="test-Password")
-                self.link = SimulatedLink()
+                self.link = GazeboLink(FakeGazebo())
                 self.tick()
                 move = self.set_position(None, "A")
                 self.tick()
@@ -191,7 +192,7 @@ class ActuatorTest(unittest.TestCase):
         self.set_position(lease, "B")
         self.control.serial_lost()
         self.assertFalse(self.control.status()["actuator"]["online"])
-        self.link = SimulatedLink()
+        self.link = GazeboLink(FakeGazebo())
         self.tick()
         with self.assertRaises(Rejected):
             self.set_position(lease, "B")

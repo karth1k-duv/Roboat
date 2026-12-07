@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import ipaddress
 import json
 import logging
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import sys
@@ -23,7 +21,8 @@ from sim.gazebo.course import (
     make_world, write_calibration, write_sdf,
 )
 
-DEFAULT_OUTPUT = Path(tempfile.gettempdir()) / "roboat-gazebo"
+DEFAULT_OUTPUT = bridge.DEFAULT_OUTPUT
+peer_environment = bridge.peer_environment
 MODULE = "roboat.simulation.gazebo"
 
 
@@ -54,24 +53,6 @@ def ros_bridge_config():
         channels.append(channel(bridge.thrust_topic(name), "std_msgs/msg/Float64", "Double",
                                 direction="ROS_TO_GZ"))
     return channels
-
-
-def peer_environment(host, environ=None):
-    env = dict(os.environ if environ is None else environ)
-    if host == "local":
-        return env
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        if not re.fullmatch(r"(?=.{1,253}$)[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?", host):
-            raise ValueError("--gazebo-host expects local, an IP address or a DNS hostname") from None
-    if env.get("ROS_AUTOMATIC_DISCOVERY_RANGE") in ("OFF", "SYSTEM_DEFAULT"):
-        raise ValueError("Static ROS peers require LOCALHOST or SUBNET discovery")
-    env.pop("ROS_LOCALHOST_ONLY", None)
-    env.setdefault("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
-    peers = env.get("ROS_STATIC_PEERS", "").split(";")
-    env["ROS_STATIC_PEERS"] = ";".join(dict.fromkeys([*filter(None, peers), host]))
-    return env
 
 
 def start_process(command, env):
@@ -127,6 +108,8 @@ def launch(args, course, vehicle, env):
                 client_command = bridge_command("_client", args)
                 if args.oak_jpeg or args.perception:
                     client_command.append("--oak-jpeg")
+                if getattr(args, "preview_jpeg", False):
+                    client_command.append("--preview-jpeg")
                 children.append(start_process(client_command, env))
             if args.perception:
                 calibration = args.output_dir / "sim-zed.conf"
@@ -176,16 +159,21 @@ def parse_args(argv=None):
     run.add_argument("--gazebo-host", default=os.environ.get("ROBOAT_GAZEBO_HOST", "local"))
     run.add_argument("--host-only", action="store_true", help="start world and command watchdog for a remote client")
     run.add_argument("--oak-jpeg", action="store_true")
+    run.add_argument("--preview-jpeg", action="store_true",
+                     help="write ZED, OAK and Gazebo view JPEGs for the Ground Control camera cards")
     accept = modes.add_parser("accept", parents=[world])
     accept.add_argument("--runs", type=int, default=1)
     accept.add_argument("--driver", required=True, metavar="MODULE:FACTORY")
     modes.add_parser("_host", parents=[common])
-    modes.add_parser("_client", parents=[common]).add_argument("--oak-jpeg", action="store_true")
+    client = modes.add_parser("_client", parents=[common])
+    client.add_argument("--oak-jpeg", action="store_true")
+    client.add_argument("--preview-jpeg", action="store_true")
     args = parser.parse_args(argv)
     if not args.revision.strip():
         parser.error("--revision must be nonempty")
     if args.mode == "run":
-        if args.host_only and (args.gazebo_host != "local" or args.perception or args.oak_jpeg):
+        if args.host_only and (args.gazebo_host != "local" or args.perception or args.oak_jpeg
+                               or args.preview_jpeg):
             parser.error("--host-only requires a local world and no local camera/perception consumers")
         if args.gazebo_host != "local" and (args.headless or args.seed is not None):
             parser.error("Select --headless and --seed on the Gazebo host")
@@ -205,12 +193,13 @@ def main(argv=None):
         if args.mode == "_host":
             bridge.run_host(vehicle)
         elif args.mode == "_client":
-            bridge.run_client(vehicle, args.output_dir, args.revision, oak_jpeg=args.oak_jpeg)
+            bridge.run_client(vehicle, args.output_dir, args.revision, oak_jpeg=args.oak_jpeg,
+                              preview_jpeg=args.preview_jpeg)
         elif args.mode == "accept":
             from sim.gazebo.acceptance import run_acceptance
             return run_acceptance(args, vehicle)
         else:
-            env = peer_environment(args.gazebo_host)
+            env = bridge.peer_environment(args.gazebo_host)
             course = layout(load_course(args.course), args.seed) if args.gazebo_host == "local" else None
             if args.gazebo_host != "local":
                 logging.info("Waiting for Gazebo at ROS peer %s", args.gazebo_host)

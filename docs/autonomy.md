@@ -21,31 +21,30 @@ Gate aims at the midpoint of a red/green pair and then 3 m along the gate normal
 | [thrust-speed.json](../config/thrust-speed.json) | The estimator's signed thrust-to-surge table and lag, and the allocation layer's inverse. The bundled values reproduce the offline test hull. |
 | [guidance.json](../config/guidance.json) | Heading controller gains, derivative low-pass, speed shaping, Go-to-point limits and the allocation model (yaw rate at full differential, deadbands). |
 | [ekf.json](../config/ekf.json) | Estimator noise, gates and validity limits. See the [EKF guide](localization-ekf.md). |
-| [roboat-hull-reported.json](../config/roboat-hull-reported.json) | Reported overall length and beam. The simulator treats the hull as a centered rectangle. |
+| [roboat-hull-reported.json](../config/roboat-hull-reported.json) | Reported overall length and beam. The test harness and Gazebo collision box treat the hull as a centered rectangle. |
 
 The bundled course is a simulation fixture. For water trials, survey and enter the course geometry, return corridor and buoy radii, and mark the course `practice_measured`. Pass field files to Pilot with `--mission-course` and `--mission-speed-table`. The live input paths are `--zed-imu-dir` and `--map-observations`. Bump the versions when values change. **Settings → Autonomy, Guidance and EKF** edit the same values without changing the files: fields marked live (thrust caps, estimator limits, controller gains) apply within about a second during a mission, and the rest wait for the next mission. Task fields apply only to the course with the bundled `course_id`; top-level overrides apply to any course. The practice task order and slalom sides are configurable. Confirm the competition course and applicable rules separately.
 
-## Software simulation
+## Simulation
 
-The standalone simulator uses the existing virtual hull motion model and [course clearance checks](../roboat/simulation/course.py). It feeds the same mission and estimator interfaces as Pilot, with 400 Hz synthetic gyro and 10 Hz boat maps. The camera model has finite field of view and range, noise, whole-frame and per-marker dropouts, and occasional false positives. Seeds vary start pose, lateral current and observations. The harness uses ground truth to check the actual crossing side, stern clearance, hull contact and return to the vicinity of the start.
+[Gazebo + VRX](gazebo.md) is the simulator. In Ground Control's **Simulation** mode, the mission reads Gazebo's ZED yaw windows (`imu/zed1-yaw.json`, `imu/zed2-yaw.json`) and the perception map that `--perception` writes from Gazebo's cameras (`boat-map.jsonl`), in the same formats as the boat's sidecars. Pilot sends its approved mixer output to Gazebo's thrusters. With no simulator connected, the mission sees no inputs and every output stays zero. Run seeded headless Gate, Slalom and full-course batches with the [acceptance runner](gazebo.md#acceptance-runner). The Gazebo world comes from `config/course-gazebo-practice.json`. Check that it matches the mission's `autonomy-course.json` before trusting results.
+
+Fast regressions run in the unit suite without Gazebo. `tests/mission_harness.py` is a deterministic test double (kinematic hull, synthetic 400 Hz gyro and 10 Hz boat maps with field of view, range, noise, dropouts and false positives). It checks crossing side, stern clearance, contacts and return with 100 seeds per behavior. It is not a user-facing simulator.
 
 ```sh
-python -m roboat.simulation.autonomy --scenario full --seed 0 --revision YOUR_GIT_SHA --evidence mission-0.jsonl
-python -m roboat.simulation.autonomy --scenario gate --count 100
-python -m roboat.simulation.autonomy --scenario slalom --count 100
-python -m roboat.simulation.autonomy --scenario full --count 100 --workers 8
-python -m roboat.competition.scoring config/competition-2025-practice.json mission-0.jsonl phase3-4-full-0
+python -m unittest discover -s tests -p "test_gps_free_mission.py" -v
+python -m roboat.competition.scoring config/competition-2025-practice.json mission-evidence/RUN_ID.jsonl RUN_ID
 ```
 
-The full fixture runs Gate → Slalom → Challenge 3 → Identify → Deploy → Launch → Recover → Return. Gate, Slalom and Return execute, and the other five tasks log a skip. The standalone simulator applies commands to the virtual hull in-process. It uses the repository tuning only, so results do not depend on a local `tuning.json`. With the EKF (2026-12-06, seeds 0–99, repository defaults): Gate 100/100 (minimum clearance 1.163 m), Slalom 100/100 (0.768 m), full course 100/100 including return within 1.25 m of the start (0.739 m), no contacts. The unit tests run the same 300 seeds in parallel processes, and a same-seed determinism check.
+The full fixture runs Gate → Slalom → Challenge 3 → Identify → Deploy → Launch → Recover → Return. Gate, Slalom and Return execute, and the other five tasks log a skip. The test harness applies commands to its kinematic hull in-process. It uses the repository tuning only, so results do not depend on a local `tuning.json`. With the EKF (2026-12-06, seeds 0–99, repository defaults): Gate 100/100 (minimum clearance 1.163 m), Slalom 100/100 (0.768 m), full course 100/100 including return within 1.25 m of the start (0.739 m), no contacts. The unit tests run the same 300 seeds in parallel processes, and a same-seed determinism check.
 
 ## Planner output and allocation
 
-Guidance turns a heading error into a body-velocity request: surge in m/s and yaw rate in rad/s (REP 103, counterclockwise positive). The derivative term acts on a low-passed error (`derivative_filter_s`). [allocation.py](../roboat/autonomy/allocation.py) is the one place that maps that request to Pilot's forward/turn fractions (inverting the thrust table, with deadbands) and to PWM pairs through `drive_math.mix`, including split mode (U92s drive, Minn Kotas steer). Mission commands carry both the fractions and the velocity request, and evidence records both. The offline harness and the ROS autonomy node use the allocation module. Pilot's own `_apply_drive` still has the same split logic inline and should call `allocate()` when `server.py` is next edited.
+Guidance turns a heading error into a body-velocity request: surge in m/s and yaw rate in rad/s (REP 103, counterclockwise positive). The derivative term acts on a low-passed error (`derivative_filter_s`). [allocation.py](../roboat/autonomy/allocation.py) is the one place that maps that request to Pilot's forward/turn fractions (inverting the thrust table, with deadbands) and to PWM pairs through `drive_math.mix`, including split mode (U92s drive, Minn Kotas steer). Mission commands carry both the fractions and the velocity request, and evidence records both. The offline harness and the ROS autonomy node use the allocation module. Pilot's own `_apply_drive` still has the same split logic inline and should call `allocate()`.
 
 ## Pilot API
 
-The Automation tab has dedicated virtual-waypoint and Go-to-point controls, so operating the local mission uses the API. The four routes are under `/api/gcs/mission/`.
+The Automation tab has Go-to-point controls only, so operating the local mission uses the API. The four routes are under `/api/gcs/mission/`.
 
 | Method and route | Request and result |
 | --- | --- |
@@ -54,9 +53,9 @@ The Automation tab has dedicated virtual-waypoint and Go-to-point controls, so o
 | `GET state` | Returns run, task, phase, local pose, mode, outcome, mixer targets and evidence filename when available. |
 | `POST stop` | Uses the normal Pilot STOP path and disarms. |
 
-Writes require `X-Pilot-Password` and use Go to point's Host/Origin checks, including its STOP exception for missing browser metadata. State uses the same Host check as Go to point. A 0.35 s operator-link lapse neutralizes the drive and ends the mission. At 60 s without drive packets Pilot disarms. The 1 s mission-heartbeat and 0.3 s guidance deadlines separately end the mission. STOP, lease loss, motor-link loss and manual input take priority. The same mixer applies the operator power, PWM, current budget, motor selection and trim. Simulation feeds virtual feedback through that path.
+Writes require `X-Pilot-Password` and use Go to point's Host/Origin checks, including its STOP exception for missing browser metadata. State uses the same Host check as Go to point. A 0.35 s operator-link lapse neutralizes the drive and ends the mission. At 60 s without drive packets Pilot disarms. The 1 s mission-heartbeat and 0.3 s guidance deadlines separately end the mission. STOP, lease loss, motor-link loss and manual input take priority. The same mixer applies the operator power, PWM, current budget, motor selection and trim. In Simulation that path drives Gazebo, and Pilot's applied output is the thrust feedback (`gazebo-mixer`).
 
-Evidence goes to `mission-evidence/<run_id>.jsonl` under the Pilot state directory, or `--mission-evidence-dir`. Command records include run ID, timestamp, sequence, validity, software revision, local pose, requested command, mixer targets, and contributing source references and sequence ranges. Task records include starts, phases and outcomes. The simulator records contacts from hull geometry. Pilot records STOP and manual overrides and needs external contact evidence for live scoring. Automatic judge-event candidates are unconfirmed. The scorer summarizes the run and awards practice points only from confirmed judge events.
+Evidence goes to `mission-evidence/<run_id>.jsonl` under the Pilot state directory, or `--mission-evidence-dir`. Command records include run ID, timestamp, sequence, validity, software revision, local pose, requested command, mixer targets, and contributing source references and sequence ranges. Task records include starts, phases and outcomes. Gazebo acceptance runs record contact pairs from the simulator. Pilot records STOP and manual overrides and needs external contact evidence for live scoring. Automatic judge-event candidates are unconfirmed. The scorer summarizes the run and awards practice points only from confirmed judge events.
 
 ## Water and hardware checks pending
 

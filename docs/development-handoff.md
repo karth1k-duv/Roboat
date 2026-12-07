@@ -4,6 +4,7 @@ Use this page to resume work across coding and review sessions. Keep current dec
 
 ## Current state
 
+- **2026-12-06, simulator switch (branch `worktree-agent-ae813a7ba26eb2bf1`).** Gazebo + VRX is the only simulator. Ground Control's Simulation drives the Gazebo vessel or shows "No simulator connected" with zero output. The built-in simulator, Run gate and the virtual Automation vessel are removed. Pilot gained a lazily imported ROS 2 command gate for `/roboat/cmd_vel`. Linux and Gazebo checks are pending. [Status and pending checks](../HANDOFF_STATUS.md#in-progress)
 - **2026-12-05, `safety-final` working tree at `49eb922`.** Pilot moves the servo with one position request and retains a 350 ms browser watchdog in both modes. The branch review found and addressed delayed servo requests across STOP, a skipped servo reset on a failed propulsion STOP write, and Xbox STOP priority. Run `safety-final-servo-20261205` records offline test evidence and pending render and hardware checks. [Test evidence](../HANDOFF_STATUS.md#test-evidence) · [Servo controls](hardware.md#two-position-ds3218mg-servo)
 
 - **2026-12-04, Go-to-point worktree based on `4b2a774`.** Ground Control adds a Simulation-first Pilot drive source. The authenticated start is tied to the operator's drive lease, and separate Pilot and Go-to-point heartbeats govern thrust. Real-time trials and physical neutral response are pending. [Current status and evidence](../HANDOFF_STATUS.md#in-progress) · [Operator procedure](ground-control.md#go-to-point)

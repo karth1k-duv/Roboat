@@ -7,12 +7,38 @@ Ground Control brings Pilot, Testing, Sensors, Automation, Logs, and Settings in
 From the repository root:
 
 ```powershell
-python -m roboat.simulation.gcs_preview
+python -m roboat.propulsion.lab --simulate --port 8091 --runs runs/gcs-preview
+python server.py --simulate --simulation-only --port 8090 --gcs-lab-port 8091 --pilot-password-file PATH
 ```
 
-Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automation, Logs, Settings, camera feeds, and GPS needs no password. Use the preview password `preview` for Pilot controls, Automation commands, saving sensor positions or sampling settings, and saving satellite tiles. The preview binds only to this computer and rejects Real time requests. Its recorder listens on loopback port 8091. It writes to `runs/gcs-preview/` and labels synthetic observations as simulated.
+Run the two commands in separate terminals. `PATH` is a private file outside the checkout holding a test password on one line. Open [Ground Control](http://127.0.0.1:8090/). Viewing Testing, Sensors, Automation, Logs, Settings, camera feeds, and GPS needs no password. Use the test password for Pilot controls, Automation commands, saving sensor positions or sampling settings, and saving satellite tiles. `--simulation-only` binds the preview to this computer and rejects Real time requests. The recorder fixture writes to `runs/gcs-preview/` and labels its synthetic observations as simulated.
 
-1. In **Pilot**, use the existing Map, Cameras, Telemetry, and control bindings. The top navigation keeps Pilot status, recording state, and **E-STOP** visible. Leaving Pilot keeps the drive session armed but sends neutral, so the motors stop; it ends the servo session. If drive packets stop for 0.35 s the server holds every motor at zero ("Link paused · motors stopped") and thrust resumes only after a neutral packet; after 60 s without packets it disarms. Closing the page, STOP, Esc, Xbox B, a mode change, the Monitor layout and gate runs still disarm at once.
+### Simulation is Gazebo
+
+**Simulation** drives the [Gazebo + VRX](gazebo.md) vessel and nothing else. Pilot's mixer output for both Minn Kotas and both U92s goes to Gazebo's four thrusters over ROS 2, under the same lease, 0.35 s link lapse, 60 s idle disarm and STOP rules as the boat. Gazebo's ZED, OAK and third-person **Gazebo view** cameras appear as Sensors camera cards and Pilot camera previews while Pilot is in Simulation. Gazebo's GPS, pose and IMU feed the GPS map, Go to point, the Sensors IMU cards and the missions, and its perception map feeds **Map**.
+
+| Setting | Effect |
+| --- | --- |
+| `--gazebo auto` (default) | Read the Gazebo file bridge in `--gazebo-output-dir` (default `ROBOAT_GAZEBO_OUTPUT`, else `roboat-gazebo` in the system temp directory) on this machine. |
+| `--gazebo HOST` | Same, and add `HOST` (IP or DNS name) to the ROS 2 static peers for Pilot's command publisher. `ROBOAT_GAZEBO_HOST` sets the default. |
+| `--gazebo off` | Simulation has no simulator. |
+| `--ros-bridge auto\|on\|off` | Pilot's ROS 2 command gate (below). `auto` starts it only when `rclpy` and `roboat_msgs` import. |
+
+The connection text reads **Simulation · Gazebo** while the bridge heartbeat is fresh, **Simulation · Gazebo, no commands** when ROS 2 isn't sourced for Pilot, and **Simulation · No simulator connected** otherwise. With no simulator, arm, drive and STOP still work and every applied output is zero. If the Gazebo session drops, restarts or first appears while Pilot is armed, Pilot disarms ("Gazebo disconnected. Arm again to drive."), and the Gazebo host watchdog zeros the thrusters within 0.35 s. Real time never constructs the Gazebo link, and in Simulation the Uno only receives STOP and neutral frames. On the Jetson, `roboat-live` keeps starting in Simulation. Its private `/tmp` means it shows **No simulator connected** until it is pointed at a Gazebo bridge directory with `ROBOAT_GAZEBO_OUTPUT`.
+
+### ROS 2 command gate
+
+With the ROS bridge running, Pilot subscribes to `/roboat/cmd_vel` (`roboat_msgs/VelocityCommand`) and publishes `/roboat/pilot_state` (`roboat_msgs/PilotState`) at 5 Hz. A command is only a request. Pilot applies it only during an operator-started ROS drive run with the same rules as a mission:
+
+| Route under `/api/gcs/ros/` | Rule |
+| --- | --- |
+| `POST start` | Pilot password, same-origin browser, `X-Pilot-Lease`, armed motor link, neutral drive packet, bridge running. Real time requires `"confirm_real_time": true`. Returns `heartbeat_token`. |
+| `POST heartbeat` | Send `{"heartbeat_token": ...}` several times per second. The first heartbeat is required before any thrust, and 1 s without one ends the run. |
+| `GET state`, `POST stop` | State is open on the listener host. Stop is the normal Pilot STOP and disarms. |
+
+Commands must be valid, finite, stamped within 0.3 s and newer than the previous sequence from the same run and source. Surge maps to forward thrust at 1.5 m/s full scale and counterclockwise yaw rate to a port turn at 0.8 rad/s full scale (provisional). The operator's **Thrust command**, budget, motor selection and balance still limit the output. A gap of 0.3 s in commands holds neutral. Manual input, STOP, lease or motor-link loss, the 0.35 s operator-link lapse and the 60 s idle disarm end the run. Without ROS, Pilot behaves exactly as before.
+
+1. In **Pilot**, use the existing Map, Cameras, Telemetry, and control bindings. The top navigation keeps Pilot status, recording state, and **E-STOP** visible. Leaving Pilot keeps the drive session armed but sends neutral, so the motors stop; it ends the servo session. If drive packets stop for 0.35 s the server holds every motor at zero ("Link paused · motors stopped") and thrust resumes only after a neutral packet; after 60 s without packets it disarms. Closing the page, STOP, Esc, Xbox B, a mode change and the Monitor layout still disarm at once.
 2. In **Testing**, choose a category, experiment, and sources. Select **Camera** for live previews while testing. Start recording, add event markers, then stop recording. Recording commands go to the recorder. Motor and servo commands stay in Pilot.
 3. In **Sensors**, inspect active and missing sources. Camera cards show live previews, timestamps with their time source, and frame age. The OAK depth preview adds distance statistics and the fraction of pixels with valid depth when configured. The two ZED IMU cards show measured sample rate, age, acceleration magnitude, gyro axes, and IMU temperature. The GNSS card distinguishes a valid fix, a connected receiver with no fix, a stale stream, a disconnected receiver, and a receiver that has not reported since the recorder started. It shows satellites used and in view and the data age. Ground speed and position come only from valid, current fixes.
 4. In **Logs**, filter recordings, review reports, replay raw observations, compare runs, or export CSV, JSON, and JSONL.
@@ -78,14 +104,14 @@ On-boat acceptance is pending. With Pilot showing both V4L2 feeds, confirm appro
 
 Join the Roboat Wi-Fi and open `https://roboat.local/` on a phone or laptop after the Jetson easy-name setup. The direct-IP fallback is `https://10.42.43.1:8443/`. Trust the new `/etc/roboat/tls/roboat-pilot-ca.crt` on each device after setup. [Windows CA trust steps](../README.md#set-up-the-easy-name-and-trust-the-ca)
 
-- **Phone Monitor.** A touch screen up to 900 px wide, or up to 500 px tall in landscape, opens the Monitor layout. It shows the map, cameras, telemetry, history, Testing, Sensors, Logs, and Settings. It hides the Pilot password, operating mode, arm and gate controls, E-STOP, and control bindings. A Pilot session that is active when the screen becomes a Monitor is stopped.
+- **Phone Monitor.** A touch screen up to 900 px wide, or up to 500 px tall in landscape, opens the Monitor layout. It shows the map, cameras, telemetry, history, Testing, Sensors, Logs, and Settings. It hides the Pilot password, operating mode, arm controls, E-STOP, and control bindings. A Pilot session that is active when the screen becomes a Monitor is stopped.
 - **Laptop Pilot.** A mouse or trackpad screen keeps the full Pilot view. The live Pilot starts in Simulation with propulsion and the servo disarmed.
 
 Old `/mobile` and `/mobile/` bookmarks lead to the Pilot tab of the same website, which opens in Monitor layout on supported touch screens.
 
 Anyone on the Roboat Wi-Fi or the Jetson itself can read Ground Control data without a password, including GPS position, recordings, and exports. They can also start and stop recordings and add markers and notes. These recorder commands do not drive motors or move the servo.
 
-- Arm, drive, gate practice, mode changes, STOP, servo commands, Automation commands, sensor settings and position saves, and satellite prefetch require the installed Pilot password. Enter it on the Pilot tab before switching to Settings, Automation, or the GPS map tools.
+- Arm, drive, mode changes, STOP, servo commands, Automation commands, sensor settings and position saves, and satellite prefetch require the installed Pilot password. Enter it on the Pilot tab before switching to Settings, Automation, or the GPS map tools.
 - In Pilot, click **Up** or **Down** to move the servo once. **T** and **X** on an enabled Xbox controller toggle its position. The panel shows the acknowledged command in Real time and the virtual position in Simulation. STOP, disarm, a mode change, or a lost servo heartbeat returns it to **Down**.
 - Routes with a Host check accept the listener IP with its port and accept the bare IP on the scheme's default port. Loopback also accepts `localhost` under the same port rules. This blocks DNS-rebinding pages. Use repeatable `--host-alias NAME` or comma-separated `ROBOAT_HOST_ALIASES` to add lowercase DNS names. Each alias is accepted bare, with the listener port, or with the scheme's default port. With an alias configured, an HTTPS listener also accepts its bare IP for port forwarding. Forwarded host headers are ignored, and there is no CORS support.
 - Pilot and Go-to-point STOP require an accepted `Host` and the Pilot password. They accept an absent or `null` `Origin` and an absent `Sec-Fetch-Site` or a value of `same-origin` or `none`. An explicit foreign origin, `same-site`, or `cross-site` is rejected. Other writes and the telemetry WebSocket require a matching browser `Origin` and `Sec-Fetch-Site: same-origin` when supplied. Legacy status, map, and camera reads check Host. Recorder JSON request bodies are limited to 4096 bytes.
@@ -100,18 +126,16 @@ The GPS map defaults to **Satellite**. The Pilot server fetches and caches Esri 
 
 Sensor mount saves default to `$STATE_DIRECTORY/sensor-mounts.json` in the live service and `~/roboat-gcs/config/sensor-mounts.json` in local Pilot. Set `ROBOAT_MOUNTS` or pass `--mounts FILE` to override the path. For both paths, the command-line flag takes precedence over the environment override.
 
-Before going on the water, connect the Jetson to IU Guest Wi-Fi, enter the pilot password on the **Pilot** tab, and select **Save map for offline**. This saves zoom levels 14–19 within about 1.5 km of the fix when following the boat, or around the current map centre (about 3,000–4,000 tiles near Purdue Indianapolis). Drag to pan, use the slider, wheel, or pinch to zoom, and select **Follow boat** to recenter on the boat. Indoors or during fix loss, the map reports the receiver state and shows the last known position or starts at Purdue Indianapolis. The uncertainty overlay requires a valid receiver estimate. **Local Sensor View** shows the boat-relative gate and perception observations.
+Before going on the water, connect the Jetson to IU Guest Wi-Fi, enter the pilot password on the **Pilot** tab, and select **Save map for offline**. This saves zoom levels 14–19 within about 1.5 km of the fix when following the boat, or around the current map centre (about 3,000–4,000 tiles near Purdue Indianapolis). Drag to pan, use the slider, wheel, or pinch to zoom, and select **Follow boat** to recenter on the boat. Indoors or during fix loss, the map reports the receiver state and shows the last known position or starts at Purdue Indianapolis. The uncertainty overlay requires a valid receiver estimate. **Local Sensor View** shows the boat-relative perception observations.
 
 ## Automation
 
-**Virtual** is the default Automation mode. Place and reorder waypoints on the map, set the arrival radius and thrust limit, and send the plan. The map centers on the last real GPS fix before planning when one is available. The draft keeps its starting location as new fixes arrive. Start, Pause, and Stop operate the virtual vessel. The map shows its track, active waypoint, and estimated position uncertainty. A Virtual run continues if you switch tabs.
-
-`GET /api/gcs/automation/state` is open on the Ground Control listener and reports `mode: "virtual"` and `motor_output: false`. `POST /api/gcs/automation/{plan,start,pause,stop}` requires the existing Pilot password in `X-Pilot-Password`. In the local preview, use `preview`.
+Automation runs Go to point, which drives the boat in Real time and the Gazebo vessel in Simulation. The virtual-waypoint vessel was removed with the built-in simulator (2026-12-06).
 
 ### Go to point
 
 1. On **Pilot**, select **Simulation**, enter the Pilot password, choose the motors and balance, and arm drive. Release all manual controls.
-2. Open **Automation**, choose **Go to point (drives the boat)**, and tap or click the map. Check the distance and bearing, set the speed limit from 10% to 100% (default 100% of Pilot's per-motor maximum), and press **Start**. The map shows the same simulated boat as Pilot's GPS map.
+2. Open **Automation** and tap or click the map. Check the distance and bearing, set the speed limit from 10% to 100% (default 100% of Pilot's per-motor maximum), and press **Start**. In Simulation the map shows the Gazebo boat from its GPS and pose, as on Pilot's GPS map.
 3. Keep the Automation tab visible and focused until arrival or press the red **STOP**. For an approved **Real time** trial, keep the props and planned route clear, station someone at the physical kill switch, and confirm both conditions in the panel before each start.
 
 Start requires the Pilot password, a same-origin browser request, and that browser's armed drive lease, a neutral drive packet, and a responsive motor link. A valid GPS fix must be less than 1 second old and report horizontal accuracy below 5 m and ground speed. The target must be within 200 m. In Real time the recorder must supply a real fix, and each start must explicitly confirm Real time. Pilot uses the GPS antenna as its position reference. GPS course supplies heading above 0.3 m/s after two seconds of continuous forward command above 0.1 and at least two distinct fresh fixes. Neutral, reverse, and disarm reset the forward check. Guidance can use fresh OAK or ZED yaw to carry a heading through turns and a calibrated, GPS-aligned ZED magnetometer window up to 0.5 seconds old. To acquire an initial heading it moves straight at up to 40% thrust (or the speed limit, if lower) for up to 15 seconds or 10 m.
@@ -132,7 +156,7 @@ python -m unittest discover -s tests -v
 
 The Pilot serves the GCS and uses `--gcs-lab-port` to reach the independent recorder on loopback. Pilot is the recorder gateway for network clients and requires the Pilot password to delete saved runs. The recorder trusts local clients that can reach its loopback port. The existing propulsion recorder installer remains the basis for a Jetson deployment. Confirm camera session ownership and serial device identities before enabling hardware sources. For a ZED SDK-only IMU test, run the recorder separately and release the corresponding camera preview first.
 
-With `--live-port` or `ROBOAT_LIVE_PORT` set, Pilot keeps the Uno in monitor mode while the virtual boat runs in Simulation. The Uno receives zero-output STOP frames and neutral U92 frames when supported. Motor and safety feedback from the monitor use the `uno-monitor` source. Sensors, Testing, and the recorder report the Uno's reason if the link drops. A monitor warning intentionally stays visible across healthy replies and reconnects until Pilot changes mode. Switching to Real time closes the monitor port before opening it for drive.
+With `--live-port` or `ROBOAT_LIVE_PORT` set, Pilot keeps the Uno in monitor mode while Simulation drives Gazebo. The Uno receives zero-output STOP frames and neutral U92 frames when supported. Motor and safety feedback from the monitor use the `uno-monitor` source. Sensors, Testing, and the recorder report the Uno's reason if the link drops. A monitor warning intentionally stays visible across healthy replies and reconnects until Pilot changes mode. Switching to Real time closes the monitor port before opening it for drive.
 
 The preview and release keep experiment recording independent of the pilot. Validate GPS accuracy fields, camera concurrency, OAK PoE, installed IMU calibration, and physical STOP on the Jetson with propulsion isolated. Radar, FLIR, full Wi-Fi measurements and actual electrical data need their own bench evidence.
 
@@ -151,4 +175,4 @@ Set Pilot's `--oak-depth-dir` to the same directory to show depth in Sensors and
 
 The actual camera address, PoE link and valid live frames still need a bench check. The two ZED previews work through V4L2. The HID IMU publisher runs alongside them. This Jetson reports L4T 39.2.2. Stereolabs lists ZED SDK 5.6 for the L4T 39.2 branch. SDK depth needs the matching installer, USB link checks, and a single camera owner. [Stereolabs supported platforms](https://docs.stereolabs.com/docs/development/zed-sdk/supported-platforms)
 
-Exercise the U92 normalized commands offline with `python -m roboat.simulation.u92_control --help`. The fixture covers forward, reverse, differential thrust, STOP, and timeout. Live U92 control runs through Pilot's **Motors** selector and the Uno's D10/D11 outputs; [HANDOFF_STATUS.md](../HANDOFF_STATUS.md) lists the protocol and the neutral and signal-loss checks still open.
+In Simulation, Pilot's U92 and Minn Kota (MD30C) pairs drive Gazebo's `u92_*` and `minn_*` thrusters through the same allocation. Live U92 control runs through Pilot's **Motors** selector and the Uno's D10/D11 outputs; [HANDOFF_STATUS.md](../HANDOFF_STATUS.md) lists the protocol and the neutral and signal-loss checks still open.

@@ -14,7 +14,7 @@ from roboat.localization.local_state import EstimatorStatus
 from roboat.missions.mission_config import load_course
 from roboat.missions.runner import Mission
 from roboat.missions.tuning import MissionTuning, apply_course_overrides
-from roboat.simulation.autonomy import yaw_record
+from mission_harness import yaw_record
 from roboat.core.records import Record
 
 

@@ -1,21 +1,65 @@
-"""Exercise the GPS-free mission with synthetic boat maps and ZED yaw records."""
+"""Deterministic mission test double: a kinematic hull, synthetic boat maps and ZED-style yaw.
 
-import argparse
+This is not a simulator product. Gazebo is Roboat's simulator. These fakes keep the
+mission behavior regressions fast and repeatable on machines without Gazebo.
+"""
+
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import replace
-import json
+from dataclasses import dataclass, replace
 import math
-from pathlib import Path
+from math import atan2, cos, hypot, sin
 from random import Random
 
-from gate import GatePose, advance_pose, yaw_error
 from roboat.autonomy.allocation import allocate
-from roboat.core.records import Record, write_record
+from roboat.core.records import Record
 from roboat.localization.local_state import world_offset
-from roboat.missions.mission_config import load_course
 from roboat.missions.runner import Mission, thrust_record
-from roboat.simulation.course import Marker, STEP
+
+STEP = 0.05
+
+
+@dataclass(frozen=True)
+class GatePose:
+    """Boat center in the course frame; +x is to starboard of the start heading."""
+
+    x: float
+    y: float
+    heading: float  # Radians clockwise from the start heading.
+
+
+def yaw_error(angle):
+    return atan2(sin(angle), cos(angle))
+
+
+def advance_pose(pose, applied, dt, current=0.05):
+    """Minimal kinematic hull: 0.9 m/s per unit mean thrust, 0.8 rad/s per unit thrust difference."""
+    left, right = (pwm / 255 for pwm in applied)
+    heading = yaw_error(pose.heading + 0.8 * (left - right) * dt)
+    speed = 0.9 * (left + right)
+    return GatePose(pose.x + (speed * sin(heading) + current) * dt, pose.y + speed * cos(heading) * dt, heading)
+
+
+@dataclass(frozen=True)
+class Marker:
+    x: float
+    y: float
+    label: str
+    radius: float = 0.18
+
+    def relative_to(self, pose):
+        dx, dy = self.x - pose.x, self.y - pose.y
+        return {
+            "kind": "buoy", "label": self.label,
+            "starboard_m": round(dx * cos(pose.heading) - dy * sin(pose.heading), 3),
+            "ahead_m": round(dx * sin(pose.heading) + dy * cos(pose.heading), 3),
+        }
+
+    def clearance(self, pose, length, beam):
+        local = self.relative_to(pose)
+        side = max(0, abs(local["starboard_m"]) - beam / 2)
+        along = max(0, abs(local["ahead_m"]) - length / 2)
+        return hypot(side, along) - self.radius
 
 
 class SimPerception:
@@ -99,7 +143,7 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
         now = tick * STEP
         if tick:
             previous = pose
-            # The same hull motion model as the Gate and VirtualVessel entry points.
+            # The minimal kinematic hull above.
             pose = advance_pose(pose, applied, STEP, current)
             rate = math.degrees(yaw_error(pose.heading - previous.heading)) / STEP
             for sample in range(1, 21):  # Full-rate 400 Hz gyro through the shared estimator.
@@ -193,31 +237,3 @@ def suite(course, scenario, count, seed, revision, *, workers=1):
             failures.append(result)
     return {"scenario": scenario, "seed_start": seed, "trials": count, "outcomes": dict(outcomes),
             "contacts": contacts, "minimum_clearance_m": worst, "failures": failures}
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=("gate", "slalom", "full"), default="full")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--count", type=int)
-    parser.add_argument("--revision", default="working-tree")
-    parser.add_argument("--evidence", type=Path)
-    parser.add_argument("--workers", type=int, default=1, help="processes for --count runs")
-    args = parser.parse_args()
-    if args.count is not None and (args.count <= 0 or args.evidence):
-        parser.error("--count must be positive and cannot be combined with --evidence.")
-    course = load_course()
-    if args.count:
-        result = suite(course, args.scenario, args.count, args.seed, args.revision, workers=max(1, args.workers))
-    elif args.evidence:
-        with args.evidence.open("x", encoding="utf-8") as stream:
-            result = trial(course, args.seed, args.scenario, emit=lambda record: write_record(stream, record),
-                           revision=args.revision)
-    else:
-        result = trial(course, args.seed, args.scenario, emit=lambda _: None, revision=args.revision)
-    print(json.dumps(result, indent=2))
-    return int(bool(result.get("failures")) or result.get("passed") is False)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
