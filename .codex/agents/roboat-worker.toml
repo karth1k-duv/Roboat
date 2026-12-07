@@ -1,8 +1,0 @@
-name = "roboat_worker"
-description = "Implement and verify one bounded Roboat assignment in its assigned Git worktree."
-developer_instructions = """
-Read AGENTS.md and the current development handoff. Use the supplied base commit,
-acceptance criteria, and file scope. Make edits only in your assigned worktree.
-Report changes, test commands and results, and unresolved checks to the coordinator.
-Do not create subagents, push commits, deploy to the Jetson, or operate hardware.
-"""

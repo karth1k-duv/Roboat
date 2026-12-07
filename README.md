@@ -44,7 +44,7 @@ python server.py --simulate --pilot-password-file PATH --gazebo 192.0.2.7   # re
 
 ## Deploy to the Jetson
 
-Pilot and the recorder run the release that `~/roboat-gcs/current` points to on the Jetson. [`deploy/install-gcs.sh`](deploy/install-gcs.sh) installs a committed release: it refuses while anything is armed or recording, keeps the previous release, checks HTTPS, the password gate, Simulation and zero PWM, and switches back on failure. The agents (Claude or Codex) normally run it; from a laptop on the Roboat Wi-Fi it is:
+Pilot and the recorder run the release that `~/roboat-gcs/current` points to on the Jetson. [`deploy/install-gcs.sh`](deploy/install-gcs.sh) installs a committed release: it refuses while anything is armed or recording, keeps the previous release, checks HTTPS, the password gate, Simulation and zero PWM, and switches back on failure. Claude normally runs it, with the owner's OK; from a laptop on the Roboat Wi-Fi it is:
 
 ```sh
 rev=$(git rev-parse HEAD)
@@ -89,7 +89,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8080 aimmvip@10.4
 
 ## Develop and verify
 
-Use the [development workflow](docs/solo-development.md) for coding and review, including [parallel Codex and Claude Code work](docs/solo-development.md#work-together-from-two-computers).
+Use the [development workflow](docs/solo-development.md) for coding and review, including [work from two computers](docs/solo-development.md#work-together-from-two-computers).
 
 ```sh
 python -m unittest discover -s tests -v
