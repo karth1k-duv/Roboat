@@ -376,6 +376,13 @@ class MissionTests(unittest.TestCase):
             point = search.step(LocalPose(*point)).target
             self.assertAlmostEqual(point[0], target[0])
             self.assertAlmostEqual(point[1], target[1])
+        # A mapped buoy behind the origin: the leg that would pass it is skipped, not driven.
+        search = Search((0, 0), 0, 2, avoid=[(1, -2)], clearance=1.7)
+        point, visited = (0, 0), []
+        for _ in range(3):
+            point = search.step(LocalPose(*point)).target
+            visited.append(tuple(round(value, 6) for value in point))
+        self.assertEqual(visited, [(0, 2), (2, 2), (-2, -2)])
         task = {**self.course.tasks[0], "timeout_s": 1, "fallback": "skip"}
         mission = Mission(replace(self.course, raw={**self.course.raw, "tasks": [task]}), "test", "test", 0,
                           simulated=True)

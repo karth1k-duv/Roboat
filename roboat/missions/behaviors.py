@@ -287,15 +287,32 @@ class Return:
 
 
 class Search:
-    def __init__(self, origin, heading, spacing):
+    """Expanding square from origin, first leg along heading, at reduced thrust.
+
+    A leg that would bring the boat within clearance of a point in avoid (the confirmed buoys when
+    the search started), or nearer than it already is, is skipped for the next corner, so a search
+    mid-course does not backtrack into buoys the boat has already mapped.
+    """
+
+    def __init__(self, origin, heading, spacing, avoid=(), clearance=0.0):
         self.target = origin
-        self.heading = heading
-        self.spacing = spacing
-        self.leg = 0
+        self.avoid, self.clearance = tuple(avoid), clearance
+        self.corners = self._corners(origin, heading, spacing)
+
+    @staticmethod
+    def _corners(point, heading, spacing):
+        leg = 0
+        while True:
+            point = shift(point, vector(heading + 90 * (leg % 4)), spacing * (1 + leg // 2))
+            leg += 1
+            yield point
 
     def step(self, pose):
         if distance(pose.xy, self.target) <= 0.55:
-            self.target = shift(self.target, vector(self.heading + 90 * (self.leg % 4)),
-                                self.spacing * (1 + self.leg // 2))
-            self.leg += 1
+            for _ in range(8):
+                corner = next(self.corners)
+                if all(segment_distance(point, self.target, corner)
+                       >= min(self.clearance, distance(point, self.target)) - 1e-9 for point in self.avoid):
+                    self.target = corner
+                    break
         return Demand(target=self.target, slow=True)

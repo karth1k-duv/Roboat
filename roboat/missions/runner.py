@@ -311,7 +311,9 @@ class Mission:
             if not self.behavior.acquire(self.memory, pose, now):
                 if self.search is None:
                     heading = self.task.get("transition", {}).get("heading_deg", self.task.get("heading_deg", 0))
-                    self.search = Search(pose.xy, heading, self.course.raw["search_spacing_m"])
+                    mapped = [buoy.xy for buoy in self.memory.buoys.values() if buoy.confirmed]
+                    self.search = Search(pose.xy, heading, self.course.raw["search_spacing_m"], mapped,
+                                         self.course.length / 2 + self.course.raw["buoy_radius_m"] + 0.3)
                     self.search_started = now
                 self._phase(now, "search")
                 return self.search.step(pose)
