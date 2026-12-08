@@ -12,8 +12,8 @@ The short handoff between Claude sessions: the current state, the blockers and t
 | --- | --- |
 | 1 Ground Control and safety | Done in software and deployed (`e042e29`). Water checks are listed in HANDOFF_STATUS.md and wait on the motor drivers. |
 | 2 Buoy detection | Pipeline, replay and ROS node exist and run in Gazebo. Acceptance (98 % held-out color accuracy, range error under 10 % from 2 to 15 m) is unmeasured: no labeled real buoy video yet. |
-| 3 Local navigation | Seeded kinematic Gate and Slalom regressions pass. In Gazebo the gate and the first two slalom buoys pass; the third crossing aborts safely because the hull reaches the staging point turned 45–55°. |
-| 4 Mission runner | Seeded Gate → Slalom → Return regressions pass. Not yet completed end to end in Gazebo; Return has not been reached there. |
+| 3 Local navigation | The slalom weaves parallel to the buoy line and the gate is driven by pursuit, without stopping. Seeded harness, seeds 0–299: gate, slalom and full mission each 300/300, zero contacts (gate 14.9 s, slalom 48.7 s). |
+| 4 Mission runner | Ten seeded Gazebo missions scored against truth: 10/10, zero contacts, 142.8 s mean (gate 15 s, slalom 57 s, return 70 s), 0.51 m mean from the dock. Not yet: the ROS autonomy path end to end, applied PWM in the estimator, network-drop checks. |
 
 ## Blockers
 
@@ -23,11 +23,26 @@ The short handoff between Claude sessions: the current state, the blockers and t
 
 ## Next step
 
-Fix the slalom approach so the hull is lined up before each crossing. In `Slalom.step` (`roboat/missions/behaviors.py`), place the approach point further back, scaled with speed, and require the heading to be within about 15° of the slalom heading before leaving it. Add a regression that starts the approach turned 50°. Then check that the seeded kinematic Gate → Slalom → Return runs still pass, and run a Gazebo mission with `sim.gazebo.pilot_operator mission` until Return completes with zero contacts.
+Run the full mission through the ROS autonomy node and Pilot's command gate in Gazebo (`bringup.launch.py use_sim:=true enable_localization:=true enable_autonomy:=true`, then a ROS drive in Pilot), and fix what differs from the in-process runner. Before that, publish the applied PWM in `PilotState` (`int16[2] applied_pwm`, `float64 applied_capture_seconds`) so the autonomy and localization nodes predict from what the motors got, not the command; rebuild `roboat_msgs` in the container and update [docs/ros2.md](docs/ros2.md).
 
-After that: stop the slalom search from backtracking into mapped gate buoys, then the Phase 2 recording plan as soon as the boat can float with the U92s.
+After that: the heading drift (2–7° in Gazebo, because the gyro bias is learned only on the return leg and the heading sigma is overconfident; try a stationary bias calibration before the start, then EKF-SLAM with landmark states), EKF timing on the Jetson, a Label tab in Ground Control, and network-drop checks in Gazebo.
 
 ## Log
+
+### 2026-12-07 · Gazebo batches scored; slalom weave and speed
+
+- `sim.gazebo.mission_batch` runs seeded Gazebo missions and scores them against truth (`88a6934`). First batch: 7/10, 228 s; seeds 3 and 5 aborted at the slalom staging angle, seed 8 lost the estimate on a gyro gap.
+- The slalom now weaves on a half-cosine path beside each buoy and commits the next buoy while passing; the gate uses pursuit; tasks have their own cruise thrust; Return follows a lane beside the mapped slalom line; Search no longer backtracks into mapped buoys (`b9ae7f9`, `e679308`, `ac3a252`, `dcfb0e0`, `17109b3`).
+- Second batch: 10/10, zero contacts, 142.8 s mean, minimum clearance 0.72 m. Estimate error up to 2.3 m and 4.2°: heading drift from a late-learned gyro bias is the next estimator fix (bearing-space association was tried and reverted).
+- Tests: host 773 OK (35 skipped), container 773 OK.
+
+### 2026-12-07 · Estimator matched to Gazebo; first full Gazebo mission
+
+- Root causes of the slalom abort and multi-meter estimate errors, each checked against Gazebo truth: the EKF thrust lag was 0.1 s (hull 0.92 s); gyro noise was several times the ZED 2i datasheet, so buoy bearings bent the heading; buoy range sigma was fixed while Gazebo stereo error grows with range squared (0.24 m at 10 m, 1 m at 16 m). Fixed in `config/ekf.json`, `config/thrust-speed.json` and `course_memory.py` (range-weighted tracks, merging). Slalom targets need five sightings on the buoy line.
+- The seeded harness now models the hull lags, gyro noise and bias, and range-squared stereo noise, and scores the estimate against truth. Gazebo's ZED IMUs add gyro noise and bias.
+- Gazebo: Gate → Slalom → Return complete in 228 s, 0.7 m from the dock, estimate error median 0.2–0.4 m, max 0.8 m (was 5.6 m).
+- Possible fix for random "Gazebo disconnected" stops: the link reader rejected a status stamped just after its clock.
+- Tests: host 761 OK (35 skipped), container 761 OK, ROS smoke OK. Commits `f9ffa2c`, `a3420f1`.
 
 ### 2026-12-07 · Linux workstation, Gazebo in real time, Jetson split layout
 
