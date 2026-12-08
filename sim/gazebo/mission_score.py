@@ -203,6 +203,7 @@ def score(records, truth_rows, course, vehicle, contact_pairs=(), map_rows=()):
     records = sorted(records, key=lambda record: record["capture_seconds"])
     t0 = records[0]["capture_seconds"]
     end = next((record for record in records if record["data"].get("event") == "mission_end"), None)
+    begin = next((record for record in records if record["data"].get("event") == "mission_start"), None)
     t_end = end["capture_seconds"] if end else records[-1]["capture_seconds"]
     start = truth.at(t0) or (truth.rows[0] if truth.rows[0]["t"] <= t0 + TRUTH_GAP_S else None)
     if start is None:
@@ -237,6 +238,7 @@ def score(records, truth_rows, course, vehicle, contact_pairs=(), map_rows=()):
         "truth_samples": len(during),
         "largest_truth_gap_s": round(max(gaps), 3) if gaps else None,
         "estimate": estimate_errors(records, truth, frame),
+        "gyro_calibration": begin["data"].get("gyro_calibration") if begin else None,
         "map": map_errors(end["data"].get("buoys") or [], course, frame) if end else None,
         "perception": perception_errors(map_rows, truth, course, t0, t_end) if map_rows else None,
     }

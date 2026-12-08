@@ -47,6 +47,7 @@ from roboat.core.tuning import (
 )
 from roboat.sensors.oak_imu import IMU_STALE_SECONDS
 from roboat.missions.mission_config import CONFIG as MISSION_CONFIG, load_course as load_mission_course
+from roboat.localization.gyro_calibration import GyroCalibrator
 from roboat.missions.runner import Mission, thrust_record
 from roboat.missions.tuning import MissionTuning
 import roboat.ros.pilot_bridge as ros_bridge
@@ -199,6 +200,8 @@ class Control:
         self.drive_limits = None
         self.autopilot = None
         self.local_mission = None
+        # Quiet gyro read while no mission runs, for the next mission's starting bias.
+        self.gyro_calibrator = GyroCalibrator()
         self.ros_run = None
         self.ros_bridge_ready = False
         self.mission_course_path = MISSION_CONFIG / "autonomy-course.json"
@@ -666,6 +669,7 @@ class Control:
         if self._mission_active:
             self._neutral_mission()
             now = time.time()
+            self.gyro_calibrator.moving(now)
             mission = self.local_mission.mission
             command = mission.stop(now, reason, status=status, operator=operator)
             mission.record_command(now, command, {"minn_kota": self.target, "u92": self.u92_target})
@@ -699,7 +703,8 @@ class Control:
             evidence = self.mission_evidence.append if self.mission_evidence_dir is not None else None
             now = time.monotonic()
             self.local_mission = MissionRun(Mission(course, run_id, revision, time.time(), simulated=self.simulated,
-                                                   emit=evidence, tuning=tuning),
+                                                   emit=evidence, tuning=tuning,
+                                                   gyro_calibrator=self.gyro_calibrator),
                                             secrets.token_urlsafe(18), now, now,
                                             evidence_ready=evidence is None)
             return {**self._mission_state(), "heartbeat_token": self.local_mission.token}
@@ -720,10 +725,16 @@ class Control:
             self._check_deadlines()
             return self._mission_state()
 
+    @property
+    def drive_moving(self):
+        """Any commanded or applied thrust: the hull may be turning, so the gyro is not quiet."""
+        return any(self.target) or any(self.u92_target) or any(self.applied) or any(self.u92_applied)
+
     def _mission_state(self):
         run = self.local_mission
         state = run.mission.status_snapshot() if run else {"status": "idle", "active": False, "gps_free": True}
         return {**state, "mode": "simulation" if self.simulated else "realtime", "armed": self.lease is not None,
+                "gyro_quiet_s": round(self.gyro_calibrator.quiet_s(time.time()), 1),
                 "commands": {"minn_kota": self.target if self._mission_active else (0, 0),
                              "u92": self.u92_target if self._mission_active else (0, 0)},
                 "evidence": f"{run.mission.run_id}.jsonl" if run and run.evidence_ready
@@ -748,6 +759,7 @@ class Control:
             command = mission.step(now)
             if not mission.active:
                 self._neutral_mission()
+                self.gyro_calibrator.moving(now)
             else:
                 self._apply_drive((command.left + command.right) / 2, (command.left - command.right) / 2,
                                   self.mission_power)

@@ -10,6 +10,7 @@ import math
 import secrets
 
 from roboat.core.records import Record
+from roboat.localization.gyro_calibration import GyroCalibrator
 from roboat.missions.runner import ENVIRONMENT, Mission
 from roboat.ros.localization import thrust_fraction, yaw_record
 
@@ -51,6 +52,8 @@ class AutonomyCore:
         self.last_command = None
         self.imu_sequence = 0
         self.thrust_sequence = 0
+        self.calibrator = GyroCalibrator()  # Every IMU sample; quiet ones set the next mission's bias.
+        self.calibration_sequence = 0
 
     @property
     def active(self):
@@ -62,7 +65,7 @@ class AutonomyCore:
         course = self.load_course()
         run_id = run_id or "ros-mission-" + secrets.token_hex(8)
         self.mission = Mission(course, run_id, self.revision, now, simulated=self.simulated, emit=self.emit,
-                               tuning=self.tuning)
+                               tuning=self.tuning, gyro_calibrator=self.calibrator)
         self.last_command = None
         self.imu_sequence = 0
         return run_id
@@ -79,6 +82,10 @@ class AutonomyCore:
                               fields.get("reason") or "Pilot is disarmed or stopped.", operator=True)
 
     def on_imu(self, *, capture_seconds, yaw_rate_radps, now, source="ros-imu"):
+        self.calibration_sequence += 1
+        self.calibrator.add(yaw_record(run_id="autonomy-imu", source=source, sequence=self.calibration_sequence,
+                                       capture_seconds=capture_seconds, revision=self.revision,
+                                       yaw_rate_radps=yaw_rate_radps))
         if not self.active:
             return
         self.imu_sequence += 1
@@ -101,6 +108,8 @@ class AutonomyCore:
             velocity = VelocityFields(True, command.surge_mps, command.yaw_rate_radps)
         else:
             velocity = NEUTRAL
+        if velocity.valid and (velocity.surge_mps or velocity.yaw_rate_rps):
+            self.calibrator.moving(now)
         if command is not None:
             mission.record_command(now, command, {"ros_cmd_vel": [velocity.surge_mps, velocity.yaw_rate_rps]})
         self.last_command = {"valid": velocity.valid, "surge_mps": velocity.surge_mps,

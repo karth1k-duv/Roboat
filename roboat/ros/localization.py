@@ -10,6 +10,8 @@ import math
 from roboat.autonomy.allocation import BodyVelocity
 from roboat.core.records import Record
 from roboat.localization.course_memory import CourseMemory
+from roboat.localization.ekf import EkfConfig
+from roboat.localization.gyro_calibration import GyroCalibrator
 from roboat.localization.local_state import GYRO_MAX_AGE_S, LocalState
 from roboat.ros.pilot_bridge import ROS_DRIVE_SOURCE
 
@@ -75,10 +77,12 @@ class LocalizationCore:
         self.memory = None
         self.frame_id = None
         self.sequence = 0
+        self.calibrator = GyroCalibrator()  # Every IMU sample; quiet ones set the next frame's bias.
 
     def reset(self, started, frame_id):
-        self.state = LocalState(self.speed_table, started, ekf_config=self.ekf_config,
-                                thrust_model=self.thrust_model)
+        config = self.ekf_config or EkfConfig.load()
+        self.state = LocalState(self.speed_table, started, ekf_config=config, thrust_model=self.thrust_model,
+                                gyro_calibration=self.calibrator.result(started, config))
         self.memory = CourseMemory(self.gate_m)
         self.frame_id = frame_id
 
@@ -88,6 +92,7 @@ class LocalizationCore:
         self.sequence += 1
         record = yaw_record(run_id=run_id, source=source, sequence=self.sequence, capture_seconds=capture_seconds,
                             revision=revision, yaw_rate_radps=yaw_rate_radps)
+        self.calibrator.add(record)
         return self.state.gyro(record)
 
     def on_map(self, record, now):
@@ -96,6 +101,8 @@ class LocalizationCore:
         return self.memory.observe(record, self.state, now)
 
     def on_thrust(self, fraction, capture_seconds):
+        if fraction:
+            self.calibrator.moving(capture_seconds)
         if self.state is not None:
             self.state.set_thrust(fraction, capture_seconds)
 

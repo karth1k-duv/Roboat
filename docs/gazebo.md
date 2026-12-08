@@ -202,13 +202,14 @@ The acceptance runner above drives Gazebo directly. To test the mission the way 
 python3 -m sim.gazebo.mission_batch --first-seed 1 --runs 10
 ```
 
-For each seed it starts a headless `deploy/sim-session.sh --seed N`, runs the GPS-free mission through Pilot's HTTP routes with `sim.gazebo.pilot_operator mission --truth`, stops the session, and scores the run with `sim.gazebo.mission_score`. Gazebo's `pose.jsonl` holds only the latest pose, so the operator samples it in the background (every 20 ms) and writes each new pose to `truth.jsonl`. The scorer reads Pilot's mission evidence, that truth, the seeded course and the session's `contacts.jsonl`, and reports:
+For each seed it starts a headless `deploy/sim-session.sh --seed N`, arms Pilot and holds neutral until Pilot has read 60 s of quiet gyro for the bias calibration (`--calibrate`, 0 starts at once), runs the GPS-free mission through Pilot's HTTP routes with `sim.gazebo.pilot_operator mission --truth`, stops the session, and scores the run with `sim.gazebo.mission_score`. Gazebo's `pose.jsonl` holds only the latest pose, so the operator samples it in the background (every 20 ms) and writes each new pose to `truth.jsonl`. The scorer reads Pilot's mission evidence, that truth, the seeded course and the session's `contacts.jsonl`, and reports:
 
 - outcome, total time and time per task;
 - contacts and the minimum hull clearance from truth (the acceptance runner's rectangle-to-cylinder clearance), against the course minimum;
 - the estimate's position and heading error against truth, per task (median, p95, max);
 - each true buoy's nearest mapped track, and mapped tracks more than 2 m from every true buoy of their color;
-- how far from the dock the boat stopped.
+- how far from the dock the boat stopped;
+- the gyro bias calibration the mission started with.
 
 A run passes when the mission completes with no contact, clearance at or above the course minimum, and truth without gaps longer than `max_pose_gap_s`. Each seed writes `runs/gazebo/<batch>/seed-N/` (session log, Gazebo files, Pilot evidence, truth, operator result, `score.json`), and `summary.json` holds one row per seed and the averages. Score a single run by hand with `python3 -m sim.gazebo.mission_score --evidence RUN.jsonl --truth truth.jsonl --seed N --contacts contacts.jsonl`.
 

@@ -64,14 +64,29 @@ def mission_inputs(control, imu_directory, map_path):
     return (simulator.imu_dir, simulator.map_path) if simulator.enabled else (None, None)
 
 
+def feed_calibrator(control, imus):
+    """Read the gyro while no mission runs, so the next mission starts with a calibrated bias."""
+    with control.lock:
+        calibrator = control.gyro_calibrator
+        after = calibrator.after
+    records, _ = read_zed_yaw_batch(imus, time.time(), after=after)
+    with control.lock:
+        if control._mission_active or control.gyro_calibrator is not calibrator:
+            return
+        if control.drive_moving:
+            calibrator.moving(time.time())
+        for record in records:
+            calibrator.add(record)
+
+
 def run_local_mission(control, done, imu_directory, map_path):
     while not done.is_set():
         started = time.monotonic()
         flush_evidence(control)
         with control.lock:
             run = control.local_mission if control._mission_active else None
+            directories = mission_inputs(control, imu_directory, map_path)
             if run is not None:
-                directories = mission_inputs(control, imu_directory, map_path)
                 last = run.mission.state.last
                 calibration = (control.compass if run.mission.course.raw["magnetometer"]
                                and not control.simulated else None)
@@ -83,5 +98,7 @@ def run_local_mission(control, done, imu_directory, map_path):
                 imus, time.time(), preferred=last.source if last else None,
                 after=(last.run_id, last.sequence) if last else None, calibration=calibration)
             control.mission_tick(run, records, chart, magnetometer, now=time.time())
+        elif directories[0] is not None:
+            feed_calibrator(control, directories[0])
         done.wait(max(0, MISSION_PERIOD - (time.monotonic() - started)))
     flush_evidence(control)

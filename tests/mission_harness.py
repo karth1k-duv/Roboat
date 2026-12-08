@@ -13,6 +13,7 @@ from random import Random
 
 from roboat.autonomy.allocation import allocate
 from roboat.core.records import Record
+from roboat.localization.gyro_calibration import GyroCalibrator
 from roboat.localization.local_state import world_offset
 from roboat.missions.runner import Mission, thrust_record
 from sim.gazebo.course import load_vehicle
@@ -36,6 +37,9 @@ STEREO_FOCAL_BASELINE_PX_M = 60.0
 STEREO_CORRELATED_SHARE = 0.65
 # Gazebo's cameras range buoys out to about 30 m.
 CAMERA_RANGE_M = 30.0
+# The hull waits this long at neutral before the start while Pilot reads the gyro for its bias.
+# It yaws with the waves (0.2-0.8 deg/s, 3-6 s periods) and drifts up to half a degree overall.
+PRESTART_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -167,11 +171,26 @@ def yaw_record(run_id, revision, sequence, now, rate):
     return Record(run_id, "virtual-zed", sequence, now, revision, "zed_yaw", True, {"yaw_rate_dps": rate})
 
 
+def prestart_gyro(seed, run_id, revision, bias_dps, seconds):
+    """A GyroCalibrator fed with the quiet wait before the start, which ends at time seconds."""
+    rng = Random(seed + 104729)
+    amplitude, period, phase = rng.uniform(0.2, 0.8), rng.uniform(3, 6), rng.uniform(0, 2 * math.pi)
+    drift = rng.uniform(-0.5, 0.5) / seconds
+    calibrator = GyroCalibrator()
+    for sequence in range(1, int(seconds * 400)):
+        now = sequence / 400
+        wave = amplitude * math.sin(2 * math.pi * now / period + phase)
+        calibrator.add(yaw_record(run_id, revision, sequence, now,
+                                  wave + drift + bias_dps + rng.gauss(0.0, GYRO_NOISE_DPS)))
+    return calibrator
+
+
 def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", tuning=None,
-          lags_s=GAZEBO_LAGS_S, trace=False):
+          lags_s=GAZEBO_LAGS_S, trace=False, prestart_s=PRESTART_S):
     """One seeded run. lags_s=None uses the kinematic hull, which reaches a new speed at once.
 
     trace=True adds the estimate and the truth in the dock frame every tick, for estimator studies.
+    prestart_s=0 starts without a gyro bias calibration.
     """
     if scenario != "full":
         raw = {**course.raw, "tasks": [{k: v for k, v in task.items() if k != "transition"}
@@ -188,7 +207,11 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
     blues = [marker for marker in markers if marker.label == "blue"]
     slalom = next((task for task in course.tasks if task["task"] == "slalom"), None)
     camera = SimPerception(seed, markers, revision=revision)
-    mission = Mission(course, run_id, revision, 0, simulated=True, emit=emit, tuning=tuning)
+    gyro_bias = Random(seed + 7919).uniform(-GYRO_BIAS_MAX_DPS, GYRO_BIAS_MAX_DPS)
+    started = prestart_s
+    calibrator = prestart_gyro(seed, run_id, revision, gyro_bias, started) if started else None
+    mission = Mission(course, run_id, revision, started, simulated=True, emit=emit, tuning=tuning,
+                      gyro_calibrator=calibrator)
     applied = (0, 0)
     minimum = math.inf
     contacts = set()
@@ -198,11 +221,10 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
     at_dock = False
     current = rng.uniform(-0.026, 0.026)
     hull = LaggedHull(*lags_s) if lags_s else None
-    gyro_bias = Random(seed + 7919).uniform(-GYRO_BIAS_MAX_DPS, GYRO_BIAS_MAX_DPS)
     errors, heading_errors, rows = [], [], []
-    sequence = 0
+    sequence = int(started * 400)
     for tick in range(9001):
-        now = tick * STEP
+        now = started + tick * STEP
         if tick:
             previous = pose
             # The minimal kinematic hull above, or with mass and drag when lags_s is set.
@@ -227,7 +249,7 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
             errors.append(hypot(estimate.x - true_x, estimate.y - true_y))
             heading_errors.append(abs(math.degrees(yaw_error(math.radians(estimate.heading_deg - true_heading)))))
             if trace:
-                rows.append((round(now, 2), mission.task_name, mission.phase, round(estimate.x, 3), round(estimate.y, 3),
+                rows.append((round(now - started, 2), mission.task_name, mission.phase, round(estimate.x, 3), round(estimate.y, 3),
                              round(estimate.heading_deg, 2), round(true_x, 3), round(true_y, 3),
                              round(true_heading % 360, 2), dict(mission.state.stats)))
         for index, marker in enumerate(markers):
@@ -280,7 +302,7 @@ def trial(course, seed, scenario="full", *, emit=None, revision="working-tree", 
               "contacts": len(contacts), "contact_ticks": contact_ticks, "minimum_clearance_m": round(minimum, 3),
               "hull_clear": not (missing or bad_crossings or contacts), "missing_passages": sorted(missing),
               "wrong_crossings": sorted(bad_crossings), "returned_to_dock": at_dock if scenario == "full" else None,
-              "duration_s": round(now, 2), "final_pwm": list(applied),
+              "duration_s": round(now - started, 2), "final_pwm": list(applied),
               "max_position_error_m": round(max(errors, default=0.0), 3),
               "rms_position_error_m": round(math.sqrt(sum(e * e for e in errors) / max(1, len(errors))), 3),
               "max_heading_error_deg": round(max(heading_errors, default=0.0), 2)}

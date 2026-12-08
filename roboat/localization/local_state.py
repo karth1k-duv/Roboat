@@ -100,10 +100,15 @@ class EstimatorStatus:
 class LocalState:
     """Single-writer estimator adapter. Feed records in arrival order with one capture clock."""
 
-    def __init__(self, speed_table, started, *, ekf_config=None, thrust_model=None, limits=None):
+    def __init__(self, speed_table, started, *, ekf_config=None, thrust_model=None, limits=None,
+                 gyro_calibration=None):
+        """gyro_calibration: a GyroCalibration from the quiet gyro before started, applied when the
+        first sample comes from the same gyro source."""
         self.speed_table = speed_table
         self.started = started
         self.ekf = LocalEKF(ekf_config, thrust_model)
+        self.gyro_calibration = gyro_calibration
+        self.calibrated = False
         self.limits = EstimatorLimits() if limits is None else limits
         self.last = None
         self.identity = None
@@ -213,7 +218,14 @@ class LocalState:
 
         if self.last is None:
             epoch = capture
-            self.ekf.initialize(epoch)
+            calibration = self.gyro_calibration
+            self.calibrated = bool(calibration and calibration.accepted and calibration.stream
+                                   and calibration.stream[1] == sample.source)
+            if self.calibrated:
+                self.ekf.initialize(epoch, gyro_yaw_bias_radps=calibration.bias_radps,
+                                    gyro_bias_sigma_radps=calibration.sigma_radps)
+            else:
+                self.ekf.initialize(epoch)
             snapshot = self.ekf.snapshot()
             self._base = (epoch, snapshot)
             self._checkpoint_epochs, self._checkpoints = [epoch], [snapshot]

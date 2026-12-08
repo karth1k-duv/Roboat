@@ -4,6 +4,7 @@
   "version": 1,
   "defaults_file": "ekf.json",
   "optional": true,
+  "ordered": [["/gyro_calibration_min_s", "/gyro_calibration_window_s"]],
   "fields": [
     {"key":"/initial_position_sigma_m","label":"Initial position uncertainty","unit":"m","type":"number","min":0.000001,"max":20,"step":"any","help":"Set the starting position standard deviation.","group":"Initial uncertainty","live":false},
     {"key":"/initial_heading_sigma_rad","label":"Initial heading uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Set the starting heading standard deviation.","group":"Initial uncertainty","live":false},
@@ -27,6 +28,9 @@
     {"key":"/max_prediction_age_s","label":"Maximum prediction age","unit":"s","type":"number","min":0.000001,"max":2,"step":"any","help":"Mark the estimate stale when it has gone this long without a prediction.","group":"Validity","live":false},
     {"key":"/max_position_correction_age_s","label":"Maximum position correction age","unit":"s","type":"number","min":0.000001,"max":60,"step":"any","help":"Mark the estimate invalid after this long without a position correction.","group":"Validity","live":false},
     {"key":"/max_position_sigma_m","label":"Maximum position uncertainty","unit":"m","type":"number","min":0.000001,"max":20,"step":"any","help":"Mark the estimate invalid above this position standard deviation.","group":"Validity","live":false},
-    {"key":"/max_heading_sigma_rad","label":"Maximum heading uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Mark the estimate invalid above this heading standard deviation.","group":"Validity","live":false}
+    {"key":"/max_heading_sigma_rad","label":"Maximum heading uncertainty","unit":"rad","type":"number","min":0.000001,"max":3.15,"step":"any","help":"Mark the estimate invalid above this heading standard deviation.","group":"Validity","live":false},
+    {"key":"/gyro_calibration_window_s","label":"Gyro calibration window","unit":"s","type":"number","min":2,"max":120,"step":"any","help":"Average at most this many seconds of quiet gyro before the start to learn the gyro bias.","group":"Gyro calibration","live":false},
+    {"key":"/gyro_calibration_min_s","label":"Shortest gyro calibration","unit":"s","type":"number","min":2,"max":120,"step":"any","help":"Start without a calibrated gyro bias when fewer quiet seconds came before the start.","group":"Gyro calibration","live":false},
+    {"key":"/gyro_calibration_yaw_allowance_rad","label":"Hull turn while waiting","unit":"rad","type":"number","min":0.000001,"max":0.5,"step":"any","help":"How far the floating hull may turn unseen during the window. The gyro cannot tell this turn from bias, so it widens the calibrated bias uncertainty.","group":"Gyro calibration","live":false}
   ]
 }

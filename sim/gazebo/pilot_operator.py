@@ -190,30 +190,49 @@ def run_drive(client, args):
             "motors": args.motors, "seconds": args.seconds, "last_status": applied, "start": start, "end": end}
 
 
-def run_mission(client, args):
-    with (armed(client, args.connect_timeout), TruthRecorder(args.output_dir, args.truth) as truth,
-          MapRecorder(args.output_dir, args.maps) as maps):
+def wait_for_gyro(client, seconds):
+    """Hold neutral until Pilot has read seconds of quiet gyro for the bias calibration."""
+    deadline = time.monotonic() + seconds + 30
+    quiet = 0.0
+    while time.monotonic() < deadline:
         client.drive()
-        state = client.request("POST", "/api/gcs/mission/start", {"gps_free": True}, lease=True)
-        token = state["heartbeat_token"]
-        started = time.monotonic()
-        last_print = 0.0
-        trace = []
-        while time.monotonic() - started < args.timeout:
-            client.drive()
-            state = client.request("POST", "/api/gcs/mission/heartbeat", {"heartbeat_token": token})
-            now = time.monotonic()
-            if now - last_print >= args.report_every:
-                last_print = now
-                row = {"t_s": round(now - started, 1), "status": state.get("status"), "task": state.get("task"),
-                       "phase": state.get("phase"), "command": state.get("command_status"),
-                       "reason": state.get("reason") or state.get("command_reason"), "pose": pose(args.output_dir)}
-                trace.append(row)
-                print(json.dumps(row), file=sys.stderr, flush=True)
-            if not state.get("active", False):
-                break
-            time.sleep(HEARTBEAT_PERIOD_S)
-        final = client.request("GET", "/api/gcs/mission/state")
+        quiet = client.request("GET", "/api/gcs/mission/state").get("gyro_quiet_s") or 0.0
+        if quiet >= seconds:
+            break
+        time.sleep(HEARTBEAT_PERIOD_S)
+    return quiet
+
+
+def run_mission(client, args):
+    calibrate = getattr(args, "calibrate", 0)
+    with armed(client, args.connect_timeout):
+        quiet = wait_for_gyro(client, calibrate) if calibrate > 0 else None
+        with TruthRecorder(args.output_dir, args.truth) as truth, MapRecorder(args.output_dir, args.maps) as maps:
+            return {**mission_until_done(client, args, truth, maps), "gyro_quiet_s": quiet}
+
+
+def mission_until_done(client, args, truth, maps):
+    client.drive()
+    state = client.request("POST", "/api/gcs/mission/start", {"gps_free": True}, lease=True)
+    token = state["heartbeat_token"]
+    started = time.monotonic()
+    last_print = 0.0
+    trace = []
+    while time.monotonic() - started < args.timeout:
+        client.drive()
+        state = client.request("POST", "/api/gcs/mission/heartbeat", {"heartbeat_token": token})
+        now = time.monotonic()
+        if now - last_print >= args.report_every:
+            last_print = now
+            row = {"t_s": round(now - started, 1), "status": state.get("status"), "task": state.get("task"),
+                   "phase": state.get("phase"), "command": state.get("command_status"),
+                   "reason": state.get("reason") or state.get("command_reason"), "pose": pose(args.output_dir)}
+            trace.append(row)
+            print(json.dumps(row), file=sys.stderr, flush=True)
+        if not state.get("active", False):
+            break
+        time.sleep(HEARTBEAT_PERIOD_S)
+    final = client.request("GET", "/api/gcs/mission/state")
     return {"mode": "mission", "seconds": round(time.monotonic() - started, 1), "final": final,
             "end_pose": pose(args.output_dir), "truth_samples": truth.samples, "map_samples": maps.samples, "trace": trace}
 
@@ -235,6 +254,8 @@ def parse_args(argv=None):
     drive.add_argument("--seconds", type=float, default=5.0)
     mission = modes.add_parser("mission", help="run the GPS-free mission until it ends")
     mission.add_argument("--timeout", type=float, default=600)
+    mission.add_argument("--calibrate", type=float, default=60,
+                         help="seconds of quiet gyro to wait for before the start (0 starts at once)")
     mission.add_argument("--report-every", type=float, default=5.0)
     mission.add_argument("--truth", type=Path, help="write every Gazebo pose during the mission to this file")
     mission.add_argument("--maps", type=Path, help="write every perception boat map during the mission to this file")

@@ -83,7 +83,7 @@ def run_seed(seed, args, root, course, vehicle):
         client.password = args.password_file.read_text(encoding="ascii").rstrip("\r\n")
         options = argparse.Namespace(output_dir=out / "gazebo", connect_timeout=args.startup_timeout,
                                      timeout=args.timeout, report_every=args.report_every, truth=out / "truth.jsonl",
-                                     maps=out / "boat-maps.jsonl")
+                                     maps=out / "boat-maps.jsonl", calibrate=args.calibrate)
         result = run_mission(client, options)
     except (OSError, RuntimeError, ValueError) as exc:
         error = str(exc)
@@ -156,6 +156,8 @@ def parse_args(argv=None):
     parser.add_argument("--vehicle", type=Path, default=DEFAULT_VEHICLE)
     parser.add_argument("--timeout", type=float, default=600, help="mission seconds before the operator gives up")
     parser.add_argument("--startup-timeout", type=float, default=180)
+    parser.add_argument("--calibrate", type=float, default=60,
+                        help="seconds of quiet gyro Pilot reads before each start (0 starts at once)")
     parser.add_argument("--report-every", type=float, default=15.0)
     args = parser.parse_args(argv)
     if not 1 <= args.runs <= 1000 or not 0 <= args.first_seed <= args.first_seed + args.runs - 1 < 2**31 - 1:

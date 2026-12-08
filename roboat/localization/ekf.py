@@ -69,6 +69,12 @@ class EkfConfig:
     # track: far stereo ranges are off by meters for seconds at a time, so their errors do not
     # average out, while far bearings stay within a fraction of a degree.
     max_buoy_range_m: float = inf
+    # Starting gyro bias from the quiet gyro before a mission (gyro_calibration.py): the newest
+    # window used, the shortest window accepted, and how far the floating hull may turn unseen
+    # during it, which the gyro cannot tell from bias.
+    gyro_calibration_window_s: float = 60.0
+    gyro_calibration_min_s: float = 5.0
+    gyro_calibration_yaw_allowance_rad: float = 0.0175
 
     def __post_init__(self) -> None:
         for field in fields(self):
@@ -85,6 +91,8 @@ class EkfConfig:
                 variance = value * value
                 if not isfinite(variance) or variance == 0:
                     raise ValueError(f"{field.name} must have a representable positive variance.")
+        if not 2 <= self.gyro_calibration_min_s <= self.gyro_calibration_window_s:
+            raise ValueError("gyro_calibration_min_s must be at least 2 s and at most the window.")
 
     def buoy_range_sigma(self, range_m: float) -> float:
         """Range 1-sigma for a buoy seen at range_m."""
@@ -247,14 +255,17 @@ class LocalEKF:
         self._state: State = (0., 0., 0., 0., 0.)
         self._covariance: matrix.Matrix = []
 
-    def initialize(self, capture_seconds: float, *, surge_speed_mps: float = 0., gyro_yaw_bias_radps: float = 0.) -> None:
-        """Start a new local frame at the current boat pose."""
+    def initialize(self, capture_seconds: float, *, surge_speed_mps: float = 0., gyro_yaw_bias_radps: float = 0.,
+                   gyro_bias_sigma_radps: float | None = None) -> None:
+        """Start a new local frame at the current boat pose. A calibrated bias brings its own sigma."""
         capture_seconds = _time(capture_seconds)
         speed = finite(surge_speed_mps, "surge_speed_mps")
         bias = finite(gyro_yaw_bias_radps, "gyro_yaw_bias_radps")
         config = self.config
+        bias_sigma = (config.initial_bias_sigma_radps if gyro_bias_sigma_radps is None
+                      else _positive(gyro_bias_sigma_radps, "gyro_bias_sigma_radps"))
         sigmas = (config.initial_position_sigma_m, config.initial_position_sigma_m,
-                  config.initial_heading_sigma_rad, config.initial_surge_sigma_mps, config.initial_bias_sigma_radps)
+                  config.initial_heading_sigma_rad, config.initial_surge_sigma_mps, bias_sigma)
         self.reset()
         self._state = (0., 0., 0., speed, bias)
         self._covariance = matrix.diagonal([value * value for value in sigmas])

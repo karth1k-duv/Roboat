@@ -16,6 +16,7 @@ files=(
     roboat/autonomy/goto.py roboat/autonomy/navigation.py roboat/autonomy/compass.py
     roboat/autonomy/pilot_mission.py roboat/autonomy/allocation.py roboat/localization/local_state.py
     roboat/localization/course_memory.py roboat/localization/ekf.py roboat/localization/matrix.py roboat/localization/pose.py
+    roboat/localization/gyro_calibration.py
     roboat/missions/mission_config.py roboat/missions/behaviors.py roboat/missions/runner.py roboat/missions/tuning.py
     roboat/sensors/oak_preview.py roboat/sensors/oak_imu.py roboat/sensors/zed_hid_imu.py
     roboat/simulation/gazebo_vessel.py roboat/simulation/gazebo_bridge.py roboat/telemetry/gcs_sources.py

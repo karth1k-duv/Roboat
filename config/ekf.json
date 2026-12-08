@@ -1,14 +1,14 @@
 {
   "version": 1,
-  "note": "Starting noise and validity settings. Gyro noise covers the ZED 2i datasheet figure (0.16 deg/s) read as a density; at 0.016 the filter let mapped-buoy errors bend the heading by up to 7 degrees in seeded runs. A start bias sigma of 0.01 rad/s let one buoy in view trade heading for position; 0.003 rad/s (0.17 deg/s) covers a calibrated MEMS gyro's residual bias. Range sigma grows by 0.004 m per square meter of range, as Gazebo's stereo buoy ranges do against truth (0.24 m at 9-12 m, 0.98 m at 15-18 m). Beyond max_buoy_range_m a buoy corrects only the bearing: Gazebo's far stereo ranges stay meters off for seconds. The start heading is zero by definition, so its sigma is small. Tune with a stationary ZED recording and practice data.",
+  "note": "Starting noise and validity settings. Gyro noise is about seven times the ZED 2i datasheet figure (0.16 deg/s per 400 Hz sample is 0.008 deg/sqrt(s)) to absorb scale and timing errors; at 0.016 the filter let mapped-buoy errors bend the heading by up to 7 degrees in seeded runs. The bias walk allows about 0.02 deg/s of drift over three minutes; looser walks let buoy errors re-teach a wrong bias. The start bias comes from the quiet gyro before the start (gyro_calibration_*) when there is enough of it, else the start bias sigma applies. Range sigma grows by 0.004 m per square meter of range, as Gazebo's stereo buoy ranges do against truth (0.24 m at 9-12 m, 0.98 m at 15-18 m). Beyond max_buoy_range_m a buoy corrects only the bearing: Gazebo's far stereo ranges stay meters off for seconds. The start heading is zero by definition, so its sigma is small. Tune with a stationary ZED recording and practice data.",
   "initial_position_sigma_m": 0.20,
-  "initial_heading_sigma_rad": 0.01,
+  "initial_heading_sigma_rad": 0.002,
   "initial_surge_sigma_mps": 0.20,
   "initial_bias_sigma_radps": 0.001,
   "position_walk_m_per_sqrt_s": 0.035,
-  "gyro_noise_rad_per_sqrt_s": 0.003,
+  "gyro_noise_rad_per_sqrt_s": 0.001,
   "surge_walk_mps_per_sqrt_s": 0.12,
-  "bias_walk_radps_per_sqrt_s": 0.0001,
+  "bias_walk_radps_per_sqrt_s": 0.00003,
   "buoy_range_sigma_m": 0.25,
   "buoy_range_sigma_per_m2": 0.004,
   "buoy_bearing_sigma_rad": 0.06,
@@ -23,5 +23,8 @@
   "max_prediction_age_s": 0.25,
   "max_position_correction_age_s": 12.0,
   "max_position_sigma_m": 2.0,
-  "max_heading_sigma_rad": 0.5
+  "max_heading_sigma_rad": 0.5,
+  "gyro_calibration_window_s": 60.0,
+  "gyro_calibration_min_s": 5.0,
+  "gyro_calibration_yaw_allowance_rad": 0.0175
 }

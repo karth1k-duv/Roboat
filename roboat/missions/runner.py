@@ -15,6 +15,8 @@ import math
 from roboat.autonomy.goto import Command, Guidance, finite
 from roboat.core.records import Record, record_reference
 from roboat.localization.course_memory import CourseMemory
+from roboat.localization.ekf import EkfConfig
+from roboat.localization.gyro_calibration import GyroCalibration
 from roboat.localization.local_state import EstimatorLimits, LocalState, vector
 from roboat.missions.behaviors import Demand, Gate, Return, Search, Slalom, distance, project, shift
 from roboat.missions.mission_config import TASK_NUMBERS, validate_raw
@@ -34,8 +36,12 @@ def thrust_record(run_id, revision, sequence, now, pair, *, source):
 
 
 class Mission:
-    def __init__(self, course, run_id, revision, started, *, simulated, emit=None, tuning=ENVIRONMENT):
-        """tuning: ENVIRONMENT reads Ground Control's tuning file, None uses repository defaults."""
+    def __init__(self, course, run_id, revision, started, *, simulated, emit=None, tuning=ENVIRONMENT,
+                 gyro_calibrator=None):
+        """tuning: ENVIRONMENT reads Ground Control's tuning file, None uses repository defaults.
+
+        gyro_calibrator: the GyroCalibrator fed while the drive waited at neutral before started.
+        """
         self.run_id, self.revision = run_id, revision
         self.started, self.simulated, self.emit = started, simulated, emit
         if course.raw.get("gps_free") is not True:
@@ -50,8 +56,11 @@ class Mission:
         raw = self.course.raw
         self.gains = self.tuning.gains()
         self.allocation = self.gains.allocation(course.thrust)
-        self.state = LocalState(course.speed, started, ekf_config=self.tuning.ekf_config(),
-                                thrust_model=course.thrust)
+        ekf_config = self.tuning.ekf_config() or EkfConfig.load()
+        self.gyro_calibration = (gyro_calibrator.result(started, ekf_config) if gyro_calibrator is not None
+                                 else GyroCalibration(False, "No gyro was read before the start."))
+        self.state = LocalState(course.speed, started, ekf_config=ekf_config, thrust_model=course.thrust,
+                                gyro_calibration=self.gyro_calibration)
         self.state.limits = self._limits()
         self.memory = CourseMemory(raw["association_gate_m"])
         self.guide = self._guidance()
@@ -78,7 +87,8 @@ class Mission:
                      simulated=simulated, course_id=raw["course_id"], course_version=raw["version"],
                      speed_version=course.speed.version, speed_calibration=course.speed.calibration,
                      thrust_calibration=thrust.calibration, hull=course.hull_id,
-                     tuning_versions=self.tuning.versions(), tuning_error=tuning_error)
+                     tuning_versions=self.tuning.versions(), tuning_error=tuning_error,
+                     gyro_calibration=self.gyro_calibration.evidence())
 
     # Configuration.
 
@@ -429,4 +439,5 @@ class Mission:
                          "heading_deg": self.state.pose.heading_deg},
                 "estimator": None if status is None else {
                     "valid": status.valid, "slow": status.slow, "hold": status.hold,
-                    "position_sigma_m": status.position_sigma_m, "heading_sigma_rad": status.heading_sigma_rad}}
+                    "position_sigma_m": status.position_sigma_m, "heading_sigma_rad": status.heading_sigma_rad},
+                "gyro_calibration": {**self.gyro_calibration.evidence(), "applied": self.state.calibrated}}
