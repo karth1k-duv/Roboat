@@ -12,7 +12,7 @@ import secrets
 from roboat.core.records import Record
 from roboat.localization.gyro_calibration import GyroCalibrator
 from roboat.missions.runner import ENVIRONMENT, Mission
-from roboat.ros.localization import thrust_fraction, yaw_record
+from roboat.ros.localization import APPLIED_MAX_AGE_S, thrust_fraction, yaw_record
 
 
 DEFAULT_RATE_HZ = 10.0
@@ -54,6 +54,8 @@ class AutonomyCore:
         self.thrust_sequence = 0
         self.calibrator = GyroCalibrator()  # Every IMU sample; quiet ones set the next mission's bias.
         self.calibration_sequence = 0
+        self.applied = None  # (fraction, capture, pwm) Pilot last reported applying.
+        self.applied_used = None  # Capture of the applied thrust the mission last ingested.
 
     @property
     def active(self):
@@ -74,9 +76,18 @@ class AutonomyCore:
         if self.mission is not None:
             self.mission.stop(now, reason, operator=True)
 
-    def on_pilot(self, fields):
-        """PilotState as a dict. Loss of the lease or a STOP ends the mission."""
+    def on_pilot(self, fields, applied=None):
+        """PilotState as a dict. Loss of the lease or a STOP ends the mission.
+
+        applied: (forward fraction, capture on this clock) from localization.applied_thrust, when fresh.
+        """
         self.pilot = dict(fields)
+        if applied is not None:
+            fraction, capture = applied
+            if any(fields.get("applied_pwm") or ()):
+                self.calibrator.moving(capture)
+            if self.applied is None or capture > self.applied[1]:
+                self.applied = (fraction, capture, tuple(fields.get("applied_pwm") or ()))
         if self.active and (not fields.get("armed") or fields.get("stop_latched")):
             self.mission.stop(fields.get("capture_seconds", self.mission.last_tick),
                               fields.get("reason") or "Pilot is disarmed or stopped.", operator=True)
@@ -115,14 +126,21 @@ class AutonomyCore:
         self.last_command = {"valid": velocity.valid, "surge_mps": velocity.surge_mps,
                              "yaw_rate_rps": velocity.yaw_rate_rps}
         if mission.active:
-            self.thrust_sequence += 1
-            forward = thrust_fraction(self.pilot, self.last_command, mission.allocation)
-            mission.ingest(self._thrust(now, forward), now)
+            applied = self.applied
+            if applied is not None and 0 <= now - applied[1] <= APPLIED_MAX_AGE_S:
+                if applied[1] != self.applied_used and applied[1] >= mission.started:
+                    self.applied_used = applied[1]
+                    self.thrust_sequence += 1
+                    mission.ingest(self._thrust(applied[1], applied[0], applied[2], source="pilot-applied"), now)
+            else:
+                self.thrust_sequence += 1
+                forward = thrust_fraction(self.pilot, self.last_command, mission.allocation)
+                mission.ingest(self._thrust(now, forward), now)
         snapshot = mission.status_snapshot()
         reason = snapshot["reason"] or snapshot["command_reason"] or ""
         state = snapshot["command_status"] if mission.active else snapshot["status"]
         return velocity, StatusFields(True, mission.run_id, snapshot["task"] or "", state, reason, True)
 
-    def _thrust(self, now, forward):
-        return Record(self.mission.run_id, "autonomy-command", self.thrust_sequence, now, self.revision,
-                      "pilot_thrust", True, {"forward_fraction": forward, "applied_pwm": None})
+    def _thrust(self, capture, forward, pwm=None, *, source="autonomy-command"):
+        return Record(self.mission.run_id, source, self.thrust_sequence, capture, self.revision,
+                      "pilot_thrust", True, {"forward_fraction": forward, "applied_pwm": list(pwm) if pwm else None})

@@ -105,6 +105,8 @@ def pilot_state_fields(state):
         "mode": state["mode"], "armed": bool(state["armed"]), "lease_active": bool(state["lease_active"]),
         "heartbeat_ok": bool(state["heartbeat_ok"]), "stop_latched": bool(state["stop_latched"]),
         "drive_source": state["drive_source"], "reason": state["reason"] or "",
+        "applied_pwm": [int(value) for value in state["applied_pwm"]],
+        "applied_capture_seconds": float(state["applied_capture_seconds"]),
     }
 
 

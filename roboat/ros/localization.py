@@ -43,10 +43,28 @@ def yaw_record(*, run_id, source, sequence, capture_seconds, revision, yaw_rate_
                   {"yaw_rate_dps": -math.degrees(yaw_rate_radps) if valid else None})
 
 
+APPLIED_MAX_AGE_S = 0.5  # PilotState comes at 5 Hz; older motor feedback is not the current thrust.
+
+
+def applied_thrust(pilot, node_now, wall_now):
+    """(forward fraction, capture on the node clock) from PilotState's applied PWM, or None.
+
+    Pilot stamps motor feedback with Unix wall time. The node clock may be sim time, so the
+    capture keeps its age: node_now minus (wall_now minus the wall capture).
+    """
+    if not pilot:
+        return None
+    pwm, capture = pilot.get("applied_pwm"), pilot.get("applied_capture_seconds")
+    if (pwm is None or len(pwm) != 2 or not capture or not math.isfinite(capture)
+            or not 0 <= wall_now - capture <= APPLIED_MAX_AGE_S):
+        return None
+    return sum(max(-255, min(255, int(value))) for value in pwm) / 510.0, node_now - (wall_now - capture)
+
+
 def thrust_fraction(pilot, command, allocation):
     """Commanded forward fraction while Pilot reports it is applying autonomy, else neutral.
 
-    PilotState does not yet carry applied PWM, so this is the best available feedback.
+    The fallback when PilotState has no fresh applied PWM (see applied_thrust).
     """
     if pilot is None or command is None or not pilot.get("armed") or pilot.get("stop_latched") \
             or pilot.get("drive_source") != ROS_DRIVE_SOURCE or not command.get("valid"):
@@ -78,6 +96,7 @@ class LocalizationCore:
         self.frame_id = None
         self.sequence = 0
         self.calibrator = GyroCalibrator()  # Every IMU sample; quiet ones set the next frame's bias.
+        self.applied_capture = None  # Newest applied-thrust capture from PilotState.
 
     def reset(self, started, frame_id):
         config = self.ekf_config or EkfConfig.load()
@@ -105,6 +124,18 @@ class LocalizationCore:
             self.calibrator.moving(capture_seconds)
         if self.state is not None:
             self.state.set_thrust(fraction, capture_seconds)
+
+    def on_applied(self, fraction, capture_seconds):
+        """Thrust Pilot reports the motors applied. Once seen, it replaces the commanded thrust."""
+        if self.applied_capture is not None and capture_seconds <= self.applied_capture:
+            return
+        self.applied_capture = capture_seconds
+        self.on_thrust(fraction, capture_seconds)
+
+    def on_commanded(self, fraction, capture_seconds):
+        """Commanded thrust, used only while Pilot reports no fresh applied PWM."""
+        if self.applied_capture is None or capture_seconds - self.applied_capture > 2 * APPLIED_MAX_AGE_S:
+            self.on_thrust(fraction, capture_seconds)
 
     def fields(self, now):
         """LocalState message fields, or None before the first IMU sample."""

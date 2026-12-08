@@ -77,9 +77,12 @@ class ConversionTests(unittest.TestCase):
 
     def test_pilot_state_fields(self):
         fields = pilot_state_fields({"mode": "simulation", "armed": 1, "lease_active": True, "heartbeat_ok": False,
-                                     "stop_latched": False, "drive_source": "ros", "reason": None})
+                                     "stop_latched": False, "drive_source": "ros", "reason": None,
+                                     "applied_pwm": (60, -20), "applied_capture_seconds": 12})
         self.assertEqual(fields["reason"], "")
         self.assertIs(fields["armed"], True)
+        self.assertEqual(fields["applied_pwm"], [60, -20])
+        self.assertEqual(fields["applied_capture_seconds"], 12.0)
 
     def test_without_ros_the_bridge_does_not_start(self):
         control = server.Control(100, True, pilot_password="p")
@@ -131,6 +134,15 @@ class ControlRosTests(unittest.TestCase):
     def assert_neutral(self):
         self.assertEqual(self.control.target, (0, 0))
         self.assertEqual(self.control.u92_target, (0, 0))
+
+    def test_pilot_state_reports_the_applied_pwm_and_when_it_was_read(self):
+        self.assertEqual(self.control.ros_pilot_state()["applied_capture_seconds"], 0.0)
+        self.arm()
+        self.control.serial_feedback(self.lease, True, (200, 100))
+        self.control.u92_feedback(True, (90, -10))
+        state = self.control.ros_pilot_state()
+        self.assertEqual(state["applied_pwm"], (255, 90))
+        self.assertEqual(state["applied_capture_seconds"], self.now)
 
     def test_pilot_state_gives_ros_localization_thrust_feedback(self):
         from roboat.autonomy.allocation import default_model

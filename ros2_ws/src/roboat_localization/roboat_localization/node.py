@@ -1,7 +1,7 @@
 """Jazzy EKF node: IMU and BoatMap in, roboat_msgs/LocalState out at a fixed rate."""
 
 import os
-from time import monotonic
+from time import monotonic, time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -15,7 +15,8 @@ from roboat.missions.mission_config import load_course
 from roboat.missions.tuning import MissionTuning
 from roboat.ros.bag_records import record_from_message
 from roboat.ros.localization import (
-    NANOSECONDS, REAL_IMU_TOPIC, SIM_IMU_TOPIC, LocalizationCore, stamp_parts, stamp_seconds, thrust_fraction,
+    NANOSECONDS, REAL_IMU_TOPIC, SIM_IMU_TOPIC, LocalizationCore, applied_thrust, stamp_parts, stamp_seconds,
+    thrust_fraction,
 )
 
 LOG_INTERVAL_S = 5.0
@@ -85,13 +86,17 @@ class LocalizationNode(Node):
 
     def on_pilot(self, message):
         self.pilot = {"armed": message.armed, "stop_latched": message.stop_latched,
-                      "drive_source": message.drive_source}
+                      "drive_source": message.drive_source, "applied_pwm": list(message.applied_pwm),
+                      "applied_capture_seconds": message.applied_capture_seconds}
+        applied = applied_thrust(self.pilot, self.now(), time())
+        if applied is not None:
+            self.core.on_applied(*applied)
 
     def on_command(self, message):
         self.command = {"valid": message.valid, "surge_mps": message.surge_mps,
                         "yaw_rate_rps": message.yaw_rate_rps}
-        self.core.on_thrust(thrust_fraction(self.pilot, self.command, self.allocation),
-                            stamp_seconds(message.header.stamp.sec, message.header.stamp.nanosec))
+        self.core.on_commanded(thrust_fraction(self.pilot, self.command, self.allocation),
+                               stamp_seconds(message.header.stamp.sec, message.header.stamp.nanosec))
 
     def on_timer(self):
         now = self.now()

@@ -869,10 +869,14 @@ class Control:
             run = self.ros_run
             heartbeat_ok = (self._ros_active and run.heartbeat is not None
                             and time.monotonic() < run.heartbeat + GOTO_HEARTBEAT_TIMEOUT)
+            capture = self.motor_sample_seconds
             return {"mode": "simulation" if self.simulated else "realtime",
                     "armed": self.lease is not None and self.firmware_armed, "lease_active": self.lease is not None,
                     "heartbeat_ok": heartbeat_ok, "stop_latched": self.stop_pending,
-                    "drive_source": self._drive_source(), "reason": run.reason if run else None}
+                    "drive_source": self._drive_source(), "reason": run.reason if run else None,
+                    "applied_pwm": tuple(max(-255, min(255, mk + u92)) for mk, u92 in zip(self.applied, self.u92_applied))
+                    if capture is not None else (0, 0),
+                    "applied_capture_seconds": capture or 0.0}
 
     def load_compass(self, path):
         self.compass_path = path

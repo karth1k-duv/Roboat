@@ -7,7 +7,7 @@ Start and stop with the std_srvs/Trigger services /roboat/mission/start and
 import json
 import os
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -21,7 +21,8 @@ from roboat.core.records import write_record
 from roboat.missions.mission_config import CONFIG, load_course
 from roboat.ros.autonomy import DEFAULT_RATE_HZ, AutonomyCore
 from roboat.ros.bag_records import record_from_message
-from roboat.ros.localization import NANOSECONDS, REAL_IMU_TOPIC, SIM_IMU_TOPIC, stamp_parts, stamp_seconds
+from roboat.ros.localization import (NANOSECONDS, REAL_IMU_TOPIC, SIM_IMU_TOPIC, applied_thrust, stamp_parts,
+                                    stamp_seconds)
 from roboat.ros.pilot_bridge import wall_stamp
 
 LOG_INTERVAL_S = 5.0
@@ -97,9 +98,12 @@ class AutonomyNode(Node):
 
     def on_pilot(self, message):
         stamp = message.header.stamp
-        self.core.on_pilot({"armed": message.armed, "stop_latched": message.stop_latched,
-                            "drive_source": message.drive_source, "reason": message.reason,
-                            "capture_seconds": stamp_seconds(stamp.sec, stamp.nanosec)})
+        fields = {"armed": message.armed, "stop_latched": message.stop_latched,
+                  "drive_source": message.drive_source, "reason": message.reason,
+                  "capture_seconds": stamp_seconds(stamp.sec, stamp.nanosec),
+                  "applied_pwm": list(message.applied_pwm),
+                  "applied_capture_seconds": message.applied_capture_seconds}
+        self.core.on_pilot(fields, applied_thrust(fields, self.now(), time()))
 
     def on_timer(self):
         now = self.now()

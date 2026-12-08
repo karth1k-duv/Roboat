@@ -10,7 +10,8 @@ from roboat.autonomy.allocation import default_model
 from roboat.core.records import Record
 from roboat.missions.mission_config import load_course
 from roboat.ros.autonomy import NEUTRAL, AutonomyCore
-from roboat.ros.localization import LocalizationCore, stamp_parts, stamp_seconds, thrust_fraction, yaw_record
+from roboat.ros.localization import (LocalizationCore, applied_thrust, stamp_parts, stamp_seconds, thrust_fraction,
+                                    yaw_record)
 from roboat.ros.pilot_bridge import ROS_DRIVE_SOURCE
 
 
@@ -51,6 +52,25 @@ class AdapterTests(unittest.TestCase):
                       {**applying, "drive_source": "manual"}):
             self.assertEqual(thrust_fraction(pilot, command, model), 0.0)
         self.assertEqual(thrust_fraction(applying, {**command, "valid": False}, model), 0.0)
+
+    def test_applied_pwm_is_thrust_on_the_node_clock_while_fresh(self):
+        pilot = {"applied_pwm": [255, 300], "applied_capture_seconds": 1000.0}
+        # Node clock 50.0 (sim time) while the wall clock reads 1000.2: the sample is 0.2 s old.
+        fraction, capture = applied_thrust(pilot, 50.0, 1000.2)
+        self.assertEqual(fraction, 1.0)
+        self.assertAlmostEqual(capture, 49.8)
+        for stale in ({**pilot, "applied_capture_seconds": 0.0}, {**pilot, "applied_capture_seconds": 999.0},
+                      {**pilot, "applied_capture_seconds": 1001.0}, {"applied_pwm": None}, None):
+            self.assertIsNone(applied_thrust(stale, 50.0, 1000.2))
+        core = LocalizationCore()
+        core.on_imu(capture_seconds=10.0, yaw_rate_radps=0.0, run_id="live", source="imu", revision="t")
+        core.on_applied(0.3, 10.0)
+        core.on_commanded(0.9, 10.1)  # Ignored: Pilot reported applied thrust.
+        self.assertEqual(core.state.thrust, 0.3)
+        core.on_applied(0.2, 9.9)  # Older than the last applied sample.
+        self.assertEqual(core.state.thrust, 0.3)
+        core.on_commanded(0.9, 11.5)  # Applied went quiet, so the command stands in.
+        self.assertEqual(core.state.thrust, 0.9)
 
     def test_localization_core_publishes_a_valid_estimate_with_covariance(self):
         core = LocalizationCore()
@@ -105,6 +125,21 @@ class AutonomyCoreTests(unittest.TestCase):
         self.assertEqual((status.mission_id, status.task, status.gps_free), ("ros-test", "gate", True))
         thrust = [r for r in self.core.mission.records if r.kind == "mission_command"]
         self.assertEqual(thrust[-1].data["outputs"]["ros_cmd_vel"][0], results[-1][0].surge_mps)
+
+    def test_mission_predicts_from_applied_pwm_when_pilot_reports_it(self):
+        self.core.on_pilot(self.pilot)
+        self.core.start(100.0, "ros-applied")
+        self.core.on_imu(capture_seconds=100.0, yaw_rate_radps=0.0, now=100.0)
+        self.feed(100.1, 3)
+        used = self.core.mission.inputs
+        self.assertEqual({key[1] for key in used if key[0] == "pilot_thrust"}, {"autonomy-command"})
+        self.core.on_pilot({**self.pilot, "applied_pwm": [51, 51]}, (0.2, 100.35))
+        self.feed(100.4, 3)
+        key = next(key for key in used if key[:2] == ("pilot_thrust", "pilot-applied"))
+        self.assertEqual(used[key]["sequence"], used[key]["first_sequence"])  # One applied sample, used once.
+        self.assertEqual(self.core.mission.state.thrust, 0.2)
+        # Thrust from Pilot restarts the next mission's gyro calibration window.
+        self.assertEqual(self.core.calibrator.quiet_s(100.35), 0)
 
     def test_stale_perception_neutral_and_pilot_stop_ends_the_mission(self):
         self.core.on_pilot(self.pilot)
